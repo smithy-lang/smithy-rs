@@ -77,10 +77,17 @@ impl<T> Mutex<T> {
     }
 
     /// Locks the mutex.
+    ///
+    /// A poisoned mutex still grants access, as the standard-library shim does.
+    /// A panic under a pool lock therefore does not turn the lock attempts made
+    /// while unwinding into a second panic.
     pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
         let depth = LockDepth::enter();
         MutexGuard {
-            inner: self.0.lock().expect("Loom mutex poisoned"),
+            inner: self
+                .0
+                .lock()
+                .unwrap_or_else(::std::sync::PoisonError::into_inner),
             _depth: depth,
         }
     }

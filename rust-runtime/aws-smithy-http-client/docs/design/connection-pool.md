@@ -729,7 +729,9 @@ only path that releases the permit.
 Admission stores free capacity as a count. Removing one unit creates a non-`Copy` `Permit` with a
 never-reused diagnostic identity. Delivery materializes that value into the `CapacityLease`; lease return
 increments the free count rather than storing returned permits. The representation avoids an allocation
-on capacity return while the permit and lease types preserve linear ownership.
+on capacity return while the permit and lease types preserve linear ownership. Debug and test builds also
+record the identities of outstanding permits, reject a returned identity that is not outstanding, and panic
+when a permit is dropped instead of returned.
 
 The spawned connection driver is wrapped by a **driver lifecycle guard** armed only after the record and its
 generation-specific close authority exist. The guard holds a non-retaining close handle, not the lease. If
