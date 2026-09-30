@@ -143,7 +143,7 @@ impl H2Sender {
 
     /// Creates a synthetic sender for state-machine tests.
     #[cfg(test)]
-    fn test(id: u64) -> Self {
+    pub(in crate::client::pool) fn test(id: u64) -> Self {
         Self::Test(id)
     }
 }

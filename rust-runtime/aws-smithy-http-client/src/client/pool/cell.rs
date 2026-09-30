@@ -2745,6 +2745,8 @@ mod loom_tests {
     use crate::sync::{AtomicBool, AtomicUsize, Ordering};
     use http_1x::uri::Scheme;
     use std::num::NonZeroUsize;
+    use std::sync::Arc as StdArc;
+    use std::task::{Wake, Waker};
 
     fn bounded_cell() -> (Arc<OriginAdmission>, Arc<OriginCell>) {
         bounded_cell_with_limit(1)
@@ -2812,6 +2814,87 @@ mod loom_tests {
 
     fn connection_info(id: u64) -> Arc<ConnectionInfo> {
         ConnectionInfo::for_test(ConnectionId::new(id), PartitionId::from_index(1))
+    }
+
+    /// Counts wakes delivered to one modeled acquisition task.
+    ///
+    /// The count is a Loom atomic so concurrent wake and observation are
+    /// modeled, while the handle itself is a `std` `Arc` because
+    /// [`Waker::from`] requires one.
+    struct WakeCounter(AtomicUsize);
+
+    impl Wake for WakeCounter {
+        fn wake(self: StdArc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &StdArc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn wake_counter() -> StdArc<WakeCounter> {
+        StdArc::new(WakeCounter(AtomicUsize::new(0)))
+    }
+
+    fn wakes(counter: &StdArc<WakeCounter>) -> usize {
+        counter.0.load(Ordering::SeqCst)
+    }
+
+    /// Polls one waiter with a waker whose wakes the test can count.
+    ///
+    /// [`OriginCell::take_ready_event`] polls with a no-op waker, so a wake
+    /// delivered to a waiter it parked is not observable.
+    fn poll_with_counter(
+        cell: &Arc<OriginCell>,
+        waiter: WaiterId,
+        counter: &StdArc<WakeCounter>,
+    ) -> Poll<AcquisitionStep> {
+        let waker = Waker::from(counter.clone());
+        cell.poll_waiter(waiter, &mut Context::from_waker(&waker))
+    }
+
+    /// Parks one waiter and asserts that parking delivered no wake.
+    fn park_waiter(cell: &Arc<OriginCell>, waiter: WaiterId) -> StdArc<WakeCounter> {
+        let counter = wake_counter();
+        assert!(
+            poll_with_counter(cell, waiter, &counter).is_pending(),
+            "waiter resolved before the modeled race began"
+        );
+        assert_eq!(0, wakes(&counter), "parking a waiter delivered a wake");
+        counter
+    }
+
+    /// Asserts the lost-wakeup invariant for one parked waiter.
+    ///
+    /// A waiter whose next poll is ready must have been woken exactly once. A
+    /// waiter that is still pending must not have been woken at all: a wake
+    /// without readiness would be a wake this pool never has a reason to emit,
+    /// and readiness without a wake is a customer-visible hang.
+    fn poll_parked_waiter(
+        cell: &Arc<OriginCell>,
+        waiter: WaiterId,
+        counter: &StdArc<WakeCounter>,
+        label: &str,
+    ) -> Option<AcquisitionStep> {
+        match poll_with_counter(cell, waiter, counter) {
+            Poll::Ready(step) => {
+                assert_eq!(
+                    1,
+                    wakes(counter),
+                    "{label} became ready without exactly one wake"
+                );
+                Some(step)
+            }
+            Poll::Pending => {
+                assert_eq!(
+                    0,
+                    wakes(counter),
+                    "{label} was woken but is still parked with no result"
+                );
+                None
+            }
+        }
     }
 
     /// Races local HTTP/1 selection with close.
@@ -4025,5 +4108,329 @@ mod loom_tests {
             assert_eq!(1, admission.available_capacity_for_test());
             admission.clear_modeled_cells_for_test();
         });
+    }
+
+    /// Races a local HTTP/1 return with bounded-capacity delivery for a *parked*
+    /// waiter.
+    ///
+    /// The waiter stores a real waker and returns `Poll::Pending` before either
+    /// actor runs, so this is the acquisition-wakeup model: whichever of the two
+    /// resolutions wins, the parked task must be woken exactly once and must
+    /// then observe the HTTP/1 sender. A lost wake is a permanent request hang.
+    ///
+    /// The wake is emitted either from `cell.rs` `receive_delivery` (delivery
+    /// reserved the waiter first, so the sender either arrives as a
+    /// `pending_result` or displaces committed capacity) or from `h1.rs`
+    /// `return_h1_owner` (the return reached the waiting record first).
+    #[test]
+    fn h1_return_and_capacity_delivery_wake_one_parked_waiter() {
+        loom::model(|| {
+            let (admission, cell) = bounded_cell_with_limit(2);
+            let installed_lease = OriginAdmission::lease_for_test(&admission);
+            let (connection, _physical) =
+                ConnectionState::bounded(connection_info(1), installed_lease);
+            let returning = OriginCell::insert_selected_h1(&cell, connection, H1Sender::test(11));
+            let (waiter, demand) =
+                cell.register_waiter_without_publish(ProtocolRequirement::H1Compatible);
+            let counter = park_waiter(&cell, waiter);
+            let delivery =
+                OriginAdmission::submit_without_running(&admission, cell.id().partition(), demand)
+                    .expect("published demand did not reserve capacity");
+
+            let delivering = loom::thread::spawn(move || {
+                OriginAdmission::run_action_chain(Some(AdmissionAction::Deliver(delivery)));
+            });
+            let returning = loom::thread::spawn(move || drop(returning));
+            delivering.join().unwrap();
+            returning.join().unwrap();
+
+            // Both resolutions are available, so the waiter can never remain
+            // parked; the unused capacity goes back to admission.
+            assert_eq!(1, admission.available_capacity_for_test());
+            let step = poll_parked_waiter(&cell, waiter, &counter, "returned-H1 waiter")
+                .expect("return/delivery race stranded a parked waiter");
+            let AcquisitionStep::Resolved(AcquisitionOutcome::H1(selection)) = step else {
+                panic!("woken waiter did not observe the returned HTTP/1 sender");
+            };
+            assert_eq!(11, selection.test_sender_id());
+            drop(selection);
+            assert_eq!(
+                1,
+                wakes(&counter),
+                "consuming the result woke the waiter again"
+            );
+            assert_eq!((1, 1), cell.h1_counts());
+            admission.clear_modeled_cells_for_test();
+        });
+    }
+
+    /// Races bounded-capacity delivery with cancellation of its target waiter
+    /// while a younger waiter is parked behind it.
+    ///
+    /// Cancelling the head retires its demand from the cell while the
+    /// delivery's settlement retires the same generation from inside
+    /// admission. Whichever order they arrive in, the newer demand published
+    /// for the successor must survive, and refusing the head must refunnel the
+    /// permit to the successor and wake it. The successor is woken exactly once
+    /// when it becomes ready and never while it is still parked. The cancelled
+    /// head may legally receive one wake, because cancelling a reserved waiter
+    /// carries its waker into `WaiterState::DeliveryCancelled` and the delivery
+    /// commit then wakes it; it must never be woken twice.
+    #[test]
+    fn delivery_and_head_cancellation_wake_the_surviving_waiter() {
+        // Exhaustive exploration of this model needs 196,857 iterations and
+        // about 96 seconds because refunnelling the refused permit re-enters
+        // admission and re-delivers to the successor inside the same thread.
+        // Three preemptions still cover either actor entering first plus one
+        // crossing that interrupts delivery between waiter reservation and
+        // capacity commit, which is the interleaving that carries a waker into
+        // `WaiterState::DeliveryCancelled`.
+        let mut model = loom::model::Builder::new();
+        model.preemption_bound.get_or_insert(3);
+        model.check(|| {
+            let (admission, cell) = bounded_cell();
+            let (head, demand) =
+                cell.register_waiter_without_publish(ProtocolRequirement::H1Compatible);
+            let successor = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
+            let head_counter = park_waiter(&cell, head);
+            let successor_counter = park_waiter(&cell, successor);
+            let delivery =
+                OriginAdmission::submit_without_running(&admission, cell.id().partition(), demand)
+                    .expect("published demand did not reserve capacity");
+
+            let deliver = loom::thread::spawn(move || {
+                OriginAdmission::run_action_chain(Some(AdmissionAction::Deliver(delivery)));
+            });
+            let cancel_cell = cell.clone();
+            let cancel = loom::thread::spawn(move || OriginCell::cancel_waiter(&cancel_cell, head));
+            deliver.join().unwrap();
+            cancel.join().unwrap();
+
+            assert!(
+                wakes(&head_counter) <= 1,
+                "cancelled head was woken more than once"
+            );
+            let probe = cell.probe();
+            assert_eq!(
+                usize::from(probe.demand.is_some()),
+                admission.ordered_demand_count_for_test(),
+                "admission's ordered demand did not agree with the cell queue: {probe:?}"
+            );
+            let step = poll_parked_waiter(&cell, successor, &successor_counter, "successor waiter")
+                .expect("refused delivery never reached the surviving waiter");
+            let AcquisitionStep::StartEstablishment(permit) = step else {
+                panic!("capacity-only model produced a terminal acquisition outcome");
+            };
+            assert_eq!(0, admission.available_capacity_for_test());
+            assert!(OriginCell::cancel_waiter(&cell, successor));
+            drop(permit);
+            assert_eq!(1, admission.available_capacity_for_test());
+            assert_eq!(0, admission.ordered_demand_count_for_test());
+            admission.clear_modeled_cells_for_test();
+        });
+    }
+
+    /// Races cancellation of an HTTP/2-only head against close of the cell's
+    /// only idle HTTP/1, with a parked HTTP/1-compatible successor behind it.
+    ///
+    /// Cancelling the head makes the successor the oldest compatible waiter, so
+    /// the same cell lock re-offers the idle sender to it. That is a third,
+    /// distinct wake producer: `cancel_waiter` waking a waiter that neither
+    /// actor names. If close wins the sender instead, the capacity it releases
+    /// reaches the successor as establishment capacity, whichever of the
+    /// release and the successor's demand publication arrives at admission
+    /// first. Either way the successor is ready, and woken exactly once, when
+    /// both actors have finished. A successor still parked at that point has
+    /// been stranded beside available capacity.
+    ///
+    /// The head's demand is deliberately not published, because a published
+    /// HTTP/2-only demand makes admission reclaim the idle HTTP/1's capacity
+    /// before the race can start (see the single-threaded
+    /// `cancelling_h2_head_refunnels_reclaimed_capacity_to_successor`).
+    #[test]
+    fn head_cancellation_wakes_a_newly_compatible_successor() {
+        let mut model = loom::model::Builder::new();
+        model.preemption_bound.get_or_insert(3);
+        model.check(|| {
+            let (admission, cell) = bounded_cell();
+            let lease = OriginAdmission::lease_for_test(&admission);
+            let (connection, _physical) = ConnectionState::bounded(connection_info(1), lease);
+            OriginCell::insert_idle_h1(&cell, connection.clone(), H1Sender::test(11));
+            let close = H1CloseHandle::new(&cell, &connection);
+            let (head, _unpublished) =
+                cell.register_waiter_without_publish(ProtocolRequirement::H2Required);
+            let successor = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
+            let head_counter = park_waiter(&cell, head);
+            let successor_counter = park_waiter(&cell, successor);
+
+            let cancel_cell = cell.clone();
+            let cancelling = loom::thread::Builder::new()
+                .stack_size(16 * 1024)
+                .spawn(move || OriginCell::cancel_waiter(&cancel_cell, head))
+                .unwrap();
+            let closing = loom::thread::Builder::new()
+                .stack_size(16 * 1024)
+                .spawn(move || close.close(CloseReason::Poisoned))
+                .unwrap();
+            assert!(cancelling.join().unwrap());
+            assert!(closing.join().unwrap());
+            assert_eq!(
+                0,
+                wakes(&head_counter),
+                "cancelling a waiting head woke its own task"
+            );
+
+            match poll_parked_waiter(&cell, successor, &successor_counter, "successor waiter") {
+                Some(AcquisitionStep::Resolved(AcquisitionOutcome::H1(selection))) => {
+                    assert_eq!(11, selection.test_sender_id());
+                    drop(selection);
+                }
+                Some(AcquisitionStep::StartEstablishment(permit)) => {
+                    assert!(OriginCell::cancel_waiter(&cell, successor));
+                    drop(permit);
+                }
+                Some(other) => panic!("unexpected acquisition step: {other:?}"),
+                None => panic!("head cancellation and close stranded the parked successor"),
+            }
+            assert_eq!((0, 0), cell.h1_counts());
+            assert_eq!(0, cell.probe().retained);
+            assert_eq!(1, admission.available_capacity_for_test());
+            admission.clear_modeled_cells_for_test();
+        });
+    }
+
+    /// Races establishment completion with a local HTTP/1 return for one
+    /// launching waiter.
+    ///
+    /// A launching waiter remains eligible for a returned sender, so its
+    /// attempt can be satisfied by either the established connection or the
+    /// return. Whichever commits first resolves the waiter and wakes it after
+    /// unlocking: `complete_establishment` for the established connection, the
+    /// HTTP/1 return path for the returned sender. The loser's sender becomes
+    /// idle. The parked task must be woken exactly once and observe one sender,
+    /// and both connections must remain installed with the unused one reusable.
+    #[test]
+    fn establishment_and_h1_return_wake_one_launching_waiter() {
+        loom::model(|| {
+            let cell = unbounded_cell();
+            let waiter = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
+            let AcquisitionStep::StartEstablishment(permit) = cell
+                .take_ready_event(waiter)
+                .expect("unbounded miss did not start establishment")
+            else {
+                panic!("unbounded miss completed before establishment started");
+            };
+            assert!(cell.start_establishment(waiter));
+            drop(permit);
+            let counter = park_waiter(&cell, waiter);
+
+            let (returning_connection, _returning_physical) =
+                ConnectionState::unbounded(connection_info(1));
+            let returning =
+                OriginCell::insert_selected_h1(&cell, returning_connection, H1Sender::test(11));
+            let (fresh_connection, _fresh_physical) =
+                ConnectionState::unbounded(connection_info(2));
+            let fresh = OriginCell::insert_selected_h1(&cell, fresh_connection, H1Sender::test(22));
+
+            let completing_cell = cell.clone();
+            let completing = loom::thread::spawn(move || {
+                completing_cell.complete_establishment(waiter, AcquisitionOutcome::H1(fresh));
+            });
+            let returning = loom::thread::spawn(move || drop(returning));
+            completing.join().unwrap();
+            returning.join().unwrap();
+
+            let Some(AcquisitionStep::Resolved(AcquisitionOutcome::H1(selection))) =
+                poll_parked_waiter(&cell, waiter, &counter, "launching waiter")
+            else {
+                panic!("launching waiter was not served by either sender");
+            };
+            let served = selection.test_sender_id();
+            assert!(served == 11 || served == 22, "served an unknown sender");
+            assert_eq!((2, 1), cell.h1_counts());
+            assert_eq!(
+                vec![if served == 11 { 22 } else { 11 }],
+                cell.h1_idle_sender_ids(),
+                "the unused sender did not become reusable"
+            );
+            drop(selection);
+            assert_eq!((2, 2), cell.h1_counts());
+            assert_eq!(0, cell.probe().retained);
+        });
+    }
+
+    /// Races HTTP/2 flight completion with cancellation of a second participant.
+    ///
+    /// Completion installs the generation and offers its first activation to
+    /// the oldest compatible waiter, which it wakes after unlocking. The second
+    /// participant's cancellation contends for the same cell lock and changes
+    /// which waiters remain eligible for that offer. In both orders the parked
+    /// flight owner must be woken exactly once and observe the activation, and
+    /// the cancelled participant must not be retained.
+    #[test]
+    fn h2_flight_completion_wakes_the_parked_owner() {
+        loom::model(|| {
+            let cell = unbounded_cell();
+            let owner = launching_h2_waiter(&cell);
+            let participant = launching_h2_waiter(&cell);
+            let h2::H2FlightDecision::RunFlight(flight) = cell.converge_h2_flight(owner) else {
+                panic!("first launching waiter did not start an HTTP/2 flight");
+            };
+            assert!(matches!(
+                cell.converge_h2_flight(participant),
+                h2::H2FlightDecision::JoinedFlight
+            ));
+            let counter = park_waiter(&cell, owner);
+
+            let (connection, physical) = ConnectionState::unbounded(connection_info(1));
+            let completing_cell = cell.clone();
+            let completing_connection = connection.clone();
+            let completing = loom::thread::spawn(move || {
+                OriginCell::complete_h2_flight(
+                    &completing_cell,
+                    flight,
+                    completing_connection,
+                    h2::H2Sender::test(1),
+                    None,
+                )
+            });
+            let cancelling_cell = cell.clone();
+            let cancelling = loom::thread::spawn(move || {
+                OriginCell::cancel_waiter(&cancelling_cell, participant)
+            });
+            let generation = completing
+                .join()
+                .unwrap()
+                .expect("the sole HTTP/2 flight did not install");
+            assert!(cancelling.join().unwrap());
+
+            let Some(AcquisitionStep::Resolved(AcquisitionOutcome::H2(activation))) =
+                poll_parked_waiter(&cell, owner, &counter, "flight owner")
+            else {
+                panic!("flight owner did not receive the installed generation");
+            };
+            drop(activation);
+            assert_eq!(0, cell.retained_waiters_for_test());
+            assert!(OriginCell::close_h2(
+                &cell,
+                generation,
+                CloseReason::PoolDropped
+            ));
+            drop(physical);
+        });
+    }
+
+    /// Registers an HTTP/2-only waiter and starts its establishment attempt.
+    fn launching_h2_waiter(cell: &Arc<OriginCell>) -> WaiterId {
+        let waiter = OriginCell::register_waiter(cell, ProtocolRequirement::H2Required);
+        let AcquisitionStep::StartEstablishment(permit) = cell
+            .take_ready_event(waiter)
+            .expect("new HTTP/2 waiter did not receive establishment authority")
+        else {
+            panic!("new HTTP/2 waiter completed before establishment");
+        };
+        assert!(cell.start_establishment(waiter));
+        drop(permit);
+        waiter
     }
 }
