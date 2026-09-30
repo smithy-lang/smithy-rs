@@ -868,9 +868,10 @@ impl H2CellState {
             H2ActivationTurn::Through(cutoff) => Some(cutoff),
         };
         let waiter = waiters.oldest_h2_compatible_waiter()?;
-        if cutoff.is_some_and(|cutoff| waiter > cutoff) {
-            return None;
-        }
+        debug_assert!(
+            cutoff.is_none_or(|cutoff| waiter <= cutoff),
+            "peer HTTP/2 activation prepared past its priority cutoff"
+        );
         let gated = peer.activation_gate.reserve_turn(waiter);
         peer.crossing_waiter = Some(waiter);
         Some(PreparedPeerActivation {

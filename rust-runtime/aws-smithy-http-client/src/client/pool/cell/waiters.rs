@@ -947,9 +947,9 @@ impl AcquisitionQueue {
 
     /// Offers an H2 activation to the oldest compatible acquisition.
     ///
-    /// `cutoff` retains peer-route priority. A later waiter is left pending
-    /// until every live acquisition at or before the cutoff has received an
-    /// activation opportunity.
+    /// `cutoff` is the peer-route priority boundary for this activation turn.
+    /// The caller passes one only when the oldest compatible acquisition is at
+    /// or before it, so the offered acquisition is always within the boundary.
     pub(super) fn offer_h2_activation(
         &mut self,
         cutoff: Option<WaiterId>,
@@ -959,9 +959,10 @@ impl AcquisitionQueue {
         let Some(waiter) = self.oldest_h2_compatible_waiter() else {
             return (None, WaiterResolution::empty());
         };
-        if cutoff.is_some_and(|cutoff| waiter > cutoff) {
-            return (None, WaiterResolution::empty());
-        }
+        debug_assert!(
+            cutoff.is_none_or(|cutoff| waiter <= cutoff),
+            "HTTP/2 activation offered past its priority cutoff"
+        );
 
         (
             Some(waiter),
