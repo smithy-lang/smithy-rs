@@ -408,7 +408,7 @@ name = "aws-smithy-checksums"
 version = "0.65.2"
 dependencies = [
  "aws-lc-rs",
- "aws-smithy-http 0.64.3",
+ "aws-smithy-http 0.64.4",
  "aws-smithy-types 1.10.0",
  "bytes",
  "bytes-utils",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-eventstream"
-version = "0.61.6"
+version = "0.61.7"
 dependencies = [
  "arbitrary",
  "aws-smithy-types 1.10.0",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http"
-version = "0.64.3"
+version = "0.64.4"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
@@ -600,7 +600,7 @@ version = "0.69.1"
 dependencies = [
  "aws-smithy-cbor 0.64.3",
  "aws-smithy-eventstream",
- "aws-smithy-http 0.64.3",
+ "aws-smithy-http 0.64.4",
  "aws-smithy-json 0.65.2",
  "aws-smithy-runtime-api 1.22.2",
  "aws-smithy-schema 1.3.0",
@@ -679,7 +679,7 @@ dependencies = [
 name = "aws-smithy-http-server-python"
 version = "0.70.0"
 dependencies = [
- "aws-smithy-http 0.64.3",
+ "aws-smithy-http 0.64.4",
  "aws-smithy-json 0.65.2",
  "aws-smithy-legacy-http-server",
  "aws-smithy-types 1.10.0",
@@ -755,11 +755,11 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-legacy-http"
-version = "0.63.4"
+version = "0.63.5"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
- "aws-smithy-http 0.64.3",
+ "aws-smithy-http 0.64.4",
  "aws-smithy-runtime-api 1.22.2",
  "aws-smithy-types 1.10.0",
  "bytes",
@@ -883,7 +883,7 @@ version = "1.17.0"
 dependencies = [
  "approx",
  "aws-smithy-async 1.3.1",
- "aws-smithy-http 0.64.3",
+ "aws-smithy-http 0.64.4",
  "aws-smithy-http-client",
  "aws-smithy-observability",
  "aws-smithy-runtime-api 1.22.2",
@@ -2847,7 +2847,7 @@ version = "0.1.0"
 dependencies = [
  "aws-smithy-cbor 0.64.3",
  "aws-smithy-compression",
- "aws-smithy-http 0.64.3",
+ "aws-smithy-http 0.64.4",
  "aws-smithy-json 0.65.2",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api 1.22.2",
