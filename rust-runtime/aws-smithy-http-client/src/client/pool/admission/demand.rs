@@ -313,10 +313,14 @@ pub(super) struct PreparedCapacityDelivery {
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum DemandResidence {
+    /// The record is in neither scheduling order.
     Unscheduled,
+    /// The record is queued for a new delivery.
     Queued {
+        /// Demand generation that is queued.
         demand: DemandId,
     },
+    /// The record holds an outstanding assignment.
     Assigned {
         assignment: DemandAssignment,
         /// Whether the eligibility-group order selected the assignment.
@@ -328,7 +332,9 @@ pub(super) enum DemandResidence {
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct DemandPartitionAudit {
+    /// Demand identity of the latest snapshot.
     pub(super) demand: DemandId,
+    /// Version of the latest snapshot.
     pub(super) version: SnapshotVersion,
     /// Protocol requirement while the latest snapshot is active.
     pub(super) requirement: Option<ProtocolRequirement>,
@@ -336,11 +342,13 @@ pub(super) struct DemandPartitionAudit {
     pub(super) active_group: Option<EligibilityGroup>,
     /// Eligibility group retained across an inactive replacement.
     pub(super) retained_group: Option<EligibilityGroup>,
+    /// Where the record sits in scheduling.
     pub(super) residence: DemandResidence,
 }
 
 #[cfg(test)]
 impl DemandPartitionAudit {
+    /// Returns the outstanding assignment, if the record holds one.
     pub(super) fn assignment(&self) -> Option<&DemandAssignment> {
         match &self.residence {
             DemandResidence::Assigned { assignment, .. } => Some(assignment),
@@ -363,6 +371,7 @@ pub(super) struct DemandAudit {
 
 #[cfg(test)]
 impl DemandAudit {
+    /// Returns one partition's facts, if the partition is retained.
     pub(super) fn partition(&self, requester: &PartitionId) -> Option<&DemandPartitionAudit> {
         self.partitions
             .iter()

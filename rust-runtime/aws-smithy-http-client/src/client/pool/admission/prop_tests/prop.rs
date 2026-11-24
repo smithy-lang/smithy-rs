@@ -4,6 +4,11 @@
  */
 
 //! Generated operation sequences against production admission state.
+//!
+//! Each generated sequence is applied by the harness, which audits after
+//! every operation and quiesces at the end; see `model_harness` for what
+//! those checks cover. The deterministic tests below pin harness behavior
+//! that the generated tests rely on.
 
 use super::super::test_util::model_harness::{run_sequence, SequenceReport};
 use super::super::test_util::operation_sequence::{
@@ -11,8 +16,10 @@ use super::super::test_util::operation_sequence::{
 };
 use proptest::prelude::*;
 
+/// Longest generated sequence before shrinking.
 const MAX_OPERATIONS: usize = 64;
 
+/// Weighted toward `H1Compatible`, the default for most requests.
 fn requirement() -> impl Strategy<Value = Requirement> {
     prop_oneof![
         2 => Just(Requirement::H1Required),
@@ -21,6 +28,7 @@ fn requirement() -> impl Strategy<Value = Requirement> {
     ]
 }
 
+/// Weighted toward `Accepted` so most deliveries complete.
 fn outcome() -> impl Strategy<Value = Outcome> {
     prop_oneof![
         5 => Just(Outcome::Accepted),
@@ -29,6 +37,7 @@ fn outcome() -> impl Strategy<Value = Outcome> {
     ]
 }
 
+/// Weighted toward replies that keep the supplier live.
 fn probe_reply() -> impl Strategy<Value = ProbeReply> {
     prop_oneof![
         4 => Just(ProbeReply::IdleFound),
@@ -37,6 +46,7 @@ fn probe_reply() -> impl Strategy<Value = ProbeReply> {
     ]
 }
 
+/// Weighted toward replies that keep the supplier live.
 fn reservation_reply() -> impl Strategy<Value = ReservationReply> {
     prop_oneof![
         3 => Just(ReservationReply::Candidate),
@@ -100,6 +110,7 @@ fn operation(profile: Profile) -> impl Strategy<Value = Operation> {
     ]
 }
 
+/// Generates one sequence of up to `MAX_OPERATIONS` operations for `profile`.
 pub(super) fn sequence(profile: Profile) -> impl Strategy<Value = Vec<Operation>> {
     prop::collection::vec(operation(profile), 1..=MAX_OPERATIONS)
 }

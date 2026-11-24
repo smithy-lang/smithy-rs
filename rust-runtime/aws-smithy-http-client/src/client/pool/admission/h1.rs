@@ -280,6 +280,7 @@ pub(super) enum PreparedH1Match {
 
 #[cfg(test)]
 impl PreparedH1Match {
+    /// Returns the match this crossing belongs to.
     pub(super) fn match_id(&self) -> H1MatchId {
         match self {
             Self::ProbeIdle(prepared) => prepared.match_id,
@@ -287,6 +288,7 @@ impl PreparedH1Match {
         }
     }
 
+    /// Returns the supplier cell this crossing goes to.
     pub(super) fn supplier(&self) -> PartitionId {
         match self {
             Self::ProbeIdle(prepared) => prepared.supplier,
@@ -305,10 +307,12 @@ pub(super) struct PreparedH1Cancellation {
 
 #[cfg(test)]
 impl PreparedH1Cancellation {
+    /// Returns the match whose reservation this crossing clears.
     pub(super) fn match_id(&self) -> H1MatchId {
         self.match_id
     }
 
+    /// Returns the supplier cell that owns the reservation.
     pub(super) fn supplier(&self) -> PartitionId {
         self.supplier
     }
@@ -1013,10 +1017,15 @@ impl H1Supply {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum H1MatchPhase {
+    /// Mirrors `H1MatchState::ProbingIdle`.
     ProbingIdle,
+    /// Mirrors `H1MatchState::Reserving`.
     Reserving,
+    /// Mirrors `H1MatchState::WaitingForSender`.
     WaitingForSender,
+    /// Mirrors `H1MatchState::Resolving`.
     Resolving,
+    /// Mirrors `H1MatchState::Cancelling`.
     Cancelling,
 }
 
@@ -1024,11 +1033,17 @@ pub(super) enum H1MatchPhase {
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct H1MatchAudit {
+    /// Cell whose demand caused the match.
     pub(super) requester: PartitionId,
+    /// Cell whose connection the match selected.
     pub(super) supplier: PartitionId,
+    /// Demand generation that caused the match.
     pub(super) demand: DemandId,
+    /// Whether resolution borrows a sender or reclaims capacity.
     pub(super) kind: H1MatchKind,
+    /// Admission-side progress of the match.
     pub(super) phase: H1MatchPhase,
+    /// Whether the requesting demand went stale before resolution.
     pub(super) cancelled: bool,
     /// Distinct suppliers checked so far while probing.
     pub(super) probed_suppliers: usize,
@@ -1036,6 +1051,7 @@ pub(super) struct H1MatchAudit {
 
 #[cfg(test)]
 impl H1Match {
+    /// Reports this match's fields without its probe set.
     fn audit(&self) -> H1MatchAudit {
         let (phase, probed_suppliers) = match self.state {
             H1MatchState::ProbingIdle { probed } => (H1MatchPhase::ProbingIdle, probed.len),
@@ -1060,10 +1076,15 @@ impl H1Match {
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct H1SupplierAudit {
+    /// Reuse group the cell advertises in.
     pub(super) eligibility_group: EligibilityGroup,
+    /// Newest report admission accepted from the cell.
     pub(super) revision: u64,
+    /// Status named by that report.
     pub(super) status: H1SupplyStatus,
+    /// Match holding the cell's connection, if any.
     pub(super) reserved_by: Option<H1MatchId>,
+    /// Whether the cell is linked in the group and reclaim orders.
     pub(super) linked: bool,
 }
 
@@ -1090,6 +1111,7 @@ pub(super) struct H1SupplyAudit {
 /// same transitions directly, so each forwarder exists only under `test`.
 #[cfg(test)]
 impl H1Supply {
+    /// Applies one supplier report as the cell's status publication would.
     pub(super) fn apply_revision_for_test(
         &mut self,
         supplier: PartitionId,
@@ -1147,6 +1169,7 @@ impl H1Supply {
         self.matches.get(&match_id).map(H1Match::audit)
     }
 
+    /// Reports the complete HTTP/1 supply and match state.
     pub(super) fn audit(&self) -> H1SupplyAudit {
         let mut suppliers: Vec<_> = self
             .index

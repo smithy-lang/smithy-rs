@@ -34,6 +34,7 @@ pub(in crate::client::pool::admission) enum Profile {
 }
 
 impl Profile {
+    /// Every profile, in the order coverage tests report them.
     pub(in crate::client::pool::admission) const ALL: [Self; 4] = [
         Self::Single,
         Self::SharedGroup,
@@ -113,8 +114,11 @@ impl Profile {
 /// Protocol requirement selector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::client::pool::admission) enum Requirement {
+    /// Maps to [`ProtocolRequirement::H1Required`].
     H1Required,
+    /// Maps to [`ProtocolRequirement::H1Compatible`].
     H1Compatible,
+    /// Maps to [`ProtocolRequirement::H2Required`].
     H2Required,
 }
 
@@ -131,8 +135,12 @@ impl From<Requirement> for ProtocolRequirement {
 /// Requesting-cell verdict on a delivered assignment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::client::pool::admission) enum Outcome {
+    /// The cell committed the delivery to its waiter.
     Accepted,
+    /// The cell's waiter no longer accepted the delivery.
     Refused,
+    /// The delivery failed before reaching the waiter, which keeps its queue
+    /// position.
     Retry,
 }
 
@@ -174,26 +182,28 @@ pub(in crate::client::pool::admission) enum Operation {
         requirement: Requirement,
     },
     /// Republishes the current generation at the next version.
-    BumpDemandVersion {
-        partition: u8,
-    },
+    BumpDemandVersion { partition: u8 },
     /// Publishes an inactive snapshot for the current generation.
-    CancelDemand {
-        partition: u8,
-    },
+    CancelDemand { partition: u8 },
 
     // Permits held outside admission, standing in for connection leases.
+    /// Takes one permit for an establishment that bypasses demand.
+    ///
+    /// Skipped when no permit is available or every permit slot is full.
     TakePermit,
-    ReturnPermit {
-        slot: u8,
-    },
+    /// Returns the permit in one slot, as a closed connection's lease would.
+    ReturnPermit { slot: u8 },
 
     // Capacity delivery.
+    /// Prepares a capacity delivery and holds the assignment crossing.
+    ///
+    /// Skipped when every assignment slot is full.
     PrepareCapacityDelivery,
     /// Settles one held assignment of any source.
     ///
-    /// `stale_route` applies only to an HTTP/2 route and reports that the
-    /// requesting cell found the selected generation gone.
+    /// `successor` publishes the requesting cell's next demand generation
+    /// with the settlement. `stale_route` applies only to an HTTP/2 route and
+    /// reports that the requesting cell found the selected generation gone.
     SettleAssignment {
         slot: u8,
         outcome: Outcome,
@@ -202,42 +212,62 @@ pub(in crate::client::pool::admission) enum Operation {
     },
 
     // HTTP/1 supply and retained matches.
+    /// Reports one partition's HTTP/1 supply status at the next revision.
+    ///
+    /// `returnable` reports an idle or returnable connection; `blocked`
+    /// reports that the cell forbids peer use of it.
     PublishH1Supply {
         partition: u8,
         returnable: bool,
         blocked: bool,
     },
+    /// Prepares an HTTP/1 borrow or reclaim match and holds its crossing.
+    ///
+    /// Skipped when every match slot is full.
     PrepareH1Match,
-    H1ProbeReply {
-        slot: u8,
-        reply: ProbeReply,
-    },
-    H1ReservationReply {
-        slot: u8,
-        reply: ReservationReply,
-    },
+    /// Replies to the idle probe held in one match slot.
+    ///
+    /// Skipped unless that match is probing.
+    H1ProbeReply { slot: u8, reply: ProbeReply },
+    /// Replies to the exact reservation held in one match slot.
+    ///
+    /// Skipped unless that match is reserving.
+    H1ReservationReply { slot: u8, reply: ReservationReply },
     /// A sender returned to a supplier holding an installed reservation.
-    H1SenderReturned {
-        slot: u8,
-        accepted: bool,
-    },
+    ///
+    /// `accepted` resolves the match with the sender; otherwise the sender
+    /// goes back to its cell. Skipped unless the match is waiting for a
+    /// sender or cancelling.
+    H1SenderReturned { slot: u8, accepted: bool },
     /// Runs one queued cancellation crossing.
     H1CancelStep,
 
     // HTTP/2 supply, routes, and reclaim.
+    /// Reports one partition's HTTP/2 generation as accepting.
+    ///
+    /// `fresh_generation` replaces the partition's current generation with a
+    /// new identity; otherwise the current one is reported again. `idle`
+    /// reports no open streams.
     PublishH2Supply {
         partition: u8,
         fresh_generation: bool,
         idle: bool,
     },
-    PublishH2Unavailable {
-        partition: u8,
-    },
+    /// Reports that one partition has no accepting HTTP/2 generation.
+    PublishH2Unavailable { partition: u8 },
+    /// Prepares an HTTP/2 route and holds the assignment crossing.
+    ///
+    /// Skipped when every assignment slot is full.
     PrepareH2Route,
+    /// Prepares an HTTP/2 idle reclaim and holds its crossing.
+    ///
+    /// Skipped while a reclaim crossing is already held.
     PrepareH2Reclaim,
-    SettleH2Reclaim {
-        closed: bool,
-    },
+    /// Settles the held HTTP/2 reclaim.
+    ///
+    /// `closed` reports that the connection cell closed the generation and
+    /// returned its permit; otherwise the generation was found busy.
+    SettleH2Reclaim { closed: bool },
 
     // Liveness.
     /// Drains admission the way production would and checks for stalls.

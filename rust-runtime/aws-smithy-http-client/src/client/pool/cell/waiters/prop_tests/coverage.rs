@@ -16,8 +16,10 @@ use super::prop::sequence;
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, TestRunner};
 
+/// Sequences generated per lane.
 const SAMPLES: usize = 1_024;
 
+/// Runs `SAMPLES` generated sequences and sums their reports.
 fn aggregate(lane: Lane) -> SequenceReport {
     let mut runner = TestRunner::new(Config {
         cases: SAMPLES as u32,

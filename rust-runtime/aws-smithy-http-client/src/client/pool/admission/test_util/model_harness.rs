@@ -26,6 +26,19 @@
 //! Production's own `assert_consistent` checks its indexes against its
 //! selectors; a selector and index that agree with each other but not with
 //! the records fail only here.
+//!
+//! Not checked:
+//!
+//! - Which member of an eligible set a selector picks. The harness checks
+//!   that a selected supplier, group, or head is eligible, not that it is the
+//!   oldest or next in rotation.
+//! - Cells, locks, wakers, and detached actions. Crossings are settled by
+//!   direct calls in operation order; no two crossings run concurrently.
+//! - Reclaim with `can_reclaim_h2_for_h1` disabled. The harness drives
+//!   [`AdmissionState`] below that gate.
+//! - The `MAX_H1_SUPPLIER_CHECKS` traversal bound. No profile has enough
+//!   partitions for the bound to truncate a scan.
+//! - Permit identity. Conservation is checked by count.
 
 use super::super::demand::{DemandAudit, DemandResidence, DemandState, PreparedCapacityDelivery};
 use super::super::h1::{
@@ -43,8 +56,11 @@ use super::operation_sequence::{
 use crate::client::pool::cell::h2::H2GenerationId;
 use crate::client::pool::partition::{EligibilityGroup, PartitionId};
 
+/// Permits the harness may hold on behalf of established connections.
 const PERMIT_SLOTS: usize = 4;
+/// Assignment crossings the harness may hold on behalf of requesting cells.
 const ASSIGNMENT_SLOTS: usize = 4;
+/// HTTP/1 match crossings the harness may hold on behalf of supplier cells.
 const MATCH_SLOTS: usize = 4;
 /// Upper bound on quiesce iterations before the harness reports a livelock.
 const QUIESCE_STEP_LIMIT: usize = 4_096;
@@ -66,41 +82,63 @@ enum AssignmentSource {
 /// One assignment crossing to a requesting cell.
 #[derive(Debug)]
 struct HeldAssignment {
+    /// Assignment admission is waiting to have settled.
     assignment: DemandAssignment,
+    /// Resource the crossing carries, and what settling it must release.
     source: AssignmentSource,
 }
 
 /// Per-partition monotonic identities the cell would allocate.
 #[derive(Debug, Default)]
 struct PartitionCounters {
+    /// Last demand identity published for this partition.
     next_demand: u64,
+    /// Last HTTP/1 supply revision reported for this partition.
     next_h1_revision: u64,
+    /// Last HTTP/2 supply revision reported for this partition.
     next_h2_revision: u64,
+    /// Last HTTP/2 generation identity issued for this partition.
     next_generation: u64,
+    /// Generation the partition currently reports as accepting, if any.
     current_generation: Option<H2GenerationId>,
 }
 
 /// Counts of what one sequence exercised, for coverage reporting.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(in crate::client::pool::admission) struct SequenceReport {
+    /// Operations applied, including those skipped for want of a slot.
     pub(in crate::client::pool::admission) operations: usize,
+    /// Capacity deliveries prepared, by operation or at quiesce.
     pub(in crate::client::pool::admission) capacity_deliveries: usize,
+    /// HTTP/1 matches that resolved into a borrowed-sender assignment.
     pub(in crate::client::pool::admission) h1_borrows: usize,
+    /// HTTP/1 matches that resolved into a capacity reclaim.
     pub(in crate::client::pool::admission) h1_reclaims: usize,
+    /// HTTP/2 routes prepared, by operation or at quiesce.
     pub(in crate::client::pool::admission) h2_routes: usize,
+    /// HTTP/2 reclaims settled, whether or not the connection closed.
     pub(in crate::client::pool::admission) h2_reclaims: usize,
+    /// Iterations of the quiesce loop, including the terminating one.
     pub(in crate::client::pool::admission) quiesce_steps: usize,
 }
 
 /// Production admission state plus every handle a cell would be holding.
 pub(in crate::client::pool::admission) struct Harness {
+    /// Partition layout and limit the sequence was generated for.
     profile: Profile,
+    /// State under test.
     state: AdmissionState,
+    /// Permits held by established connections.
     permits: [Option<CapacityPermit>; PERMIT_SLOTS],
+    /// Assignments crossing to requesting cells.
     assignments: [Option<HeldAssignment>; ASSIGNMENT_SLOTS],
+    /// HTTP/1 matches crossing to supplier cells.
     matches: [Option<H1MatchId>; MATCH_SLOTS],
+    /// HTTP/2 reclaim crossing to its connection cell.
     h2_reclaim: Option<PreparedH2Reclaim>,
+    /// Identity counters, indexed like `profile.all_partitions()`.
     counters: Vec<PartitionCounters>,
+    /// Coverage counts accumulated so far.
     report: SequenceReport,
 }
 
@@ -118,6 +156,7 @@ pub(in crate::client::pool::admission) fn run_sequence(
 }
 
 impl Harness {
+    /// Creates a harness over fresh admission state for `profile`.
     pub(in crate::client::pool::admission) fn new(profile: Profile) -> Self {
         assert!(
             profile.limit().get() <= PERMIT_SLOTS,
@@ -190,10 +229,12 @@ impl Harness {
 
     // Identity helpers.
 
+    /// Resolves an operation's partition selector within the profile.
     fn partition(&self, selector: u8) -> PartitionId {
         self.profile.partition(selector)
     }
 
+    /// Returns the identity counters for one partition.
     fn counters(&mut self, partition: PartitionId) -> &mut PartitionCounters {
         let index = self
             .profile
@@ -204,12 +245,17 @@ impl Harness {
         &mut self.counters[index]
     }
 
+    /// Allocates the next demand identity for one partition.
     fn next_demand_id(&mut self, partition: PartitionId) -> DemandId {
         let counters = self.counters(partition);
         counters.next_demand += 1;
         DemandId::from_u64(counters.next_demand)
     }
 
+    /// Builds the supplier-live outcome a cell reports after a match settles.
+    ///
+    /// The status never blocks peer use; `PublishH1Supply` is the only way
+    /// to set that flag.
     fn h1_live(&mut self, supplier: PartitionId, returnable: bool) -> H1SupplyOutcome {
         let counters = self.counters(supplier);
         counters.next_h1_revision += 1;
@@ -225,6 +271,7 @@ impl Harness {
         )
     }
 
+    /// Builds the next HTTP/2 supply revision for one partition.
     fn h2_revision(
         &mut self,
         supplier: PartitionId,
@@ -235,6 +282,7 @@ impl Harness {
         SupplyRevision::new(counters.next_h2_revision, status)
     }
 
+    /// Returns the first empty slot, if any.
     fn free_slot<T>(slots: &[Option<T>]) -> Option<usize> {
         slots.iter().position(Option::is_none)
     }
@@ -269,6 +317,7 @@ impl Harness {
         )
     }
 
+    /// Forgets a match the harness no longer holds a crossing for.
     fn clear_match_slot(&mut self, match_id: H1MatchId) {
         for slot in &mut self.matches {
             if *slot == Some(match_id) {
@@ -278,6 +327,10 @@ impl Harness {
     }
 
     // Demand.
+    //
+    // Each handler applies one `Operation` variant of the same name. Handlers
+    // return without effect when the operation's precondition does not hold,
+    // as documented on the variant.
 
     fn publish_demand(&mut self, partition: u8, requirement: Requirement) {
         let partition = self.partition(partition);
@@ -359,6 +412,12 @@ impl Harness {
         }
     }
 
+    /// Settles a held assignment and releases the resource it carried.
+    ///
+    /// Each source follows its production guard: an accepted permit becomes
+    /// an establishment lease and any other outcome returns it; a borrowed
+    /// sender settles the assignment and then the match; a route first
+    /// withdraws the generation when `stale_route` says the cell found it gone.
     fn settle_assignment(
         &mut self,
         slot: u8,
@@ -442,6 +501,7 @@ impl Harness {
         }
     }
 
+    /// Returns the match in one slot if admission still retains it.
     fn held_match(&self, slot: u8) -> Option<(usize, H1MatchId, H1MatchAudit)> {
         let slot = slot as usize % MATCH_SLOTS;
         let match_id = self.matches[slot]?;
@@ -1217,11 +1277,15 @@ impl Harness {
 
 /// Queued demand derived from audit records.
 struct AuditHead {
+    /// Cell whose demand is queued.
     requester: PartitionId,
+    /// Protocol the queued demand accepts.
     requirement: ProtocolRequirement,
+    /// Eligibility group named by the queued demand.
     group: EligibilityGroup,
 }
 
+/// Returns `requester`'s demand if its record says it is queued.
 fn audit_head(demand: &DemandAudit, requester: PartitionId) -> Option<AuditHead> {
     let partition = demand.partition(&requester)?;
     if !matches!(partition.residence, DemandResidence::Queued { .. }) {

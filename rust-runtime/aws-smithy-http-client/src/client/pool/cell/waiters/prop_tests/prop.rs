@@ -4,6 +4,11 @@
  */
 
 //! Generated operation sequences against the production acquisition queue.
+//!
+//! Each generated sequence is applied by the harness, which audits after
+//! every operation and quiesces at the end; see `queue_harness` for what
+//! those checks cover. The deterministic tests below pin harness behavior
+//! that the generated tests rely on.
 
 use super::super::test_util::operation_sequence::{
     CutoffSelector, DemandSelector, Lane, Operation, Requirement, CROSSINGS, SLOTS,
@@ -11,8 +16,10 @@ use super::super::test_util::operation_sequence::{
 use super::super::test_util::queue_harness::run_sequence;
 use proptest::prelude::*;
 
+/// Longest generated sequence before shrinking.
 const MAX_OPERATIONS: usize = 64;
 
+/// Weighted toward `H1Compatible`, the default for most requests.
 fn requirement() -> impl Strategy<Value = Requirement> {
     prop_oneof![
         2 => Just(Requirement::H1Required),
@@ -21,6 +28,7 @@ fn requirement() -> impl Strategy<Value = Requirement> {
     ]
 }
 
+/// Weighted toward the current generation so most deliveries reserve.
 fn demand_selector() -> impl Strategy<Value = DemandSelector> {
     prop_oneof![
         5 => Just(DemandSelector::Current),
@@ -28,6 +36,7 @@ fn demand_selector() -> impl Strategy<Value = DemandSelector> {
     ]
 }
 
+/// Mixes local activations, the queue's own cutoff, and arbitrary cutoffs.
 fn cutoff() -> impl Strategy<Value = CutoffSelector> {
     prop_oneof![
         3 => Just(CutoffSelector::None),
@@ -77,6 +86,7 @@ pub(super) fn operation(lane: Lane) -> BoxedStrategy<Operation> {
     }
 }
 
+/// Generates one sequence of up to `MAX_OPERATIONS` operations for `lane`.
 pub(super) fn sequence(lane: Lane) -> impl Strategy<Value = Vec<Operation>> {
     prop::collection::vec(operation(lane), 1..=MAX_OPERATIONS)
 }

@@ -5,5 +5,7 @@
 
 //! Generated and deterministic operation sequences against the acquisition queue.
 
+/// Aggregate transition coverage per lane.
 mod coverage;
+/// Generated sequences per lane and deterministic scenarios.
 mod prop;

@@ -15,8 +15,10 @@ use super::prop::sequence;
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, TestRunner};
 
+/// Sequences generated per profile.
 const SAMPLES: usize = 512;
 
+/// Runs `SAMPLES` generated sequences and sums their reports.
 fn aggregate(profile: Profile) -> SequenceReport {
     let mut runner = TestRunner::new(Config {
         cases: SAMPLES as u32,

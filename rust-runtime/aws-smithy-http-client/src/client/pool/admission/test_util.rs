@@ -9,5 +9,7 @@
 //! that production hands to detached actions are held in harness slots and
 //! settled by later operations. No cell exists and no lock is taken.
 
+/// Applies operations to production admission state and tracks held handles.
 pub(super) mod model_harness;
+/// Profiles and the operation vocabulary that sequences are generated from.
 pub(super) mod operation_sequence;

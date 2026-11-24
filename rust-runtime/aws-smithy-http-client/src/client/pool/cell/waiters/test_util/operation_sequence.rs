@@ -27,9 +27,11 @@ pub(in crate::client::pool::cell::waiters) enum Lane {
 }
 
 impl Lane {
+    /// Every lane, in the order coverage tests report them.
     pub(in crate::client::pool::cell::waiters) const ALL: [Self; 2] =
         [Self::Bounded, Self::Unbounded];
 
+    /// Whether registrations in this lane wait for admission.
     pub(in crate::client::pool::cell::waiters) fn is_bounded(self) -> bool {
         self == Self::Bounded
     }
@@ -38,12 +40,16 @@ impl Lane {
 /// Protocol requirement selector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::client::pool::cell::waiters) enum Requirement {
+    /// Maps to [`ProtocolRequirement::H1Required`].
     H1Required,
+    /// Maps to [`ProtocolRequirement::H1Compatible`].
     H1Compatible,
+    /// Maps to [`ProtocolRequirement::H2Required`].
     H2Required,
 }
 
 impl Requirement {
+    /// Returns the production requirement this selector names.
     pub(in crate::client::pool::cell::waiters) fn into_protocol(self) -> ProtocolRequirement {
         match self {
             Self::H1Required => ProtocolRequirement::H1Required,

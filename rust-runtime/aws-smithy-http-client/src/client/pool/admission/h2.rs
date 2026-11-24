@@ -677,8 +677,11 @@ impl H2Supply {
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct H2SupplierAudit {
+    /// Reuse group the cell advertises in.
     pub(super) eligibility_group: EligibilityGroup,
+    /// Newest report admission accepted from the cell.
     pub(super) revision: u64,
+    /// Status named by that report.
     pub(super) status: H2SupplyStatus,
     /// Whether the cell is linked in its eligibility-group supplier order.
     pub(super) group_linked: bool,
@@ -709,6 +712,7 @@ pub(super) struct H2SupplyAudit {
 /// same transitions directly, so each forwarder exists only under `test`.
 #[cfg(test)]
 impl H2Supply {
+    /// Applies one supplier report as the cell's status publication would.
     pub(super) fn apply_revision_for_test(
         &mut self,
         supplier: PartitionId,
@@ -739,6 +743,7 @@ impl H2Supply {
         self.settle_reclaim(prepared, revision, demand);
     }
 
+    /// Reports the complete HTTP/2 supply state.
     pub(super) fn audit(&self) -> H2SupplyAudit {
         let mut suppliers: Vec<_> = self
             .index
