@@ -125,13 +125,12 @@ impl AuthTokenGenerator {
 
         let url = format!("https://{}/?Action={}", self.config.hostname(), action);
         let signable_request =
-            SignableRequest::new("GET", &url, std::iter::empty(), SignableBody::Bytes(&[]))
-                .expect("signable request");
+            SignableRequest::new("GET", &url, std::iter::empty(), SignableBody::Bytes(&[]))?;
 
         let (signing_instructions, _signature) =
             http_request::sign(signable_request, &signing_params.into())?.into_parts();
 
-        let mut url = url::Url::parse(&url).unwrap();
+        let mut url = url::Url::parse(&url)?;
         for (name, value) in signing_instructions.params() {
             url.query_pairs_mut().append_pair(name, value);
         }
@@ -213,7 +212,9 @@ impl ConfigBuilder {
         self
     }
 
-    /// The hostname of the database to connect to.
+    /// The hostname of the database to connect to, for example `peccy.dsql.us-east-1.on.aws`.
+    ///
+    /// This must be a host name or IP address, optionally followed by `:port`.
     pub fn hostname(mut self, hostname: impl Into<String>) -> Self {
         self.hostname = Some(hostname.into());
         self
@@ -233,16 +234,54 @@ impl ConfigBuilder {
         self
     }
 
-    /// Consume this builder, returning an error if required fields are missing.
-    /// Otherwise, return a new `SignerConfig`.
+    /// Consume this builder, returning an error if required fields are missing or the
+    /// hostname is invalid. Otherwise, return a new `SignerConfig`.
     pub fn build(self) -> Result<Config, BoxError> {
+        let hostname = self.hostname.ok_or("A hostname is required")?;
+        validate_hostname(&hostname)?;
         Ok(Config {
             credentials: self.credentials,
-            hostname: self.hostname.ok_or("A hostname is required")?,
+            hostname,
             region: self.region,
             expires_in: self.expires_in,
         })
     }
+}
+
+/// Check that `hostname` is a host, optionally followed by `:port`, and nothing else, since it
+/// becomes part of the URL that gets signed.
+fn validate_hostname(hostname: &str) -> Result<(), BoxError> {
+    let (host, port) = match hostname.rsplit_once(':') {
+        Some((host, port)) if !hostname.ends_with(']') => (host, Some(port)),
+        _ => (hostname, None),
+    };
+    let valid_port = port.is_none_or(|port| {
+        !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+    });
+    if is_valid_host(host) && valid_port {
+        Ok(())
+    } else {
+        Err("the hostname must be a host name or IP address, optionally followed by `:port`".into())
+    }
+}
+
+/// Return true if `host` is a DNS name, an IPv4 address, or an IPv6 address in brackets.
+fn is_valid_host(host: &str) -> bool {
+    let is_name_or_ip = match host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        Some(ipv6) => ipv6.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => {
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        }
+    };
+    // The token is built with `url`, so the host must parse there too. This rejects names that end
+    // in a number but are not an IPv4 address, such as `1.2.3.4.5`.
+    is_name_or_ip && url::Host::parse(host).is_ok()
 }
 
 #[cfg(test)]
@@ -300,5 +339,76 @@ mod test {
             .await
             .unwrap();
         assert_eq!(signed_url.as_str(), "peccy.dsql.us-east-1.on.aws/?Action=DbConnectAdmin&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240827%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20240827T000000Z&X-Amz-Expires=450&X-Amz-SignedHeaders=host&X-Amz-Signature=267cf8d04d84444f7a62d5bdb40c44bfc6cb13dd6c64fa7f772df6bbaa90fff1");
+    }
+
+    #[test]
+    fn hostname_must_be_a_host_with_an_optional_port() {
+        for hostname in [
+            "peccy.dsql.us-east-1.on.aws",
+            "PECCY.dsql.us-east-1.on.aws.",
+            "peccy.dsql.us-east-1.on.aws:5432",
+            "127.0.0.1",
+            "[::1]",
+            "[::1]:5432",
+        ] {
+            let config = Config::builder().hostname(hostname).build();
+            assert!(config.is_ok(), "`{hostname}` should be accepted");
+        }
+        for hostname in [
+            "",
+            "https://peccy.dsql.us-east-1.on.aws",
+            "user@peccy.dsql.us-east-1.on.aws",
+            "peccy.dsql.us-east-1.on.aws/path",
+            "peccy.dsql.us-east-1.on.aws/?a=b",
+            "peccy.dsql.us-east-1.on.aws#fragment",
+            "peccy.dsql.us-east-1.on.aws:",
+            "peccy.dsql.us-east-1.on.aws:99999",
+            "peccy dsql.us-east-1.on.aws",
+            "[not-an-ip]",
+            "1.2.3.4.5",
+            "256.0.0.1",
+            "peccy.123",
+        ] {
+            let config = Config::builder().hostname(hostname).build();
+            assert!(config.is_err(), "`{hostname}` should be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn unusable_hostname_is_an_error() {
+        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724716800));
+        let sdk_config = SdkConfig::builder()
+            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
+                "akid", "secret", None, None, "test",
+            )))
+            .time_source(time_source)
+            .build();
+        let config = |hostname: &str| Config {
+            credentials: None,
+            hostname: hostname.to_string(),
+            region: Some(Region::new("us-east-1")),
+            expires_in: None,
+        };
+        let signer = AuthTokenGenerator::new(config("peccy.dsql.us-east-1.on.aws"));
+        assert!(signer.db_connect_auth_token(&sdk_config).await.is_ok());
+
+        // `build()` accepts a hostname of any length, but one this long does not fit in a URI.
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname("a".repeat(70_000))
+                .region(Region::new("us-east-1"))
+                .build()
+                .unwrap(),
+        );
+        assert!(signer.db_connect_auth_token(&sdk_config).await.is_err());
+
+        // `build()` rejects these hostnames, so the config is created directly to check that token
+        // generation itself returns an error for them. The first is not a valid `http::Uri` and
+        // the second is not a valid `url::Url`.
+        for hostname in ["peccy dsql.us-east-1.on.aws", "1.2.3.4.5"] {
+            let signer = AuthTokenGenerator::new(config(hostname));
+            let token = signer.db_connect_auth_token(&sdk_config).await;
+            assert!(token.is_err(), "`{hostname}` should give an error");
+        }
     }
 }
