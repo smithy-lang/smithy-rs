@@ -1755,7 +1755,7 @@ fn critical_checks(data: &ModelData, diagnostics: &mut DiagnosticSet) {
                         ),
                     )
                     .with_shape_id(shape.id().clone())
-                    .with_source_location(source.child("/mixins")),
+                    .with_source_location(source.child_here("/mixins")),
                 );
             }
         }

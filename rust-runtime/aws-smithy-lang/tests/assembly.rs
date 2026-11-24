@@ -1252,6 +1252,70 @@ structure NotMixin with [M, M, P] {}
 }
 
 #[test]
+fn mixin_diagnostics_are_located_like_the_reference_impl() {
+    // The lines are the reference implementation's: it reports errors about a shape's mixins at
+    // the shape (here, at the shape's name), and two mixins that give a member different targets
+    // at the later mixin's member.
+    fn errors(validated: Validated<Model>) -> Vec<(Option<u32>, Option<u32>)> {
+        validated
+            .diagnostics()
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .map(|d| {
+                let location = d.source_location().unwrap();
+                (location.line(), location.column())
+            })
+            .collect()
+    }
+    let idl = |text: &str| errors(Model::assembler().add_idl_str("a.smithy", text).assemble());
+    let header = "$version: \"2\"\nnamespace ex\n\n";
+
+    // A missing mixin in a list that spans lines.
+    let missing = "@mixin\nstructure M { m: String }\n\nstructure S with [\n    M\n    M\n    Missing\n] {}\n";
+    assert_eq!(idl(&format!("{header}{missing}")), [(Some(7), Some(11))]);
+    // A shape that isn't a mixin.
+    let not_mixin = "structure N { n: String }\n\nstructure S with [N] {}\n";
+    assert_eq!(idl(&format!("{header}{not_mixin}")), [(Some(6), Some(11))]);
+    // A mixin of another shape type.
+    let wrong_type =
+        "@mixin\nstructure M { m: String }\n\n@mixin\nstring T\n\nstructure S with [M, T] {}\n";
+    assert_eq!(
+        idl(&format!("{header}{wrong_type}")),
+        [(Some(10), Some(11))]
+    );
+    // A cycle.
+    let cycle = "@mixin\nstructure A with [B] {}\n\n@mixin\nstructure B with [A] {}\n";
+    let mut cycle = idl(&format!("{header}{cycle}"));
+    cycle.sort();
+    assert_eq!(cycle, [(Some(5), Some(11)), (Some(8), Some(11))]);
+    // Different targets, at `x` in `M2`.
+    let targets = "@mixin\nstructure M1 { x: String }\n\n@mixin\nstructure M2 { x: Integer }\n\nstructure S with [\n    M1\n    M2\n] {}\n";
+    assert_eq!(idl(&format!("{header}{targets}")), [(Some(8), Some(16))]);
+
+    // A missing mixin in the JSON AST, at the shape's key.
+    let json = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "ex#M": {
+            "type": "structure",
+            "members": {},
+            "traits": {"smithy.api#mixin": {}}
+        },
+        "ex#S": {
+            "type": "structure",
+            "mixins": [
+                {"target": "ex#M"},
+                {"target": "ex#Missing"}
+            ],
+            "members": {}
+        }
+    }
+}"#;
+    let validated = Model::assembler().add_json_str("a.json", json).assemble();
+    assert_eq!(errors(validated), [(Some(9), Some(9))]);
+}
+
+#[test]
 fn a_shape_with_mixins_built_in_code_replaces_an_earlier_one() {
     let mixins = Model::from_json_str(
         "m.json",

@@ -435,7 +435,7 @@ fn report_cycles(
             diagnostics.push(
                 Diagnostic::error(DiagnosticCode::InvalidShape, message)
                     .with_shape_id(id.clone())
-                    .with_source_location(shapes[id].source_location().child("/mixins")),
+                    .with_source_location(shapes[id].source_location().child_here("/mixins")),
             );
             in_cycle.insert(id.clone());
         }
@@ -610,8 +610,9 @@ impl<'a> Inheritance<'a> {
                     DiagnosticCode::UnresolvedReference,
                     format!("cannot apply mixin `{mixin}` to `{id}`: `{mixin}` not found"),
                     // The list, not the entry: the loaders drop repeated mixins, so an index into
-                    // `mixins()` may not be the entry's.
-                    shape.source_location().child("/mixins"),
+                    // `mixins()` may not be the entry's. At the shape, as in the reference
+                    // implementation.
+                    shape.source_location().child_here("/mixins"),
                 );
                 self.diagnostics.push(error);
                 return None;
@@ -641,7 +642,7 @@ impl<'a> Inheritance<'a> {
                 self.id(),
                 wrong.join("`, `")
             ),
-            self.shape.source_location().child("/mixins"),
+            self.shape.source_location().child_here("/mixins"),
         );
         self.diagnostics.push(error);
         None
@@ -699,6 +700,8 @@ impl<'a> Inheritance<'a> {
                             .push(member_conflict(previous, location, mixin_member));
                         continue;
                     }
+                    // As in the reference implementation, at the member of the mixin that
+                    // conflicts, which the inherited member would otherwise take its location from.
                     let error = self.error(
                         DiagnosticCode::InvalidShape,
                         format!(
@@ -709,7 +712,7 @@ impl<'a> Inheritance<'a> {
                             mixin_member.target,
                             mixin_member.id
                         ),
-                        self.shape.source_location().child("/mixins"),
+                        mixin_member.source.clone(),
                     );
                     self.diagnostics.push(error);
                     return None;
