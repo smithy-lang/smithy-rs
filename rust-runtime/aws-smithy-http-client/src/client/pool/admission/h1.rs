@@ -1142,38 +1142,9 @@ impl H1Supply {
             .map(|retained| retained.audit())
     }
 
-    /// Returns the retained match for one requester, if any.
-    pub(super) fn match_for_requester(&self, requester: &PartitionId) -> Option<H1MatchAudit> {
-        let match_id = self.by_requester.get(requester)?;
-        self.matches.get(match_id).map(H1Match::audit)
-    }
-
     /// Returns one retained match by identity, if it is still retained.
     pub(super) fn match_audit(&self, match_id: H1MatchId) -> Option<H1MatchAudit> {
         self.matches.get(&match_id).map(H1Match::audit)
-    }
-
-    /// Returns the oldest selectable peer supplier in `group`, as borrow
-    /// selection would see it.
-    pub(super) fn selectable_peer_supplier(
-        &self,
-        group: &EligibilityGroup,
-        requester: PartitionId,
-    ) -> Option<PartitionId> {
-        self.index
-            .first_borrow_supplier_excluding(group, requester, None)
-    }
-
-    /// Returns whether reclaim could select a supplier other than `requester`.
-    pub(super) fn has_peer_reclaim_supplier(&self, requester: PartitionId) -> bool {
-        self.index
-            .first_peer_supplier(&self.index.reclaim_order, requester, true)
-            .is_some()
-    }
-
-    /// Returns whether reclaim could select any supplier at all.
-    pub(super) fn has_any_reclaim_supplier(&self) -> bool {
-        self.index.reclaim_order.head().is_some()
     }
 
     pub(super) fn audit(&self) -> H1SupplyAudit {

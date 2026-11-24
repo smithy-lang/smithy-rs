@@ -739,22 +739,6 @@ impl H2Supply {
         self.settle_reclaim(prepared, revision, demand);
     }
 
-    /// Returns the peer generation route selection would offer to `requester`.
-    pub(super) fn routeable_peer_generation(
-        &self,
-        group: &EligibilityGroup,
-        requester: PartitionId,
-    ) -> Option<(PartitionId, H2GenerationId)> {
-        let supplier = self.index.first_peer_supplier(group, requester)?;
-        let generation = self.index.records.get(&supplier)?.generation()?;
-        Some((supplier, generation))
-    }
-
-    /// Returns whether an idle generation is selectable for reclaim.
-    pub(super) fn has_reclaim_generation(&self) -> bool {
-        self.reclaiming.is_none() && self.index.reclaim_order.head().is_some()
-    }
-
     pub(super) fn audit(&self) -> H2SupplyAudit {
         let mut suppliers: Vec<_> = self
             .index

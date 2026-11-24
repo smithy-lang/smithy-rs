@@ -16,13 +16,23 @@
 //! and then asserts that "nothing to do" is true of the raw state. That is the
 //! liveness check: a readiness index that drifted from demand and supply shows
 //! up as an assertion instead of a request that never completes.
+//!
+//! The harness states each selection rule a second time, in terms of record
+//! fields read from the audit snapshots, and never through a production
+//! selector. Every production selection is checked against that statement
+//! when it is made (`checked_*`), the selection indexes are checked against
+//! it after every operation (`audit_selection_indexes`), and the absence of
+//! further selections is checked against it at quiesce (`assert_quiescent`).
+//! Production's own `assert_consistent` checks its indexes against its
+//! selectors; a selector and index that agree with each other but not with
+//! the records fail only here.
 
-use super::super::demand::DemandState;
+use super::super::demand::{DemandAudit, DemandResidence, DemandState, PreparedCapacityDelivery};
 use super::super::h1::{
-    H1MatchAudit, H1MatchId, H1MatchKind, H1MatchPhase, H1SupplyOutcome, H1SupplyStatus,
-    PreparedH1Match,
+    H1MatchAudit, H1MatchId, H1MatchKind, H1MatchPhase, H1SupplierAudit, H1SupplyAudit,
+    H1SupplyOutcome, H1SupplyStatus, PreparedH1Match,
 };
-use super::super::h2::{H2SupplyStatus, PreparedH2Reclaim, PreparedH2Route};
+use super::super::h2::{H2SupplyAudit, H2SupplyStatus, PreparedH2Reclaim, PreparedH2Route};
 use super::super::{
     AdmissionState, CapacityPermit, DemandAssignment, DemandAssignmentOutcome, DemandId,
     DemandSnapshot, ProtocolRequirement, SnapshotVersion, SupplyRevision,
@@ -31,7 +41,7 @@ use super::operation_sequence::{
     Operation, Outcome, ProbeReply, Profile, Requirement, ReservationReply,
 };
 use crate::client::pool::cell::h2::H2GenerationId;
-use crate::client::pool::partition::PartitionId;
+use crate::client::pool::partition::{EligibilityGroup, PartitionId};
 
 const PERMIT_SLOTS: usize = 4;
 const ASSIGNMENT_SLOTS: usize = 4;
@@ -341,8 +351,7 @@ impl Harness {
         let Some(slot) = Self::free_slot(&self.assignments) else {
             return;
         };
-        if let Some(prepared) = self.state.prepare_capacity_delivery() {
-            self.report.capacity_deliveries += 1;
+        if let Some(prepared) = self.checked_capacity_delivery() {
             self.assignments[slot] = Some(HeldAssignment {
                 assignment: prepared.assignment,
                 source: AssignmentSource::Capacity(prepared.permit),
@@ -428,7 +437,7 @@ impl Harness {
         let Some(slot) = Self::free_slot(&self.matches) else {
             return;
         };
-        if let Some(prepared) = self.state.h1_supply.prepare_match(&self.state.demand) {
+        if let Some(prepared) = self.checked_h1_match() {
             self.matches[slot] = Some(prepared.match_id());
         }
     }
@@ -647,8 +656,7 @@ impl Harness {
         let Some(slot) = Self::free_slot(&self.assignments) else {
             return;
         };
-        if let Some(route) = self.state.prepare_h2_route() {
-            self.report.h2_routes += 1;
+        if let Some(route) = self.checked_h2_route() {
             self.assignments[slot] = Some(HeldAssignment {
                 assignment: route.assignment.clone(),
                 source: AssignmentSource::H2Route(route),
@@ -660,9 +668,7 @@ impl Harness {
         if self.h2_reclaim.is_some() {
             return;
         }
-        // Production also gates this on the transport guaranteeing HTTP/1 for
-        // an H1-required attempt; the harness always permits reclaim.
-        if let Some(prepared) = self.state.h2_supply.prepare_reclaim(&self.state.demand) {
+        if let Some(prepared) = self.checked_h2_reclaim() {
             self.h2_reclaim = Some(prepared);
         }
     }
@@ -719,8 +725,7 @@ impl Harness {
                 self.clear_match_slot(match_id);
                 continue;
             }
-            if let Some(prepared) = self.state.prepare_capacity_delivery() {
-                self.report.capacity_deliveries += 1;
+            if let Some(prepared) = self.checked_capacity_delivery() {
                 let slot =
                     Self::free_slot(&self.permits).expect("permit slots hold every issued permit");
                 self.permits[slot] = Some(prepared.permit);
@@ -730,15 +735,14 @@ impl Harness {
                 );
                 continue;
             }
-            if let Some(route) = self.state.prepare_h2_route() {
-                self.report.h2_routes += 1;
+            if let Some(route) = self.checked_h2_route() {
                 self.state.settle_assignment(
                     &route.assignment,
                     DemandAssignmentOutcome::Accepted { successor: None },
                 );
                 continue;
             }
-            if let Some(prepared) = self.state.h1_supply.prepare_match(&self.state.demand) {
+            if let Some(prepared) = self.checked_h1_match() {
                 let match_id = prepared.match_id();
                 let supplier = prepared.supplier();
                 let resolving = match prepared {
@@ -755,7 +759,7 @@ impl Harness {
                 self.resolve_match_for_quiesce(match_id, supplier);
                 continue;
             }
-            if let Some(prepared) = self.state.h2_supply.prepare_reclaim(&self.state.demand) {
+            if let Some(prepared) = self.checked_h2_reclaim() {
                 self.h2_reclaim = Some(prepared);
                 self.settle_h2_reclaim(true);
                 continue;
@@ -763,6 +767,201 @@ impl Harness {
             break;
         }
         self.assert_quiescent();
+    }
+
+    // Checked selection.
+    //
+    // Each wrapper runs one production selector, then checks the selection
+    // against the raw records the selector should have read. Together with
+    // `assert_quiescent`, which checks that nothing was missed, this gives
+    // the harness its own statement of each selection rule.
+
+    /// Selects a capacity delivery and checks it went to the queued origin head.
+    fn checked_capacity_delivery(&mut self) -> Option<PreparedCapacityDelivery> {
+        let demand = self.state.demand.audit();
+        let expected = (self.state.capacity.available > 0)
+            .then(|| queued_head(&demand))
+            .flatten();
+        let prepared = self.state.prepare_capacity_delivery();
+        assert_eq!(
+            prepared
+                .as_ref()
+                .map(|prepared| prepared.assignment.requester),
+            expected.map(|head| head.requester),
+            "capacity delivery did not go to the queued origin head"
+        );
+        if prepared.is_some() {
+            self.report.capacity_deliveries += 1;
+        }
+        prepared
+    }
+
+    /// Selects an HTTP/1 match and checks the pair against the records.
+    ///
+    /// Borrow may select any selectable peer in the head's group; reclaim
+    /// for an HTTP/1-capable head may select any selectable peer; reclaim
+    /// for an HTTP/2-required head may select any selectable supplier at
+    /// all. The harness checks membership in that set, not which member,
+    /// because FIFO position is production's own order.
+    fn checked_h1_match(&mut self) -> Option<PreparedH1Match> {
+        let demand = self.state.demand.audit();
+        let h1 = self.state.h1_supply.audit();
+        let head = queued_head(&demand).filter(|head| {
+            !h1.by_requester
+                .iter()
+                .any(|(requester, _)| *requester == head.requester)
+        });
+        let prepared = self.state.h1_supply.prepare_match(&self.state.demand);
+        let Some(head) = head else {
+            assert!(
+                prepared.is_none(),
+                "HTTP/1 match prepared with no eligible origin head"
+            );
+            return None;
+        };
+        let expected_kind = if head.requirement.accepts_h1() {
+            if has_selectable_h1_peer(&h1, Some(&head.group), head.requester) {
+                Some(H1MatchKind::BorrowSender)
+            } else if has_selectable_h1_peer(&h1, None, head.requester) {
+                Some(H1MatchKind::ReclaimCapacity)
+            } else {
+                None
+            }
+        } else if h1.suppliers.iter().any(|(_, record)| h1_selectable(record)) {
+            Some(H1MatchKind::ReclaimCapacity)
+        } else {
+            None
+        };
+        let Some(prepared) = prepared else {
+            assert_eq!(
+                expected_kind, None,
+                "HTTP/1 match not prepared for head {:?} with selectable supply",
+                head.requester
+            );
+            return None;
+        };
+        let retained = self
+            .state
+            .h1_supply
+            .match_audit(prepared.match_id())
+            .expect("prepared match is retained");
+        assert_eq!(
+            Some(retained.kind),
+            expected_kind,
+            "HTTP/1 match kind does not follow the records"
+        );
+        assert_eq!(
+            retained.requester, head.requester,
+            "HTTP/1 match requester is not the queued origin head"
+        );
+        let (_, record) = h1
+            .suppliers
+            .iter()
+            .find(|(supplier, _)| *supplier == prepared.supplier())
+            .expect("HTTP/1 match supplier is indexed");
+        assert!(
+            h1_selectable(record),
+            "HTTP/1 match selected an unselectable supplier"
+        );
+        let peer_required = head.requirement.accepts_h1();
+        assert!(
+            !peer_required || prepared.supplier() != head.requester,
+            "HTTP/1 match selected the requester as its own supplier"
+        );
+        if retained.kind == H1MatchKind::BorrowSender {
+            assert_eq!(
+                record.eligibility_group, head.group,
+                "HTTP/1 borrow crossed an eligibility group"
+            );
+        }
+        Some(prepared)
+    }
+
+    /// Selects an HTTP/2 route and checks the pair against the records.
+    ///
+    /// Which ready group is served depends on production's rotation; the
+    /// harness checks only that the served group was ready and that the
+    /// route pairs its queued head with an accepting peer in that group.
+    fn checked_h2_route(&mut self) -> Option<PreparedH2Route> {
+        let demand = self.state.demand.audit();
+        let h2 = self.state.h2_supply.audit();
+        let any_ready = self.profile.groups().into_iter().any(|group| {
+            queued_group_head(&demand, &group).is_some_and(|head| {
+                head.requirement.accepts_h2() && has_accepting_h2_peer(&h2, &group, head.requester)
+            })
+        });
+        let route = self.state.prepare_h2_route();
+        assert_eq!(
+            route.is_some(),
+            any_ready,
+            "HTTP/2 route preparation does not follow route readiness"
+        );
+        let route = route?;
+        self.report.h2_routes += 1;
+        let head = queued_group_head(&demand, &route.eligibility_group)
+            .expect("routed group had a queued head");
+        assert_eq!(
+            route.assignment.requester, head.requester,
+            "HTTP/2 route requester is not the group's queued head"
+        );
+        assert!(
+            head.requirement.accepts_h2(),
+            "HTTP/2 route served a head that does not accept HTTP/2"
+        );
+        assert_ne!(
+            route.supplier, head.requester,
+            "HTTP/2 route selected the requester as its own supplier"
+        );
+        let (_, record) = h2
+            .suppliers
+            .iter()
+            .find(|(supplier, _)| *supplier == route.supplier)
+            .expect("HTTP/2 route supplier is indexed");
+        assert_eq!(
+            record.eligibility_group, route.eligibility_group,
+            "HTTP/2 route crossed an eligibility group"
+        );
+        assert_eq!(
+            record.status,
+            H2SupplyStatus::Accepting {
+                generation: route.generation,
+                idle: matches!(record.status, H2SupplyStatus::Accepting { idle: true, .. }),
+            },
+            "HTTP/2 route does not name the supplier's accepting generation"
+        );
+        Some(route)
+    }
+
+    /// Selects an HTTP/2 reclaim and checks it against the records.
+    ///
+    /// Production also gates reclaim on the transport guaranteeing HTTP/1
+    /// for an HTTP/1-required attempt; the harness always permits it.
+    fn checked_h2_reclaim(&mut self) -> Option<PreparedH2Reclaim> {
+        let demand = self.state.demand.audit();
+        let h2 = self.state.h2_supply.audit();
+        let expected = queued_head(&demand)
+            .filter(|head| !head.requirement.accepts_h2() && has_idle_h2_generation(&h2));
+        let prepared = self.state.h2_supply.prepare_reclaim(&self.state.demand);
+        assert_eq!(
+            prepared.as_ref().map(|prepared| prepared.requester),
+            expected.map(|head| head.requester),
+            "HTTP/2 reclaim does not follow the queued origin head and idle supply"
+        );
+        let prepared = prepared?;
+        let (_, record) = h2
+            .suppliers
+            .iter()
+            .find(|(supplier, _)| *supplier == prepared.supplier)
+            .expect("HTTP/2 reclaim supplier is indexed");
+        assert_eq!(
+            record.status,
+            H2SupplyStatus::Accepting {
+                generation: prepared.generation,
+                idle: true
+            },
+            "HTTP/2 reclaim does not name an idle accepting generation"
+        );
+        Some(prepared)
     }
 
     /// Resolves a match during quiesce and settles any borrow it produces.
@@ -793,40 +992,47 @@ impl Harness {
 
     /// Checks that no work remains once admission reports none.
     ///
+    /// Every predicate is evaluated over the raw demand and supply records in
+    /// the audit snapshots. None of them calls a production selector, so a
+    /// selector that misses eligible supply fails here instead of agreeing
+    /// with itself.
+    ///
     /// These predicates state the current scheduler's contract. Permits and
     /// HTTP/1 supply are selected for the origin head only; HTTP/2 routes are
     /// selected per eligibility group. A scheduler that offers HTTP/1 supply
     /// per group strengthens the HTTP/1 predicate to match the HTTP/2 one.
     fn assert_quiescent(&self) {
+        let demand = self.state.demand.audit();
+        let h1 = self.state.h1_supply.audit();
+        let h2 = self.state.h2_supply.audit();
         if self.state.capacity.available > 0 {
             assert!(
-                !self.state.demand.head_is_queued(),
+                queued_head(&demand).is_none(),
                 "a permit is available while the origin head is queued"
             );
         }
-        if let Some(head) = self.state.demand.queued_head() {
-            let retained = self.state.h1_supply.match_for_requester(&head.requester);
-            if retained.is_none() {
+        if let Some(head) = queued_head(&demand) {
+            let retained = h1
+                .by_requester
+                .iter()
+                .any(|(requester, _)| *requester == head.requester);
+            if !retained {
                 if head.requirement.accepts_h1() {
                     assert!(
-                        self.state
-                            .h1_supply
-                            .selectable_peer_supplier(&head.eligibility_group, head.requester)
-                            .is_none(),
+                        !has_selectable_h1_peer(&h1, Some(&head.group), head.requester),
                         "origin head {:?} could borrow an idle peer sender",
                         head.requester
                     );
                     assert!(
-                        !self
-                            .state
-                            .h1_supply
-                            .has_peer_reclaim_supplier(head.requester),
+                        !has_selectable_h1_peer(&h1, None, head.requester),
                         "origin head {:?} could reclaim a peer HTTP/1 connection",
                         head.requester
                     );
                 } else {
                     assert!(
-                        !self.state.h1_supply.has_any_reclaim_supplier(),
+                        !h1.suppliers
+                            .iter()
+                            .any(|(_, supplier)| h1_selectable(supplier)),
                         "HTTP/2-required head {:?} could reclaim an HTTP/1 connection",
                         head.requester
                     );
@@ -834,22 +1040,19 @@ impl Harness {
             }
             if !head.requirement.accepts_h2() {
                 assert!(
-                    !self.state.h2_supply.has_reclaim_generation(),
+                    !has_idle_h2_generation(&h2),
                     "HTTP/1-required head {:?} could reclaim an idle HTTP/2 generation",
                     head.requester
                 );
             }
         }
         for group in self.profile.groups() {
-            let Some(head) = self.state.demand.queued_group_head(&group) else {
+            let Some(head) = queued_group_head(&demand, &group) else {
                 continue;
             };
             if head.requirement.accepts_h2() {
                 assert!(
-                    self.state
-                        .h2_supply
-                        .routeable_peer_generation(&group, head.requester)
-                        .is_none(),
+                    !has_accepting_h2_peer(&h2, &group, head.requester),
                     "group head {:?} could route to a peer HTTP/2 generation",
                     head.requester
                 );
@@ -933,5 +1136,167 @@ impl Harness {
             h2.reclaiming, self.h2_reclaim,
             "admission's reclaim reservation does not match the held one"
         );
+
+        self.audit_selection_indexes(&demand, &h1, &h2);
     }
+
+    /// Checks production's selection indexes against the raw records.
+    ///
+    /// Production maintains each index incrementally and checks it against
+    /// its own selectors. This recomputes every index membership from record
+    /// fields alone, so an index and a selector that agree with each other
+    /// but not with the records fail here.
+    fn audit_selection_indexes(
+        &self,
+        demand: &DemandAudit,
+        h1: &H1SupplyAudit,
+        h2: &H2SupplyAudit,
+    ) {
+        assert_eq!(
+            queued_head(demand).map(|head| head.requester),
+            self.state.demand.queued_head().map(|head| head.requester),
+            "harness and production disagree on the queued origin head"
+        );
+        for group in self.profile.groups() {
+            assert_eq!(
+                queued_group_head(demand, &group).map(|head| head.requester),
+                self.state
+                    .demand
+                    .queued_group_head(&group)
+                    .map(|head| head.requester),
+                "harness and production disagree on the queued head of {group:?}"
+            );
+        }
+
+        for (supplier, record) in &h1.suppliers {
+            assert_eq!(
+                record.linked,
+                h1_selectable(record),
+                "HTTP/1 supplier {supplier:?} link state does not follow its record"
+            );
+        }
+
+        let reclaiming = h2.reclaiming.as_ref().map(|prepared| prepared.supplier);
+        for (supplier, record) in &h2.suppliers {
+            let accepting = matches!(record.status, H2SupplyStatus::Accepting { .. });
+            assert_eq!(
+                record.group_linked, accepting,
+                "HTTP/2 supplier {supplier:?} group link does not follow its status"
+            );
+            let idle = matches!(record.status, H2SupplyStatus::Accepting { idle: true, .. });
+            assert_eq!(
+                record.reclaim_linked,
+                idle && reclaiming != Some(*supplier),
+                "HTTP/2 supplier {supplier:?} reclaim link does not follow its status"
+            );
+        }
+
+        let expected_ready: Vec<EligibilityGroup> = self
+            .profile
+            .groups()
+            .into_iter()
+            .filter(|group| {
+                queued_group_head(demand, group).is_some_and(|head| {
+                    head.requirement.accepts_h2()
+                        && has_accepting_h2_peer(h2, group, head.requester)
+                })
+            })
+            .collect();
+        assert_eq!(
+            expected_ready, h2.route_ready_groups,
+            "HTTP/2 route-ready groups do not follow demand and supply records"
+        );
+    }
+}
+
+// Readiness recomputed from raw records.
+//
+// These helpers read audit snapshots only. They must not call a production
+// selector; the point of each is to state the selection rule a second time,
+// in terms of record fields, so that the two statements check each other.
+
+/// Queued demand derived from audit records.
+struct AuditHead {
+    requester: PartitionId,
+    requirement: ProtocolRequirement,
+    group: EligibilityGroup,
+}
+
+fn audit_head(demand: &DemandAudit, requester: PartitionId) -> Option<AuditHead> {
+    let partition = demand.partition(&requester)?;
+    if !matches!(partition.residence, DemandResidence::Queued { .. }) {
+        return None;
+    }
+    Some(AuditHead {
+        requester,
+        requirement: partition
+            .requirement
+            .expect("queued demand has an active requirement"),
+        group: partition
+            .active_group
+            .clone()
+            .expect("queued demand has an active eligibility group"),
+    })
+}
+
+/// Returns the origin-order head if it is queued.
+fn queued_head(demand: &DemandAudit) -> Option<AuditHead> {
+    audit_head(demand, *demand.origin_order.first()?)
+}
+
+/// Returns the group-order head of `group` if it is queued.
+fn queued_group_head(demand: &DemandAudit, group: &EligibilityGroup) -> Option<AuditHead> {
+    let (_, order) = demand
+        .group_orders
+        .iter()
+        .find(|(candidate, _)| candidate == group)?;
+    audit_head(demand, *order.first()?)
+}
+
+/// Whether one HTTP/1 record may be selected for borrow or reclaim.
+fn h1_selectable(record: &H1SupplierAudit) -> bool {
+    record.status.has_returnable_connection
+        && !record.status.peer_use_blocked
+        && record.reserved_by.is_none()
+}
+
+/// Whether a selectable HTTP/1 supplier other than `requester` exists.
+///
+/// `group` restricts the search to one eligibility group, as borrow does.
+/// `None` searches origin-wide, as reclaim does.
+///
+/// Production bounds its traversal at `MAX_H1_SUPPLIER_CHECKS` entries past
+/// the order head. Every profile has at most four partitions, so the bound
+/// never truncates and an unbounded scan states the same rule.
+fn has_selectable_h1_peer(
+    h1: &H1SupplyAudit,
+    group: Option<&EligibilityGroup>,
+    requester: PartitionId,
+) -> bool {
+    h1.suppliers.iter().any(|(supplier, record)| {
+        *supplier != requester
+            && group.is_none_or(|group| record.eligibility_group == *group)
+            && h1_selectable(record)
+    })
+}
+
+/// Whether an accepting HTTP/2 generation other than `requester`'s exists in `group`.
+fn has_accepting_h2_peer(
+    h2: &H2SupplyAudit,
+    group: &EligibilityGroup,
+    requester: PartitionId,
+) -> bool {
+    h2.suppliers.iter().any(|(supplier, record)| {
+        *supplier != requester
+            && record.eligibility_group == *group
+            && matches!(record.status, H2SupplyStatus::Accepting { .. })
+    })
+}
+
+/// Whether reclaim could select an idle HTTP/2 generation right now.
+fn has_idle_h2_generation(h2: &H2SupplyAudit) -> bool {
+    h2.reclaiming.is_none()
+        && h2.suppliers.iter().any(|(_, record)| {
+            matches!(record.status, H2SupplyStatus::Accepting { idle: true, .. })
+        })
 }
