@@ -1246,8 +1246,9 @@ impl Merge {
     /// Compares a later definition with the kept one. Like the reference implementation, an equal
     /// definition replaces the kept one (so the last of equal definitions provides the source
     /// locations), with a note; a different one conflicts and is dropped. `sugar_traits` are the
-    /// `(member, trait)` pairs the later definition's `$name` sugar applies, which belong to it
-    /// like definition traits.
+    /// `(member, trait)` pairs of `$name` sugar whose values the later definition provides, like
+    /// definition traits: its own sugar, and the kept definition's sugar that no applied trait
+    /// replaced (see [`mixins::ResolvedDuplicate`]).
     fn compare_duplicate(&mut self, duplicate: Shape, sugar_traits: &[(ShapeId, ShapeId)]) {
         let id = duplicate.id().clone();
         let kept = &self.shapes[&id];
@@ -1316,8 +1317,10 @@ impl Merge {
         for mixins::ResolvedDuplicate {
             shape,
             sugar_traits,
+            kept_sugar_traits,
         } in duplicates
         {
+            let sugar_traits: Vec<_> = sugar_traits.into_iter().chain(kept_sugar_traits).collect();
             self.compare_duplicate(shape, &sugar_traits);
         }
         for (target, traits) in unclaimed {

@@ -85,6 +85,30 @@ pub(super) struct ResolvedDuplicate {
     /// [`ElidedDeclaration::sugar`]). Like the sugar of a declared member, they belong to the
     /// definition, so an equal later definition provides their values and locations.
     pub(super) sugar_traits: Vec<(ShapeId, ShapeId)>,
+    /// The `(member, trait)` pairs that the kept definition's `$name` sugar applies and that no
+    /// held trait replaces. This definition is equal to the kept one, so its values for them are
+    /// its own, which an equal later definition provides.
+    pub(super) kept_sugar_traits: Vec<(ShapeId, ShapeId)>,
+}
+
+/// The `(member, trait)` pairs that the `$name` sugar of `elided` (the members of one
+/// definition of `id`) applies and that no held trait replaces.
+fn surviving_sugar(
+    id: &ShapeId,
+    elided: &IndexMap<String, ElidedDeclaration>,
+    held: &IndexMap<ShapeId, TraitMap>,
+) -> Vec<(ShapeId, ShapeId)> {
+    let mut pairs = Vec::new();
+    for (name, declaration) in elided {
+        let member = member_id(id, name);
+        let held = held.get(&member);
+        for trait_id in declaration.sugar.keys() {
+            if !held.is_some_and(|held| held.contains_key(trait_id)) {
+                pairs.push((member.clone(), trait_id.clone()));
+            }
+        }
+    }
+    pairs
 }
 
 /// Resolves the mixins of every shape that has them, mixins before the shapes that use them.
@@ -144,6 +168,8 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                 .map_or(&no_elided_members, |elided| &elided.members)
         };
         // Later definitions first: they read the held traits, which the kept one then claims.
+        let kept_sugar_traits =
+            surviving_sugar(&id, elided_members(&shapes[&id]), &inherited_traits);
         let mut others = Vec::new();
         for Duplicate {
             shape: mut duplicate,
@@ -177,6 +203,7 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                 others.push(ResolvedDuplicate {
                     shape: duplicate,
                     sugar_traits,
+                    kept_sugar_traits: kept_sugar_traits.clone(),
                 });
             }
         }
