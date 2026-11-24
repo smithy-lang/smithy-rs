@@ -680,6 +680,11 @@ impl<'a> Lowerer<'a> {
                         span: name_span,
                     };
                     self.elided_member(elided);
+                } else {
+                    // The member has no target, so it isn't kept, but its written traits are still
+                    // checked, as in the reference implementation. The sugar isn't: the reference
+                    // implementation never applies it to a member without a target.
+                    self.traits(scope, &member.annotations, Vec::new(), &member_pointer);
                 }
                 continue;
             };

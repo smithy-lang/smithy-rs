@@ -182,9 +182,10 @@ fn rust_code(fixture: &str, java_event: &str) -> DiagnosticCode {
             // Mixins of another shape type.
             "focused_mixins_type_mismatch" => InvalidTarget,
             // A `$name` member that no bound resource or mixin provides.
-            "focused_mixins_elision_unknown" | "focused_mixins_duplicate_elided_unknown" => {
-                InvalidProperty
-            }
+            "focused_mixins_elision_unknown"
+            | "focused_mixins_duplicate_elided_unknown"
+            | "focused_elided_failed_trait_conflict"
+            | "focused_elided_failed_default_sugar" => InvalidProperty,
             // A trait applied to a member that a shape neither declares nor inherits.
             "focused_mixins_apply_unknown_member" => UnknownShape,
             // An enum without members and without mixins is a syntax error here, because the
@@ -205,6 +206,9 @@ fn additional_rust_codes(fixture: &str) -> &'static [DiagnosticCode] {
         "focused_mixins_type_mismatch" | "focused_mixins_member_conflict" => {
             &[DiagnosticCode::UnresolvedReference]
         }
+        // Conflicting traits on members whose target cannot be elided, which Java reports with
+        // the same `Model` ID as the failed elision.
+        "focused_elided_failed_trait_conflict" => &[DiagnosticCode::TraitConflict],
         _ => &[],
     }
 }

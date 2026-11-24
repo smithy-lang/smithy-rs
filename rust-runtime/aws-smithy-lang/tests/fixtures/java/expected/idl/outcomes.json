@@ -145,6 +145,32 @@
                 "message": "Trait `documentation` applied to unknown shape `ex#Missing`"
             }
         },
+        "invalid/focused_elided_failed_default_sugar": {
+            "accepted": false,
+            "errors": [
+                "Model"
+            ],
+            "dangers": [],
+            "firstError": {
+                "file": "focused_elided_failed_default_sugar.smithy",
+                "line": 8,
+                "column": 5,
+                "message": "Member target was elided, but no bound resource or mixin contained a matching identifier or member name."
+            }
+        },
+        "invalid/focused_elided_failed_trait_conflict": {
+            "accepted": false,
+            "errors": [
+                "Model"
+            ],
+            "dangers": [],
+            "firstError": {
+                "file": "focused_elided_failed_trait_conflict.smithy",
+                "line": 7,
+                "column": 5,
+                "message": "Conflicting `smithy.api#default` trait found on shape `ex#S$x`. The previous trait was defined at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_elided_failed_trait_conflict.smithy [6, 5]`, and a conflicting trait was defined at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_elided_failed_trait_conflict.smithy [7, 5]`."
+            }
+        },
         "invalid/focused_mixins_apply_unknown_member": {
             "accepted": false,
             "errors": [
