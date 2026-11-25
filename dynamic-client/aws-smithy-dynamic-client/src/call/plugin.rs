@@ -6,7 +6,7 @@
 use crate::auth;
 use crate::client::warn_unused_keys;
 use crate::config::{self, puts_plugin, ConfigParts};
-use crate::endpoint::Params;
+use crate::endpoint::EndpointParamsInterceptor;
 use crate::error::DynamicOperationError;
 use crate::serde::{DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
@@ -20,6 +20,7 @@ use aws_smithy_runtime::client::retries::classifiers::{
 use aws_smithy_runtime_api::client::auth::{AuthSchemeOptionResolverParams, SharedAuthScheme};
 use aws_smithy_runtime_api::client::endpoint::EndpointResolverParams;
 use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
+use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
 use aws_smithy_runtime_api::client::orchestrator::Metadata;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
 use aws_smithy_runtime_api::client::runtime_plugin::{SharedRuntimePlugin, StaticRuntimePlugin};
@@ -52,15 +53,18 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     #[cfg(feature = "aws")]
     auth::aws::store_operation_auth(&operation_view, auth_params.auth_schemes(), &mut layer);
     layer.store_put(AuthSchemeOptionResolverParams::new(auth_params));
-    // TODO(dynamic-client): Bind the endpoint parameters from the config and the input. For
-    // now, each parameter has its default.
+    let mut components = RuntimeComponentsBuilder::new("DynamicOperation");
     match &client.endpoint_parameters {
         Some(parameters) => {
-            layer.store_put(EndpointResolverParams::new(Params::defaults(parameters)))
+            components.push_interceptor(SharedInterceptor::permanent(
+                EndpointParamsInterceptor::new(parameters.clone(), &operation_view),
+            ));
         }
-        None => layer.store_put(EndpointResolverParams::new(())),
-    };
-    let components = RuntimeComponentsBuilder::new("DynamicOperation")
+        None => {
+            layer.store_put(EndpointResolverParams::new(()));
+        }
+    }
+    let components = components
         .with_retry_classifier(TransientErrorClassifier::<DynamicOperationError>::new())
         .with_retry_classifier(ModeledAsRetryableClassifier::<DynamicOperationError>::new())
         .with_auth_scheme(SharedAuthScheme::new(NoAuthScheme::new()))

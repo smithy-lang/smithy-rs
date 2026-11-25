@@ -1,0 +1,168 @@
+/*
+ * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Sets the endpoint parameters of each call to one operation. Generated clients have one such
+// interceptor for each operation, named `<Operation>EndpointParamsInterceptor`.
+
+use super::params::{Params, RuleParameter};
+use super::value::RuleValue;
+use crate::DynamicInput;
+use aws_smithy_lang::endpoint_rules::{ContextParam, StaticContextParams};
+use aws_smithy_lang::shape::OperationView;
+use aws_smithy_lang::traits::TraitDecodeError;
+use aws_smithy_lang::ShapeId;
+use aws_smithy_runtime_api::box_error::BoxError;
+use aws_smithy_runtime_api::client::endpoint::EndpointResolverParams;
+use aws_smithy_runtime_api::client::interceptors::context::BeforeSerializationInterceptorContextRef;
+use aws_smithy_runtime_api::client::interceptors::Intercept;
+use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::Document;
+use std::sync::Arc;
+
+const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
+
+// Each parameter starts at its default. The interceptor then applies the built-ins, the
+// `@staticContextParams` values and the `@contextParam` input members, in that order. A later
+// source overwrites an earlier one. Generated clients use the same order.
+//
+// TODO(dynamic-client): Bind `@operationContextParams` once the client evaluates JMESPath paths
+// over the input.
+#[derive(Debug)]
+pub(crate) struct EndpointParamsInterceptor {
+    parameters: Arc<[RuleParameter]>,
+    // `Err` holds the error of a binding trait that doesn't decode. Each call fails with it.
+    bindings: Result<Bindings, Arc<TraitDecodeError>>,
+}
+
+// The bindings of one operation, by parameter slot.
+#[derive(Debug)]
+struct Bindings {
+    // The value of each `@staticContextParams` entry.
+    statics: Vec<(usize, RuleValue)>,
+    // Each `@contextParam` member.
+    members: Vec<ContextMember>,
+}
+
+// An input member with `@contextParam`.
+#[derive(Debug)]
+struct ContextMember {
+    slot: usize,
+    name: String,
+    // Whether the member has `@required`. Then a call with the member unset or blank fails, as
+    // in generated clients.
+    required: bool,
+}
+
+impl EndpointParamsInterceptor {
+    pub(crate) fn new(parameters: Arc<[RuleParameter]>, operation: &OperationView<'_>) -> Self {
+        let bindings = bindings(&parameters, operation).map_err(Arc::new);
+        Self {
+            parameters,
+            bindings,
+        }
+    }
+}
+
+// Reads the binding traits of `operation`. Skips a binding for a parameter the rules lack.
+fn bindings(
+    parameters: &[RuleParameter],
+    operation: &OperationView<'_>,
+) -> Result<Bindings, TraitDecodeError> {
+    let slot = |name: &str| {
+        parameters
+            .iter()
+            .position(|parameter| parameter.name == name)
+    };
+    let mut statics = Vec::new();
+    if let Some(params) = operation.traits().get_as::<StaticContextParams>()? {
+        for param in params.iter() {
+            if let Some(slot) = slot(param.name()) {
+                statics.push((slot, RuleValue::from(param.value())));
+            }
+        }
+    }
+    let mut members = Vec::new();
+    for member in operation.input_shape().members().iter() {
+        if let Some(param) = member.traits().get_as::<ContextParam>()? {
+            if let Some(slot) = slot(param.name()) {
+                members.push(ContextMember {
+                    slot,
+                    name: member.name().to_owned(),
+                    required: member.has_trait(&REQUIRED),
+                });
+            }
+        }
+    }
+    Ok(Bindings { statics, members })
+}
+
+impl Intercept for EndpointParamsInterceptor {
+    fn name(&self) -> &'static str {
+        "EndpointParamsInterceptor"
+    }
+
+    fn read_before_execution(
+        &self,
+        context: &BeforeSerializationInterceptorContextRef<'_>,
+        cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        let bindings = self.bindings.as_ref().map_err(|error| error.clone())?;
+        let mut params = Params::defaults(&self.parameters);
+        #[cfg(feature = "aws")]
+        if let Some(region) = cfg.load::<aws_types::region::Region>() {
+            for (slot, parameter) in self.parameters.iter().enumerate() {
+                if parameter.built_in.as_deref() == Some("AWS::Region") {
+                    params.values[slot] = Some(RuleValue::String(region.as_ref().to_owned()));
+                }
+            }
+        }
+        for (slot, value) in &bindings.statics {
+            params.values[*slot] = Some(value.clone());
+        }
+        let input = context
+            .input()
+            .downcast_ref::<DynamicInput>()
+            .expect("the input of a call is a `DynamicInput`");
+        let members = input.members().as_object();
+        for ContextMember {
+            slot,
+            name: member,
+            required,
+        } in &bindings.members
+        {
+            let value = members.and_then(|members| members.get(member));
+            let blank = match value {
+                None | Some(Document::Null) => true,
+                Some(Document::String(value)) => value.trim().is_empty(),
+                Some(_) => false,
+            };
+            if *required && blank {
+                return Err(format!(
+                    "the input member `{member}` is required by the endpoint parameter `{}`, but \
+                     it is unset or blank",
+                    self.parameters[*slot].name
+                )
+                .into());
+            }
+            let value = match value {
+                None | Some(Document::Null) => continue,
+                Some(Document::String(value)) => RuleValue::String(value.clone()),
+                Some(Document::Bool(value)) => RuleValue::Bool(*value),
+                Some(_) => {
+                    return Err(format!(
+                        "the endpoint parameter `{}` takes a string or a boolean, but the input \
+                         member `{member}` holds another type",
+                        self.parameters[*slot].name
+                    )
+                    .into())
+                }
+            };
+            params.values[*slot] = Some(value);
+        }
+        cfg.interceptor_state()
+            .store_put(EndpointResolverParams::new(params));
+        Ok(())
+    }
+}

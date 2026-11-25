@@ -73,6 +73,151 @@
         "smithy.example#GetGauge": {
             "type": "operation"
         },
+        "smithy.example#Bound": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetWidget"
+                },
+                {
+                    "target": "smithy.example#GetCount"
+                },
+                {
+                    "target": "smithy.example#GetBucket"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Region": {
+                            "type": "string",
+                            "builtIn": "AWS::Region"
+                        },
+                        "Stage": {
+                            "type": "string",
+                            "required": true,
+                            "default": "prod"
+                        },
+                        "Name": {
+                            "type": "string"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Name"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Region"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{Name}.{Stage}.{Region}.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Name"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{Name}.{Stage}.example.com"
+                            }
+                        },
+                        {
+                            "type": "error",
+                            "conditions": [],
+                            "error": "no name"
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetWidget": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetWidgetInput"
+            },
+            "traits": {
+                "smithy.rules#staticContextParams": {
+                    "Stage": {
+                        "value": "beta"
+                    },
+                    "Name": {
+                        "value": "static"
+                    }
+                }
+            }
+        },
+        "smithy.example#GetWidgetInput": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.rules#contextParam": {
+                            "name": "Name"
+                        }
+                    }
+                },
+                "other": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.rules#contextParam": {
+                            "name": "Missing"
+                        }
+                    }
+                }
+            }
+        },
+        "smithy.example#GetCount": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetCountInput"
+            },
+            "traits": {
+                "smithy.rules#staticContextParams": {
+                    "Name": {
+                        "value": "static"
+                    }
+                }
+            }
+        },
+        "smithy.example#GetCountInput": {
+            "type": "structure",
+            "members": {
+                "count": {
+                    "target": "smithy.api#Integer",
+                    "traits": {
+                        "smithy.rules#contextParam": {
+                            "name": "Name"
+                        }
+                    }
+                }
+            }
+        },
         "smithy.example#Custom": {
             "type": "service",
             "version": "2024-01-01",
@@ -108,6 +253,26 @@
                             "error": "no host"
                         }
                     ]
+                }
+            }
+        },
+        "smithy.example#GetBucket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetBucketInput"
+            }
+        },
+        "smithy.example#GetBucketInput": {
+            "type": "structure",
+            "members": {
+                "bucket": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.rules#contextParam": {
+                            "name": "Name"
+                        }
+                    }
                 }
             }
         }

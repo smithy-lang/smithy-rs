@@ -11,6 +11,7 @@
 
 mod expression;
 mod functions;
+mod interceptor;
 // Left out of the published package: see the file.
 #[cfg(all(test, feature = "aws"))]
 mod model_tests;
@@ -18,7 +19,8 @@ mod params;
 mod resolver;
 mod value;
 
-pub(crate) use params::{Params, RuleParameter};
+pub(crate) use interceptor::EndpointParamsInterceptor;
+pub(crate) use params::RuleParameter;
 pub(crate) use resolver::DefaultResolver;
 
 use crate::error::BuildError;
@@ -135,6 +137,7 @@ mod tests {
     use aws_smithy_http_client::test_util::infallible_client_fn;
     use aws_smithy_lang::ShapeId;
     use aws_smithy_types::body::SdkBody;
+    use aws_smithy_types::Document;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -226,6 +229,125 @@ mod tests {
             panic!("{error:?}");
         };
         assert_eq!("example.lookup", function);
+    }
+
+    #[tokio::test]
+    async fn static_context_params_win_over_defaults() {
+        let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
+        client.call("GetWidget").send().await.unwrap();
+        assert_eq!(
+            vec!["https://static.beta.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_context_param_member_wins_over_static_context_params() {
+        let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
+        client
+            .call("GetWidget")
+            .input(Document::Object(
+                [("name".to_owned(), Document::String("gear".to_owned()))].into(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            vec!["https://gear.beta.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_context_param_member_of_another_type_fails_the_call() {
+        use aws_smithy_runtime_api::client::result::SdkError;
+        use aws_smithy_types::Number;
+        let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
+        // Without the member, the call uses the static value and succeeds.
+        client.call("GetCount").send().await.unwrap();
+        let input =
+            Document::Object([("count".to_owned(), Document::Number(Number::PosInt(1)))].into());
+        let error = client
+            .call("GetCount")
+            .input(input)
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SdkError::ConstructionFailure(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            vec!["https://static.prod.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_required_context_param_member_that_is_unset_or_blank_fails_the_call() {
+        use aws_smithy_runtime_api::client::result::SdkError;
+        let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
+        let bucket = |value: &str| {
+            Document::Object([("bucket".to_owned(), Document::String(value.to_owned()))].into())
+        };
+        for input in [
+            Document::Object(Default::default()),
+            bucket(""),
+            bucket("   "),
+        ] {
+            let error = client
+                .call("GetBucket")
+                .input(input)
+                .send()
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, SdkError::ConstructionFailure(_)),
+                "{error:?}"
+            );
+        }
+        assert!(sent.lock().unwrap().is_empty());
+        client
+            .call("GetBucket")
+            .input(bucket("pail"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            vec!["https://pail.prod.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[cfg(feature = "aws")]
+    #[tokio::test]
+    async fn the_region_built_in_comes_from_the_config() {
+        use crate::config::Region;
+        let config = Config::builder().region(Region::new("us-west-2"));
+        let (client, sent) = build("smithy.example#Bound", config).unwrap();
+        client.call("GetWidget").send().await.unwrap();
+        assert_eq!(
+            vec!["https://static.beta.us-west-2.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[cfg(feature = "aws")]
+    #[tokio::test]
+    async fn a_per_call_region_override_changes_the_endpoint() {
+        use crate::config::Region;
+        let config = Config::builder().region(Region::new("us-west-2"));
+        let (client, sent) = build("smithy.example#Bound", config).unwrap();
+        client
+            .call("GetWidget")
+            .config_override(Config::builder().region(Region::new("eu-west-1")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            vec!["https://static.beta.eu-west-1.example.com/"],
+            *sent.lock().unwrap()
+        );
     }
 
     #[cfg(feature = "aws")]
