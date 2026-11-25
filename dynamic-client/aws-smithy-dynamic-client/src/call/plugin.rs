@@ -6,6 +6,7 @@
 use crate::auth;
 use crate::client::warn_unused_keys;
 use crate::config::{self, puts_plugin, ConfigParts};
+use crate::endpoint::Params;
 use crate::error::DynamicOperationError;
 use crate::serde::{DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
@@ -51,8 +52,14 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     #[cfg(feature = "aws")]
     auth::aws::store_operation_auth(&operation_view, auth_params.auth_schemes(), &mut layer);
     layer.store_put(AuthSchemeOptionResolverParams::new(auth_params));
-    // TODO(dynamic-client): Resolve the endpoint from the model's endpoint rules.
-    layer.store_put(EndpointResolverParams::new(()));
+    // TODO(dynamic-client): Bind the endpoint parameters from the config and the input. For
+    // now, each parameter has its default.
+    match &client.endpoint_parameters {
+        Some(parameters) => {
+            layer.store_put(EndpointResolverParams::new(Params::defaults(parameters)))
+        }
+        None => layer.store_put(EndpointResolverParams::new(())),
+    };
     let components = RuntimeComponentsBuilder::new("DynamicOperation")
         .with_retry_classifier(TransientErrorClassifier::<DynamicOperationError>::new())
         .with_retry_classifier(ModeledAsRetryableClassifier::<DynamicOperationError>::new())
@@ -82,7 +89,12 @@ pub(super) fn per_call_plugins(
     mut config_override: config::Builder,
 ) -> Vec<SharedRuntimePlugin> {
     let puts = std::mem::take(&mut config_override.puts);
-    warn_unused_keys(&client.service_view(), &puts, &client.unused_keys);
+    warn_unused_keys(
+        &client.service_view(),
+        client.endpoint_parameters.as_deref(),
+        &puts,
+        &client.unused_keys,
+    );
     let ConfigParts {
         layer,
         mut components,

@@ -8,9 +8,9 @@
 use super::DynamicClient;
 use crate::auth::DefaultAuthSchemeResolver;
 use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
+use crate::endpoint::RuleParameter;
 use crate::error::{BuildError, MissingHttpClient};
 use crate::protocol::{detect_protocol, protocol_traits, AWS_QUERY};
-use aws_smithy_lang::endpoint_rules::{EndpointBdd, EndpointRuleSet, Parameters};
 use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet};
 use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::traversal::Walker;
@@ -118,6 +118,10 @@ impl DynamicClientBuilder {
             .get_or_insert_with(|| DefaultAuthSchemeResolver.into_shared());
         let puts = std::mem::take(&mut config.puts);
         let auth_schemes = std::mem::take(&mut config.auth_schemes);
+        let endpoint_rules = crate::endpoint::rules(&service_view)?;
+        let endpoint_parameters = endpoint_rules
+            .as_ref()
+            .map(|rules| rules.parameters.clone());
         let ConfigParts {
             mut layer,
             mut components,
@@ -136,6 +140,16 @@ impl DynamicClientBuilder {
         for auth_scheme in auth_schemes {
             components.push_auth_scheme(auth_scheme);
         }
+        // A runtime plugin's endpoint resolver replaces this one, because the plugins are applied
+        // after the config.
+        let missing_endpoint_function = match endpoint_rules.map(|rules| rules.resolver) {
+            Some(Ok(resolver)) => {
+                components.set_endpoint_resolver(Some(resolver));
+                None
+            }
+            Some(Err(function)) => Some(function),
+            None => None,
+        };
         let mut runtime_plugins =
             runtime_plugins(components, layer, behavior_version, service.name());
         if let Some(puts) = puts_plugin(&puts) {
@@ -150,9 +164,21 @@ impl DynamicClientBuilder {
         components
             .validate_base_client_config(&cfg)
             .map_err(BuildError::invalid_config)?;
+        // Rules that call a function the client lacks can't resolve endpoints. That fails only
+        // when no runtime plugin set an endpoint resolver of its own.
+        if let Some(function) = missing_endpoint_function {
+            if components.endpoint_resolver().is_none() {
+                return Err(BuildError::unknown_endpoint_function(service, function));
+            }
+        }
         // Runs after the last step that can fail, so a failed build logs no warning.
         let unused_keys = Mutex::default();
-        warn_unused_keys(&service_view, &puts, &unused_keys);
+        warn_unused_keys(
+            &service_view,
+            endpoint_parameters.as_deref(),
+            &puts,
+            &unused_keys,
+        );
         let mut operations: Vec<ShapeId> = schemas.operation_ids().cloned().collect();
         operations.sort_by(|a, b| a.name().cmp(b.name()));
         Ok(DynamicClient {
@@ -161,6 +187,7 @@ impl DynamicClientBuilder {
             operations: operations.into(),
             sdk_id: sdk_id(&service_view).into(),
             unused_keys: Arc::new(unused_keys),
+            endpoint_parameters,
             runtime_plugins,
         })
     }
@@ -183,6 +210,7 @@ fn sdk_id(service: &ServiceView<'_>) -> String {
 // the service again.
 pub(crate) fn warn_unused_keys(
     service: &ServiceView<'_>,
+    endpoint_parameters: Option<&[RuleParameter]>,
     keys: &[Put],
     unused: &Mutex<HashMap<TypeId, bool>>,
 ) {
@@ -193,7 +221,7 @@ pub(crate) fn warn_unused_keys(
         .cloned()
         .collect();
     if !new.is_empty() {
-        let names = unused_keys(service, &new);
+        let names = unused_keys(service, endpoint_parameters, &new);
         for key in new {
             unused.insert(key.type_id, names.contains(&key.name));
         }
@@ -213,7 +241,11 @@ pub(crate) fn warn_unused_keys(
 
 // Returns the type names of the keys set by `put` that the service never uses, each once. A key
 // is used when any of its `APPLIES` conditions holds, or when it has none.
-fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
+fn unused_keys(
+    service: &ServiceView<'_>,
+    endpoint_parameters: Option<&[RuleParameter]>,
+    keys: &[Put],
+) -> Vec<&'static str> {
     if keys.is_empty() {
         return Vec::new();
     }
@@ -242,14 +274,7 @@ fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
             _ => None,
         })
         .collect();
-    // TODO(dynamic-client): Read the parameters from the one `EndpointBdd` that endpoint
-    // resolution uses, once `build()` builds it. A service with only `@endpointRuleSet` gets its
-    // BDD from `EndpointRuleSet::compile`, so the rule-tree form goes away here too.
-    let missing_built_ins = if wanted_built_ins.is_empty() {
-        Some(wanted_built_ins)
-    } else {
-        missing_built_ins(service, wanted_built_ins)
-    };
+    let missing_built_ins = missing_built_ins(endpoint_parameters, wanted_built_ins);
     let mut seen = HashSet::new();
     keys.iter()
         .filter(|key| seen.insert(key.type_id))
@@ -257,9 +282,9 @@ fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
             !key.applies.is_empty()
                 && !key.applies.iter().any(|applies| match applies {
                     Applies::Trait(id) => !missing_traits.contains(id),
-                    Applies::EndpointBuiltIn(built_in) => missing_built_ins
-                        .as_ref()
-                        .is_none_or(|missing| !missing.contains(built_in.as_str())),
+                    Applies::EndpointBuiltIn(built_in) => {
+                        !missing_built_ins.contains(built_in.as_str())
+                    }
                     // A condition added later is treated as holding, so it never warns.
                     _ => true,
                 })
@@ -269,28 +294,19 @@ fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
 }
 
 // Returns the names in `wanted` that no parameter of the service's endpoint rules declares as its
-// `builtIn`. The BDD form is read first, then the rule-tree form. Returns `None` when the rules
-// fail to decode, so no built-in key is reported. Decode errors are reported by endpoint
-// resolution.
+// `builtIn`. A service with no rules declares none.
 fn missing_built_ins<'k>(
-    service: &ServiceView<'_>,
+    endpoint_parameters: Option<&[RuleParameter]>,
     mut wanted: HashSet<&'k str>,
-) -> Option<HashSet<&'k str>> {
-    let mut remove_declared = |parameters: &Parameters| {
-        for built_in in parameters
-            .iter()
-            .filter_map(|parameter| parameter.built_in())
-        {
-            wanted.remove(built_in);
-        }
-    };
-    let traits = service.traits();
-    if let Some(bdd) = traits.get_as::<EndpointBdd>().ok()? {
-        remove_declared(bdd.parameters());
-    } else if let Some(rule_set) = traits.get_as::<EndpointRuleSet>().ok()? {
-        remove_declared(rule_set.parameters());
+) -> HashSet<&'k str> {
+    for built_in in endpoint_parameters
+        .into_iter()
+        .flatten()
+        .filter_map(|parameter| parameter.built_in.as_deref())
+    {
+        wanted.remove(built_in);
     }
-    Some(wanted)
+    wanted
 }
 
 // Fails when no HTTP client is set after every plugin is applied. A generated client finds a
@@ -403,7 +419,7 @@ mod tests {
     use aws_smithy_runtime_api::client::runtime_components::{
         RuntimeComponents, RuntimeComponentsBuilder,
     };
-    use aws_smithy_runtime_api::client::runtime_plugin::RuntimePlugin;
+    use aws_smithy_runtime_api::client::runtime_plugin::{RuntimePlugin, StaticRuntimePlugin};
     use aws_smithy_schema::protocol::{
         ServiceShapeName, ServiceShapeNamespace, ServiceVersion, ServiceXmlNamespace,
     };
@@ -435,6 +451,22 @@ mod tests {
                 .http_client(NeverClient::new())
                 .sleep_impl(sleep),
         )
+    }
+
+    // A builder for DynamoDB, with an endpoint resolver of its own. Without the `aws` feature,
+    // the client can't evaluate DynamoDB's endpoint rules, and `build()` fails without one.
+    fn dynamodb() -> super::DynamicClientBuilder {
+        use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
+        let endpoint = StaticRuntimePlugin::new().with_runtime_components(
+            RuntimeComponentsBuilder::new("TestEndpoint").with_endpoint_resolver(Some(
+                StaticUriEndpointResolver::uri("https://example.com"),
+            )),
+        );
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../aws/sdk/aws-models/dynamodb.json");
+        builder()
+            .model_file(path)
+            .config(Config::builder().runtime_plugin(endpoint))
     }
 
     fn build_error(file: &str, service: Option<&str>) -> BuildError {
@@ -504,9 +536,7 @@ mod tests {
 
     #[test]
     fn builds_schemas_lazily_for_dynamodb() {
-        let dynamodb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../aws/sdk/aws-models/dynamodb.json");
-        let client = builder().model_file(dynamodb).build().unwrap();
+        let client = dynamodb().build().unwrap();
         assert_eq!(Materialization::Lazy, client.schemas.materialization());
         assert_eq!(
             "com.amazonaws.dynamodb#DynamoDB_20120810",
@@ -545,9 +575,7 @@ mod tests {
 
     #[test]
     fn detects_the_protocol_from_the_service_trait() {
-        let dynamodb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../aws/sdk/aws-models/dynamodb.json");
-        let client = builder().model_file(dynamodb).build().unwrap();
+        let client = dynamodb().build().unwrap();
         assert_eq!("aws.protocols#awsJson1_0", client.protocol_id());
     }
 
@@ -994,7 +1022,9 @@ mod tests {
         let model = Model::from_json_file(model(name)).unwrap();
         let service = model.services().next().unwrap();
         let keys = crate::config::Builder::from(config).puts;
-        super::unused_keys(&service, &keys)
+        let rules = crate::endpoint::rules(&service).unwrap();
+        let parameters = rules.map(|rules| rules.parameters);
+        super::unused_keys(&service, parameters.as_deref(), &keys)
     }
 
     #[test]
@@ -1032,7 +1062,9 @@ mod tests {
         let model = Model::from_json_file(model("endpoint-rules.json")).unwrap();
         let service = model.services().next().unwrap();
         let wanted = HashSet::from(["AWS::UseFIPS"]);
-        let missing = super::missing_built_ins(&service, wanted).expect("the rules decode");
+        let rules = crate::endpoint::rules(&service).unwrap();
+        let parameters = rules.map(|rules| rules.parameters);
+        let missing = super::missing_built_ins(parameters.as_deref(), wanted);
         assert!(missing.is_empty());
         let config = Config::builder().put(AppendKey(1)).build();
         assert!(unused("endpoint-rules.json", config).is_empty());

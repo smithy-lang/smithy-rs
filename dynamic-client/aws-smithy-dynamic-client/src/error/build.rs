@@ -45,6 +45,14 @@ pub(crate) enum BuildErrorKind {
     InvalidConfig {
         source: BoxError,
     },
+    InvalidEndpointRules {
+        service: ShapeId,
+        source: BoxError,
+    },
+    UnknownEndpointFunction {
+        service: ShapeId,
+        function: String,
+    },
 }
 
 impl BuildError {
@@ -105,6 +113,18 @@ impl BuildError {
     pub(crate) fn invalid_config(source: BoxError) -> Self {
         Self {
             kind: BuildErrorKind::InvalidConfig { source },
+        }
+    }
+
+    pub(crate) fn invalid_endpoint_rules(service: ShapeId, source: BoxError) -> Self {
+        Self {
+            kind: BuildErrorKind::InvalidEndpointRules { service, source },
+        }
+    }
+
+    pub(crate) fn unknown_endpoint_function(service: ShapeId, function: String) -> Self {
+        Self {
+            kind: BuildErrorKind::UnknownEndpointFunction { service, function },
         }
     }
 
@@ -177,6 +197,20 @@ impl fmt::Display for BuildError {
                  version, but the service has no `version`"
             ),
             BuildErrorKind::InvalidConfig { .. } => write!(f, "invalid client configuration"),
+            BuildErrorKind::InvalidEndpointRules { service, .. } => {
+                write!(f, "the endpoint rules of service `{service}` are invalid")
+            }
+            BuildErrorKind::UnknownEndpointFunction { service, function } => {
+                write!(
+                    f,
+                    "the endpoint rules of service `{service}` call the function `{function}`, \
+                     and the client has no implementation of it"
+                )?;
+                if cfg!(not(feature = "aws")) && function.starts_with("aws.") {
+                    write!(f, "; the `aws.*` functions need the `aws` feature")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -194,6 +228,8 @@ impl Error for BuildError {
             BuildErrorKind::MissingBehaviorVersion => None,
             BuildErrorKind::MissingServiceVersion { .. } => None,
             BuildErrorKind::InvalidConfig { source } => Some(source.as_ref()),
+            BuildErrorKind::InvalidEndpointRules { source, .. } => Some(source.as_ref()),
+            BuildErrorKind::UnknownEndpointFunction { .. } => None,
         }
     }
 }

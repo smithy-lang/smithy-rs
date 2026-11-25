@@ -67,6 +67,8 @@ pub struct DynamicClient {
     // Whether the service never uses each config key set by `put`, keyed by the key's type.
     // Each key is looked up on its first use, at `build()` or in a call's config override.
     pub(crate) unused_keys: Arc<Mutex<HashMap<TypeId, bool>>>,
+    // The parameters of the service's endpoint rules. `None` when the service has no rules.
+    pub(crate) endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
     // The default plugins, then the plugin for the client's config, in the order generated
     // clients apply them. The protocol and the service facts are stored in the config plugin's
     // layer.

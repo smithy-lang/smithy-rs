@@ -1,0 +1,115 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "smithy.example#Gauges": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Stage": {
+                            "type": "string",
+                            "required": true,
+                            "default": "prod"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://{Stage}.gauges.example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#Partitioned": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "aws.partition",
+                                    "argv": [
+                                        "us-west-2"
+                                    ],
+                                    "assign": "partition"
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://gauges.{partition#dnsSuffix}"
+                            }
+                        },
+                        {
+                            "type": "error",
+                            "conditions": [],
+                            "error": "no partition"
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetGauge": {
+            "type": "operation"
+        },
+        "smithy.example#Custom": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "example.lookup",
+                                    "argv": [
+                                        "x"
+                                    ],
+                                    "assign": "host"
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{host}"
+                            }
+                        },
+                        {
+                            "type": "error",
+                            "conditions": [],
+                            "error": "no host"
+                        }
+                    ]
+                }
+            }
+        }
+    }
+}

@@ -8,6 +8,8 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/smithy-lang/smithy-rs"
 rust-version = "1.94.1"
+# The model tests read the AWS models from the repository, so the package leaves them out.
+exclude = ["src/endpoint/model_tests.rs"]
 
 [features]
 default = ["aws", "default-https-client", "rt-tokio"]

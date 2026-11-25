@@ -23,6 +23,7 @@ mod auth;
 pub mod call;
 pub mod client;
 pub mod config;
+mod endpoint;
 // The functions of the endpoint rules standard library and the AWS library, as generated clients
 // use them. The files are copied as they are, so they keep the lint levels of their source crate.
 #[allow(dead_code, rust_2018_idioms)]
