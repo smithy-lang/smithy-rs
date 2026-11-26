@@ -31,11 +31,13 @@ use aws_smithy_lang::endpoint_rules::{
 };
 use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::ShapeId;
+use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
-use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::config_bag::{ConfigBag, Layer, Storable, StoreReplace};
 use expression::LowerError;
 use functions::Function;
+use std::fmt;
 use std::sync::Arc;
 
 // The endpoint rules of a service, as `build()` sets them up.
@@ -174,6 +176,72 @@ fn missing_function(rule_set: &EndpointRuleSet) -> Option<String> {
         }
     }
     None
+}
+
+// The `endpoint_url` of a config, stored as the value of a parameter with the `SDK::Endpoint`
+// built-in.
+#[derive(Clone, Debug)]
+pub(crate) struct EndpointUrl(pub(crate) String);
+
+impl Storable for EndpointUrl {
+    type Storer = StoreReplace<Self>;
+}
+
+// Applies the `endpoint_url` of a config to the parts of that config. `parameters` holds the
+// parameters of the service's endpoint rules, or `None` when the service has none. A parameter
+// with the `SDK::Endpoint` built-in gets the URL, as the Smithy rules engine requires. Otherwise,
+// a static endpoint resolver replaces the rules, as `endpoint_url` does in generated smithy-rs
+// clients outside the AWS SDK. Fails when the static endpoint has no scheme or no host.
+pub(crate) fn apply_endpoint_url(
+    url: String,
+    parameters: Option<&[RuleParameter]>,
+    layer: &mut Layer,
+    components: &mut RuntimeComponentsBuilder,
+) -> Result<(), InvalidEndpointUrl> {
+    if parameters
+        .into_iter()
+        .flatten()
+        .any(|parameter| parameter.built_in.as_deref() == Some("SDK::Endpoint"))
+    {
+        layer.store_put(EndpointUrl(url));
+        return Ok(());
+    }
+    match url.parse::<http_1x::Uri>() {
+        Ok(uri) if uri.scheme().is_some() && uri.host().is_some() => {
+            components.set_endpoint_resolver(Some(StaticUriEndpointResolver::uri(url)));
+            Ok(())
+        }
+        Ok(_) => Err(InvalidEndpointUrl { url, source: None }),
+        Err(source) => Err(InvalidEndpointUrl {
+            url,
+            source: Some(source),
+        }),
+    }
+}
+
+// An `endpoint_url` with no scheme or no host, or one that doesn't parse.
+#[derive(Debug)]
+pub(crate) struct InvalidEndpointUrl {
+    url: String,
+    source: Option<http_1x::uri::InvalidUri>,
+}
+
+impl fmt::Display for InvalidEndpointUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the endpoint URL `{}` needs a scheme and a host, such as `https://example.com`",
+            self.url
+        )
+    }
+}
+
+impl std::error::Error for InvalidEndpointUrl {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_ref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
+    }
 }
 
 #[cfg(test)]
@@ -581,6 +649,106 @@ mod tests {
         assert_eq!("aws.partition", function);
     }
 
+    #[tokio::test]
+    async fn an_endpoint_url_replaces_rules_without_the_sdk_endpoint_built_in() {
+        let config = Config::builder().endpoint_url("http://localhost:4566");
+        let (client, sent) = build("smithy.example#Gauges", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(vec!["http://localhost:4566/"], *sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_endpoint_url_is_the_sdk_endpoint_built_in() {
+        let config = Config::builder().endpoint_url("https://custom.example.com");
+        let (client, sent) = build("smithy.example#CustomEndpoint", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(
+            vec!["https://custom.example.com/rules/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn endpoint_params_cannot_set_the_sdk_endpoint_built_in() {
+        use crate::endpoint::params::EndpointParamsErrorKind;
+        use crate::error::BuildErrorKind;
+        let endpoint = EndpointParam::<String>::new("Endpoint");
+        let config = Config::builder()
+            .put(EndpointParams::new().set(&endpoint, "https://custom.example.com"));
+        let error = build("smithy.example#CustomEndpoint", config)
+            .err()
+            .unwrap();
+        let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
+            panic!("{error:?}");
+        };
+        let EndpointParamsErrorKind::HasASetting { built_in } = source.kind() else {
+            panic!("{source:?}");
+        };
+        assert_eq!("SDK::Endpoint", built_in);
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_url_is_the_endpoint_of_a_service_without_rules() {
+        let config = Config::builder().endpoint_url("http://localhost:4566");
+        let (client, sent) = build("smithy.example#Unruled", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(vec!["http://localhost:4566/"], *sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_per_call_endpoint_url_applies_only_to_that_call() {
+        let config = Config::builder().endpoint_url("http://localhost:4566");
+        let (client, sent) = build("smithy.example#Gauges", config).unwrap();
+        client
+            .call("GetGauge")
+            .config_override(Config::builder().endpoint_url("http://localhost:9000"))
+            .send()
+            .await
+            .unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(
+            vec!["http://localhost:9000/", "http://localhost:4566/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn build_fails_on_an_endpoint_url_without_a_scheme() {
+        use crate::error::BuildErrorKind;
+        let config = Config::builder().endpoint_url("localhost:4566");
+        let error = build("smithy.example#Gauges", config).err().unwrap();
+        assert!(
+            matches!(error.kind(), BuildErrorKind::InvalidEndpointUrl { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_per_call_endpoint_url_without_a_scheme_fails_the_call() {
+        use aws_smithy_runtime_api::client::result::SdkError;
+        let (client, sent) = build("smithy.example#Gauges", Config::builder()).unwrap();
+        let error = client
+            .call("GetGauge")
+            .config_override(Config::builder().endpoint_url("localhost:4566"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SdkError::ConstructionFailure(_)),
+            "{error:?}"
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[cfg(not(feature = "aws"))]
+    #[tokio::test]
+    async fn an_endpoint_url_lets_rules_with_a_missing_function_build() {
+        let config = Config::builder().endpoint_url("http://localhost:4566");
+        let (client, sent) = build("smithy.example#Partitioned", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(vec!["http://localhost:4566/"], *sent.lock().unwrap());
+    }
+
     #[cfg(feature = "aws")]
     mod aws_built_ins {
         use super::{build, Sent};
@@ -692,21 +860,39 @@ mod tests {
         }
 
         #[test]
-        fn endpoint_params_cannot_set_a_built_in_with_a_key() {
+        fn endpoint_params_cannot_set_a_built_in_with_its_own_setting() {
             use crate::endpoint::params::EndpointParamsErrorKind;
             use crate::error::BuildErrorKind;
-            let use_fips = EndpointParam::<bool>::new("UseFIPS");
-            let config = Config::builder()
-                .region(Region::new("us-west-2"))
-                .put(EndpointParams::new().set(&use_fips, true));
-            let error = build("smithy.example#AwsBuiltIns", config).err().unwrap();
-            let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
-                panic!("{error:?}");
-            };
-            let EndpointParamsErrorKind::HasASetting { built_in } = source.kind() else {
-                panic!("{source:?}");
-            };
-            assert_eq!("AWS::UseFIPS", built_in);
+            for (name, expected) in [
+                ("UseFIPS", "AWS::UseFIPS"),
+                ("UseDualStack", "AWS::UseDualStack"),
+            ] {
+                let param = EndpointParam::<bool>::new(name);
+                let config = Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .put(EndpointParams::new().set(&param, true));
+                let error = build("smithy.example#AwsBuiltIns", config).err().unwrap();
+                let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
+                    panic!("{error:?}");
+                };
+                let EndpointParamsErrorKind::HasASetting { built_in } = source.kind() else {
+                    panic!("{source:?}");
+                };
+                assert_eq!(expected, built_in);
+            }
+        }
+
+        #[tokio::test]
+        async fn sdk_config_sets_the_endpoint_url() {
+            let sdk_config = aws_types::SdkConfig::builder()
+                .endpoint_url("https://custom.example.com")
+                .build();
+            let (client, sent) = client(crate::config::Builder::from(&sdk_config));
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://custom.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
         }
     }
 }

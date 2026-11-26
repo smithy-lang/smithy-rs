@@ -91,6 +91,7 @@ pub struct Builder {
     pub(crate) auth_schemes: Vec<SharedAuthScheme>,
     pub(crate) auth_scheme_resolver: Option<SharedAuthSchemeOptionResolver>,
     pub(crate) auth_scheme_preference: Option<AuthSchemePreference>,
+    pub(crate) endpoint_url: Option<String>,
     pub(crate) stalled_stream_protection: Option<StalledStreamProtectionConfig>,
     pub(crate) retry_classifiers: Vec<SharedRetryClassifier>,
     pub(crate) interceptors: Vec<SharedInterceptor>,
@@ -370,6 +371,21 @@ impl Builder {
         self
     }
 
+    /// Sets the endpoint URL to send requests to.
+    ///
+    /// A parameter of the endpoint rules with the `SDK::Endpoint` built-in gets the URL as its
+    /// value, as the Smithy rules engine requires. The rules then run with that value, so they
+    /// can add a host prefix or a path. Otherwise, the URL replaces the endpoint rules, and every
+    /// request goes to it.
+    ///
+    /// [`build()`](crate::client::DynamicClientBuilder::build) fails when the URL replaces the
+    /// rules and has no scheme or no host. A per-call URL with the same problem fails the call
+    /// before it sends.
+    pub fn endpoint_url(mut self, endpoint_url: impl Into<String>) -> Self {
+        self.endpoint_url = Some(endpoint_url.into());
+        self
+    }
+
     /// Sets the AWS region.
     #[cfg(feature = "aws")]
     pub fn region(mut self, region: Region) -> Self {
@@ -452,6 +468,7 @@ impl Builder {
             auth_schemes: self.auth_schemes,
             auth_scheme_resolver: later.auth_scheme_resolver.or(self.auth_scheme_resolver),
             auth_scheme_preference: later.auth_scheme_preference.or(self.auth_scheme_preference),
+            endpoint_url: later.endpoint_url.or(self.endpoint_url),
             stalled_stream_protection: later
                 .stalled_stream_protection
                 .or(self.stalled_stream_protection),
@@ -629,8 +646,8 @@ impl From<Config> for Builder {
 /// sets win.
 #[cfg(feature = "aws")]
 impl From<&SdkConfig> for Builder {
-    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `endpoint_url` and
-    // `app_name`, when the config gets setters for them.
+    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `app_name`, when the
+    // config gets setters for them.
     fn from(sdk_config: &SdkConfig) -> Self {
         let builder = Builder {
             behavior_version: sdk_config.behavior_version(),
@@ -643,6 +660,7 @@ impl From<&SdkConfig> for Builder {
             identity_cache: sdk_config.identity_cache(),
             stalled_stream_protection: sdk_config.stalled_stream_protection(),
             auth_scheme_preference: sdk_config.auth_scheme_preference().cloned(),
+            endpoint_url: sdk_config.endpoint_url().map(str::to_owned),
             region: sdk_config.region().cloned(),
             sigv4a_signing_region_set: sdk_config.sigv4a_signing_region_set().cloned(),
             disable_clock_skew_correction: sdk_config.disable_clock_skew_correction(),

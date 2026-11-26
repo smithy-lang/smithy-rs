@@ -128,8 +128,7 @@ impl Intercept for EndpointParamsInterceptor {
         };
         let bindings = self.bindings.as_ref().map_err(|error| error.clone())?;
         let mut params = Params::defaults(parameters);
-        #[cfg(feature = "aws")]
-        params.apply_aws_built_ins(parameters, cfg);
+        params.apply_built_ins(parameters, cfg);
         params.apply(parameters, cfg.load::<EndpointParams>())?;
         for (slot, value) in &bindings.statics {
             params.values[*slot] = Some(value.clone());

@@ -300,9 +300,29 @@
                         "AccountId": {
                             "type": "string",
                             "builtIn": "AWS::Auth::AccountId"
+                        },
+                        "Endpoint": {
+                            "type": "string",
+                            "builtIn": "SDK::Endpoint"
                         }
                     },
                     "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Endpoint"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "{Endpoint}/rules"
+                            }
+                        },
                         {
                             "type": "endpoint",
                             "conditions": [
@@ -452,6 +472,64 @@
                     "selector": "service"
                 },
                 "smithy.api#authDefinition": {}
+            }
+        },
+        "smithy.example#Unruled": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "smithy.example#CustomEndpoint": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Endpoint": {
+                            "type": "string",
+                            "builtIn": "SDK::Endpoint"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Endpoint"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "{Endpoint}/rules"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://default.example.com"
+                            }
+                        }
+                    ]
+                }
             }
         },
         "smithy.example#Custom": {

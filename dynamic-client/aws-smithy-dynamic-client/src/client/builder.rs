@@ -8,7 +8,7 @@
 use super::DynamicClient;
 use crate::auth::DefaultAuthSchemeResolver;
 use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
-use crate::endpoint::{RuleParameter, ServiceEndpoints};
+use crate::endpoint::{apply_endpoint_url, RuleParameter, ServiceEndpoints};
 use crate::error::{BuildError, MissingHttpClient};
 use crate::protocol;
 use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet};
@@ -128,6 +128,7 @@ fn client_plugins(
         .auth_scheme_resolver
         .get_or_insert_with(|| DefaultAuthSchemeResolver.into_shared());
     let auth_schemes = std::mem::take(&mut config.auth_schemes);
+    let endpoint_url = config.endpoint_url.take();
     let ConfigParts {
         mut layer,
         mut components,
@@ -150,6 +151,11 @@ fn client_plugins(
         components.push_auth_scheme(auth_scheme);
     }
     let endpoints = ServiceEndpoints::configure(service, &mut components)?;
+    if let Some(url) = endpoint_url {
+        let parameters = endpoints.as_ref().map(|endpoints| &*endpoints.parameters);
+        apply_endpoint_url(url, parameters, &mut layer, &mut components)
+            .map_err(BuildError::invalid_endpoint_url)?;
+    }
     let mut plugins = RuntimePlugins::new()
         .with_client_plugins(default_plugins(
             DefaultPluginParams::new()

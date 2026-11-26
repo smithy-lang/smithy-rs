@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::endpoint::EndpointParamsError;
+use crate::endpoint::{EndpointParamsError, InvalidEndpointUrl};
 use aws_smithy_lang::runtime_schema::SchemaBuildError;
 use aws_smithy_lang::{LoadError, ShapeId};
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -57,6 +57,9 @@ pub(crate) enum BuildErrorKind {
     InvalidEndpointParam {
         service: ShapeId,
         source: EndpointParamsError,
+    },
+    InvalidEndpointUrl {
+        source: InvalidEndpointUrl,
     },
 }
 
@@ -136,6 +139,12 @@ impl BuildError {
     pub(crate) fn invalid_endpoint_param(service: ShapeId, source: EndpointParamsError) -> Self {
         Self {
             kind: BuildErrorKind::InvalidEndpointParam { service, source },
+        }
+    }
+
+    pub(crate) fn invalid_endpoint_url(source: InvalidEndpointUrl) -> Self {
+        Self {
+            kind: BuildErrorKind::InvalidEndpointUrl { source },
         }
     }
 
@@ -225,6 +234,7 @@ impl fmt::Display for BuildError {
             BuildErrorKind::InvalidEndpointParam { service, .. } => {
                 write!(f, "invalid `EndpointParams` for service `{service}`")
             }
+            BuildErrorKind::InvalidEndpointUrl { .. } => write!(f, "invalid endpoint URL"),
         }
     }
 }
@@ -245,6 +255,7 @@ impl Error for BuildError {
             BuildErrorKind::InvalidEndpointRules { source, .. } => Some(source.as_ref()),
             BuildErrorKind::UnknownEndpointFunction { .. } => None,
             BuildErrorKind::InvalidEndpointParam { source, .. } => Some(source),
+            BuildErrorKind::InvalidEndpointUrl { source } => Some(source),
         }
     }
 }

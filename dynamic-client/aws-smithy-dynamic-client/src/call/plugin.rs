@@ -6,7 +6,7 @@
 use crate::auth;
 use crate::client::warn_unused_keys;
 use crate::config::{self, puts_plugin, ConfigParts};
-use crate::endpoint::EndpointParamsInterceptor;
+use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
 use crate::serde::{DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
@@ -78,12 +78,13 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
 
 // Returns the plugins of a per-call config override, in the order generated clients apply them.
 // The override's runtime plugins come first, then a plugin for the override's config. The
-// values set by `put` come last.
+// values set by `put` come last. Fails on an invalid `endpoint_url`.
 pub(super) fn per_call_plugins(
     client: &DynamicClient,
     mut config_override: config::Builder,
-) -> Vec<SharedRuntimePlugin> {
+) -> Result<Vec<SharedRuntimePlugin>, InvalidEndpointUrl> {
     let puts = std::mem::take(&mut config_override.puts);
+    let endpoint_url = config_override.endpoint_url.take();
     warn_unused_keys(
         &client.service_view(),
         client.endpoint_parameters.as_deref(),
@@ -91,10 +92,14 @@ pub(super) fn per_call_plugins(
         &client.unused_keys,
     );
     let ConfigParts {
-        layer,
+        mut layer,
         mut components,
         runtime_plugins: mut plugins,
     } = config_override.into_parts("DynamicConfigOverride");
+    if let Some(url) = endpoint_url {
+        let parameters = client.endpoint_parameters.as_deref();
+        apply_endpoint_url(url, parameters, &mut layer, &mut components)?;
+    }
     // An override with its own identity resolver gets a short-lived identity cache, so the
     // client's cache gains no partition for it. A plain lazy cache is enough, even for AWS. A
     // per-call identity lives only as long as the call, so it needs no static stability cache.
@@ -107,5 +112,5 @@ pub(super) fn per_call_plugins(
             .with_runtime_components(components),
     ));
     plugins.extend(puts_plugin(&puts).map(SharedRuntimePlugin::new));
-    plugins
+    Ok(plugins)
 }
