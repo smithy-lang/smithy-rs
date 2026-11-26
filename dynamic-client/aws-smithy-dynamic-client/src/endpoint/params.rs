@@ -9,6 +9,8 @@
 use super::value::RuleValue;
 use aws_smithy_dynamic_client_api::endpoint::{EndpointParamValue, EndpointParams};
 use aws_smithy_lang::endpoint_rules::ParameterType;
+#[cfg(feature = "aws")]
+use aws_smithy_types::config_bag::ConfigBag;
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,6 +19,16 @@ const BUILT_INS_WITH_A_SETTING: &[&str] = &[
     // Set by `region(..)`.
     #[cfg(feature = "aws")]
     "AWS::Region",
+    // Set by the `UseFips`, `UseDualStack`, and `AccountIdEndpointMode` keys.
+    #[cfg(feature = "aws")]
+    "AWS::UseFIPS",
+    #[cfg(feature = "aws")]
+    "AWS::UseDualStack",
+    #[cfg(feature = "aws")]
+    "AWS::Auth::AccountIdEndpointMode",
+    // Set from the account ID of the resolved identity.
+    #[cfg(feature = "aws")]
+    "AWS::Auth::AccountId",
 ];
 
 // One parameter of the rules.
@@ -68,6 +80,37 @@ impl Params {
                 .iter()
                 .map(|parameter| parameter.default.clone())
                 .collect(),
+        }
+    }
+
+    // Applies the AWS built-ins that have their own setting, from the values in `cfg`. A
+    // built-in with no value in `cfg` keeps its default, except the account ID endpoint mode.
+    // `AWS::Auth::AccountId` comes later, from the resolved identity.
+    #[cfg(feature = "aws")]
+    pub(crate) fn apply_aws_built_ins(&mut self, parameters: &[RuleParameter], cfg: &ConfigBag) {
+        use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
+        use aws_types::region::Region;
+        for (slot, parameter) in parameters.iter().enumerate() {
+            let value = match parameter.built_in.as_deref() {
+                Some("AWS::Region") => cfg
+                    .load::<Region>()
+                    .map(|region| RuleValue::String(region.as_ref().to_owned())),
+                Some("AWS::UseFIPS") => cfg.load::<UseFips>().map(|v| RuleValue::Bool(v.0)),
+                Some("AWS::UseDualStack") => {
+                    cfg.load::<UseDualStack>().map(|v| RuleValue::Bool(v.0))
+                }
+                // Without a value in `cfg`, the mode is `preferred`, as in generated clients.
+                Some("AWS::Auth::AccountIdEndpointMode") => Some(RuleValue::String(
+                    cfg.load::<AccountIdEndpointMode>()
+                        .cloned()
+                        .unwrap_or_default()
+                        .to_string(),
+                )),
+                _ => None,
+            };
+            if value.is_some() {
+                self.values[slot] = value;
+            }
         }
     }
 

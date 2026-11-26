@@ -580,4 +580,133 @@ mod tests {
         };
         assert_eq!("aws.partition", function);
     }
+
+    #[cfg(feature = "aws")]
+    mod aws_built_ins {
+        use super::{build, Sent};
+        use crate::config::{
+            AccountIdEndpointMode, Config, EndpointParam, EndpointParams, Region, UseDualStack,
+            UseFips,
+        };
+        use crate::DynamicClient;
+        use aws_credential_types::Credentials;
+
+        // A client of the service with the AWS built-ins, with `config` layered over a region and
+        // test credentials.
+        fn client(config: crate::config::Builder) -> (DynamicClient, Sent) {
+            let signed = Config::builder()
+                .region(Region::new("us-west-2"))
+                .credentials_provider(Credentials::for_tests())
+                .merge(config);
+            build("smithy.example#AwsBuiltIns", signed).unwrap()
+        }
+
+        #[tokio::test]
+        async fn the_use_fips_and_use_dual_stack_keys_set_their_built_ins() {
+            for (config, expected) in [
+                (Config::builder(), "https://plain.example.com/"),
+                (
+                    Config::builder().put(UseFips(true)),
+                    "https://fips.example.com/",
+                ),
+                (
+                    Config::builder().put(UseDualStack(true)),
+                    "https://dualstack.example.com/",
+                ),
+                (
+                    Config::builder().put(UseFips(true)).put(UseDualStack(true)),
+                    "https://fips.dualstack.example.com/",
+                ),
+            ] {
+                let (client, sent) = client(config);
+                client.call("GetGauge").send().await.unwrap();
+                assert_eq!(vec![expected], *sent.lock().unwrap());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_per_call_key_wins_over_the_client_key() {
+            let (client, sent) = client(Config::builder().put(UseFips(true)));
+            client
+                .call("GetGauge")
+                .config_override(Config::builder().put(UseFips(false)))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(vec!["https://plain.example.com/"], *sent.lock().unwrap());
+        }
+
+        #[tokio::test]
+        async fn the_account_id_endpoint_mode_key_sets_its_built_in_as_a_string() {
+            let (client, sent) = client(Config::builder().put(AccountIdEndpointMode::Required));
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://required.mode.example.com/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        fn with_account_id() -> Credentials {
+            Credentials::builder()
+                .access_key_id("ANOTREAL")
+                .secret_access_key("notreal")
+                .account_id("123456789012")
+                .provider_name("test")
+                .build()
+        }
+
+        // The account ID rule needs the mode set and not `disabled`, as in DynamoDB's rules.
+        // Without the key, the mode is `preferred`.
+        #[tokio::test]
+        async fn the_account_id_comes_from_the_identity() {
+            let (client, sent) = client(Config::builder().credentials_provider(with_account_id()));
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://123456789012.account.example.com/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_disabled_account_id_endpoint_mode_skips_the_account_id() {
+            let config = Config::builder()
+                .credentials_provider(with_account_id())
+                .put(AccountIdEndpointMode::Disabled);
+            let (client, sent) = client(config);
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(vec!["https://plain.example.com/"], *sent.lock().unwrap());
+        }
+
+        #[tokio::test]
+        async fn sdk_config_sets_the_keys() {
+            let sdk_config = aws_types::SdkConfig::builder()
+                .use_fips(true)
+                .use_dual_stack(true)
+                .build();
+            let (client, sent) = client(crate::config::Builder::from(&sdk_config));
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://fips.dualstack.example.com/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        #[test]
+        fn endpoint_params_cannot_set_a_built_in_with_a_key() {
+            use crate::endpoint::params::EndpointParamsErrorKind;
+            use crate::error::BuildErrorKind;
+            let use_fips = EndpointParam::<bool>::new("UseFIPS");
+            let config = Config::builder()
+                .region(Region::new("us-west-2"))
+                .put(EndpointParams::new().set(&use_fips, true));
+            let error = build("smithy.example#AwsBuiltIns", config).err().unwrap();
+            let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
+                panic!("{error:?}");
+            };
+            let EndpointParamsErrorKind::HasASetting { built_in } = source.kind() else {
+                panic!("{source:?}");
+            };
+            assert_eq!("AWS::UseFIPS", built_in);
+        }
+    }
 }

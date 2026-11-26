@@ -8,6 +8,8 @@
 
 use super::expression::{Expr, Lower, LowerError, Scope};
 use super::params::{Params, RuleParameter};
+#[cfg(feature = "aws")]
+use super::value::RuleValue;
 use aws_smithy_lang::endpoint_rules::{BddNode, BddRef, EndpointBdd, ResultKind};
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::endpoint::error::ResolveEndpointError;
@@ -201,6 +203,34 @@ impl ResolveEndpoint for DefaultResolver {
             )),
         };
         EndpointFuture::ready(result)
+    }
+
+    // Sets the `AWS::Auth::AccountId` parameter from the account ID of the resolved identity, as
+    // generated resolvers do. The identity holds credentials, so the resolver swaps it out of
+    // `params`, and the endpoint params no longer hold it.
+    #[cfg(feature = "aws")]
+    fn finalize_params<'a>(
+        &'a self,
+        params: &'a mut EndpointResolverParams,
+    ) -> Result<(), BoxError> {
+        use aws_credential_types::attributes::AccountId;
+        use aws_smithy_runtime_api::client::identity::Identity;
+        let identity = params
+            .get_property_mut::<Identity>()
+            .map(|identity| std::mem::replace(identity, Identity::new((), None)));
+        let account_id = identity
+            .as_ref()
+            .and_then(|identity| identity.property::<AccountId>());
+        let slot = self
+            .parameters
+            .iter()
+            .position(|parameter| parameter.built_in.as_deref() == Some("AWS::Auth::AccountId"));
+        if let (Some(account_id), Some(slot), Some(params)) =
+            (account_id, slot, params.get_mut::<Params>())
+        {
+            params.values[slot] = Some(RuleValue::String(account_id.as_str().to_owned()));
+        }
+        Ok(())
     }
 }
 

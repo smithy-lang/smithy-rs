@@ -265,6 +265,195 @@
                 }
             }
         },
+        "smithy.example#AwsBuiltIns": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gauges"
+                },
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "UseFIPS": {
+                            "type": "boolean",
+                            "builtIn": "AWS::UseFIPS",
+                            "required": true,
+                            "default": false
+                        },
+                        "UseDualStack": {
+                            "type": "boolean",
+                            "builtIn": "AWS::UseDualStack",
+                            "required": true,
+                            "default": false
+                        },
+                        "AccountIdEndpointMode": {
+                            "type": "string",
+                            "builtIn": "AWS::Auth::AccountIdEndpointMode"
+                        },
+                        "AccountId": {
+                            "type": "string",
+                            "builtIn": "AWS::Auth::AccountId"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountId"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountIdEndpointMode"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "not",
+                                    "argv": [
+                                        {
+                                            "fn": "stringEquals",
+                                            "argv": [
+                                                {
+                                                    "ref": "AccountIdEndpointMode"
+                                                },
+                                                "disabled"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{AccountId}.account.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseFIPS"
+                                        },
+                                        true
+                                    ]
+                                },
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseDualStack"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://fips.dualstack.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseFIPS"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://fips.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseDualStack"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://dualstack.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountIdEndpointMode"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "stringEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountIdEndpointMode"
+                                        },
+                                        "required"
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{AccountIdEndpointMode}.mode.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://plain.example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "aws.auth#sigv4": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#trait": {
+                    "selector": "service"
+                },
+                "smithy.api#authDefinition": {}
+            }
+        },
         "smithy.example#Custom": {
             "type": "service",
             "version": "2024-01-01",

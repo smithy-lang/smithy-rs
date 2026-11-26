@@ -28,13 +28,16 @@ const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
 // `EndpointParams` values, the `@staticContextParams` values and the `@contextParam` input
 // members, in that order. A later source overwrites an earlier one. Generated clients use the
 // same order. They apply their client context params at the step where this interceptor applies
-// `EndpointParams`.
+// `EndpointParams`. The `AWS::Auth::AccountId` built-in comes later, from the resolved identity,
+// in `DefaultResolver::finalize_params`.
 //
 // TODO(dynamic-client): Bind `@operationContextParams` once the client evaluates JMESPath paths
 // over the input.
 #[derive(Debug)]
 pub(crate) struct EndpointParamsInterceptor {
-    parameters: Arc<[RuleParameter]>,
+    // `None` when the service has no endpoint rules. Each call then stores empty params. Only an
+    // endpoint resolver from a runtime plugin can resolve such a call.
+    parameters: Option<Arc<[RuleParameter]>>,
     // `Err` holds the error of a binding trait that doesn't decode. Each call fails with it.
     bindings: Result<Bindings, Arc<TraitDecodeError>>,
 }
@@ -59,8 +62,12 @@ struct ContextMember {
 }
 
 impl EndpointParamsInterceptor {
-    pub(crate) fn new(parameters: Arc<[RuleParameter]>, operation: &OperationView<'_>) -> Self {
-        let bindings = bindings(&parameters, operation).map_err(Arc::new);
+    pub(crate) fn new(
+        parameters: Option<Arc<[RuleParameter]>>,
+        operation: &OperationView<'_>,
+    ) -> Self {
+        let bindings =
+            bindings(parameters.as_deref().unwrap_or_default(), operation).map_err(Arc::new);
         Self {
             parameters,
             bindings,
@@ -111,17 +118,19 @@ impl Intercept for EndpointParamsInterceptor {
         context: &BeforeSerializationInterceptorContextRef<'_>,
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
+        let Some(parameters) = &self.parameters else {
+            // The orchestrator panics when the interceptor state has no endpoint resolver params.
+            // A service without rules has no parameters. The endpoint resolver that a runtime
+            // plugin sets for such a service reads no parameters, so empty params are enough.
+            cfg.interceptor_state()
+                .store_put(EndpointResolverParams::new(()));
+            return Ok(());
+        };
         let bindings = self.bindings.as_ref().map_err(|error| error.clone())?;
-        let mut params = Params::defaults(&self.parameters);
+        let mut params = Params::defaults(parameters);
         #[cfg(feature = "aws")]
-        if let Some(region) = cfg.load::<aws_types::region::Region>() {
-            for (slot, parameter) in self.parameters.iter().enumerate() {
-                if parameter.built_in.as_deref() == Some("AWS::Region") {
-                    params.values[slot] = Some(RuleValue::String(region.as_ref().to_owned()));
-                }
-            }
-        }
-        params.apply(&self.parameters, cfg.load::<EndpointParams>())?;
+        params.apply_aws_built_ins(parameters, cfg);
+        params.apply(parameters, cfg.load::<EndpointParams>())?;
         for (slot, value) in &bindings.statics {
             params.values[*slot] = Some(value.clone());
         }
@@ -146,7 +155,7 @@ impl Intercept for EndpointParamsInterceptor {
                 return Err(format!(
                     "the input member `{member}` is required by the endpoint parameter `{}`, but \
                      it is unset or blank",
-                    self.parameters[*slot].name
+                    parameters[*slot].name
                 )
                 .into());
             }
@@ -158,7 +167,7 @@ impl Intercept for EndpointParamsInterceptor {
                     return Err(format!(
                         "the endpoint parameter `{}` takes a string or a boolean, but the input \
                          member `{member}` holds another type",
-                        self.parameters[*slot].name
+                        parameters[*slot].name
                     )
                     .into())
                 }

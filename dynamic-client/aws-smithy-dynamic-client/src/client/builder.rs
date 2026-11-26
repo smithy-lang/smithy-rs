@@ -16,6 +16,7 @@ use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_runtime::client::defaults::{default_plugins, DefaultPluginParams};
+use aws_smithy_runtime::client::orchestrator::AuthSchemeAndEndpointOrchestrationV2;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
 use aws_smithy_runtime_api::client::runtime_components::{
@@ -136,6 +137,9 @@ fn client_plugins(
         validate_http_client,
     ));
     layer.store_put(protocol);
+    // Each attempt resolves the auth scheme, then the identity, then the endpoint, as in
+    // generated clients. So the endpoint resolver gets the identity's account ID.
+    layer.store_put(AuthSchemeAndEndpointOrchestrationV2);
     store_service_facts(&mut layer, service);
     crate::auth::http::store_service_auth(service, &mut components);
     #[cfg(feature = "aws")]

@@ -19,6 +19,8 @@ pub use aws_smithy_runtime_api::client::stalled_stream_protection::StalledStream
 pub use aws_smithy_types::retry::RetryConfig;
 pub use aws_smithy_types::timeout::TimeoutConfig;
 #[cfg(feature = "aws")]
+pub use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
+#[cfg(feature = "aws")]
 pub use aws_types::region::Region;
 
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep};
@@ -627,8 +629,8 @@ impl From<Config> for Builder {
 /// sets win.
 #[cfg(feature = "aws")]
 impl From<&SdkConfig> for Builder {
-    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `endpoint_url`,
-    // `use_fips`, `use_dual_stack`, and `app_name`, when the config gets setters for them.
+    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `endpoint_url` and
+    // `app_name`, when the config gets setters for them.
     fn from(sdk_config: &SdkConfig) -> Self {
         let builder = Builder {
             behavior_version: sdk_config.behavior_version(),
@@ -646,9 +648,19 @@ impl From<&SdkConfig> for Builder {
             disable_clock_skew_correction: sdk_config.disable_clock_skew_correction(),
             ..Default::default()
         };
-        match sdk_config.credentials_provider() {
+        let mut builder = match sdk_config.credentials_provider() {
             Some(credentials_provider) => builder.credentials_provider(credentials_provider),
             None => builder,
+        };
+        if let Some(use_fips) = sdk_config.use_fips() {
+            builder = builder.put(UseFips(use_fips));
         }
+        if let Some(use_dual_stack) = sdk_config.use_dual_stack() {
+            builder = builder.put(UseDualStack(use_dual_stack));
+        }
+        if let Some(mode) = sdk_config.account_id_endpoint_mode() {
+            builder = builder.put(mode.clone());
+        }
+        builder
     }
 }
