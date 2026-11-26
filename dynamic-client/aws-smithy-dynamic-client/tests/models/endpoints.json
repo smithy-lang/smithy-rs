@@ -103,9 +103,51 @@
                         },
                         "Name": {
                             "type": "string"
+                        },
+                        "Accelerate": {
+                            "type": "boolean",
+                            "required": true,
+                            "default": false
+                        },
+                        "Flag": {
+                            "type": "string",
+                            "builtIn": "Example::Flag"
                         }
                     },
                     "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "Accelerate"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://accelerate.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Flag"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{Flag}.flag.example.com"
+                            }
+                        },
                         {
                             "type": "endpoint",
                             "conditions": [
@@ -152,6 +194,11 @@
                             "error": "no name"
                         }
                     ]
+                },
+                "smithy.rules#clientContextParams": {
+                    "Accelerate": {
+                        "type": "boolean"
+                    }
                 }
             }
         },

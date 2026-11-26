@@ -7,8 +7,8 @@
 
 use super::DynamicClient;
 use crate::auth::DefaultAuthSchemeResolver;
-use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
-use crate::endpoint::RuleParameter;
+use crate::config::{self, puts_plugin, Applies, ConfigParts, EndpointParams, Put};
+use crate::endpoint::{Params, RuleParameter};
 use crate::error::{BuildError, MissingHttpClient};
 use crate::protocol::{detect_protocol, protocol_traits, AWS_QUERY};
 use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet};
@@ -170,6 +170,13 @@ impl DynamicClientBuilder {
             if components.endpoint_resolver().is_none() {
                 return Err(BuildError::unknown_endpoint_function(service, function));
             }
+        }
+        // The endpoint params interceptor checks `EndpointParams` again on each call, with the
+        // per-call values.
+        if let Some(parameters) = &endpoint_parameters {
+            Params::defaults(parameters)
+                .apply(parameters, cfg.load::<EndpointParams>())
+                .map_err(|error| BuildError::invalid_endpoint_param(service.clone(), error))?;
         }
         // Runs after the last step that can fail, so a failed build logs no warning.
         let unused_keys = Mutex::default();

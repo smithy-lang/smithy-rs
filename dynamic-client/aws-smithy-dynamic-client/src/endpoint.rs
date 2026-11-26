@@ -20,12 +20,13 @@ mod resolver;
 mod value;
 
 pub(crate) use interceptor::EndpointParamsInterceptor;
-pub(crate) use params::RuleParameter;
+pub(crate) use params::{EndpointParamsError, Params, RuleParameter};
 pub(crate) use resolver::DefaultResolver;
 
 use crate::error::BuildError;
 use aws_smithy_lang::endpoint_rules::{
-    CompileOptions, EndpointBdd, EndpointRuleSet, Expression, ExpressionKind, Rule, RuleKind,
+    ClientContextParams, CompileOptions, EndpointBdd, EndpointRuleSet, Expression, ExpressionKind,
+    Parameter, Rule, RuleKind,
 };
 use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -47,6 +48,15 @@ pub(crate) fn rules(service: &ServiceView<'_>) -> Result<Option<ServiceRules>, B
     let invalid =
         |source: BoxError| BuildError::invalid_endpoint_rules(service.id().clone(), source);
     let traits = service.traits();
+    let client_context = traits
+        .get_as::<ClientContextParams>()
+        .map_err(|e| invalid(e.into()))?;
+    let parameter = |parameter: &Parameter| {
+        let in_client_context = client_context
+            .as_ref()
+            .is_some_and(|params| params.get(parameter.name()).is_some());
+        RuleParameter::new(parameter, in_client_context)
+    };
     let bdd = match traits
         .get_as::<EndpointBdd>()
         .map_err(|e| invalid(e.into()))?
@@ -60,11 +70,7 @@ pub(crate) fn rules(service: &ServiceView<'_>) -> Result<Option<ServiceRules>, B
             Some(rule_set) => match missing_function(&rule_set) {
                 Some(function) => {
                     return Ok(Some(ServiceRules {
-                        parameters: rule_set
-                            .parameters()
-                            .iter()
-                            .map(RuleParameter::from)
-                            .collect(),
+                        parameters: rule_set.parameters().iter().map(parameter).collect(),
                         resolver: Err(function),
                     }))
                 }
@@ -75,8 +81,7 @@ pub(crate) fn rules(service: &ServiceView<'_>) -> Result<Option<ServiceRules>, B
             None => return Ok(None),
         },
     };
-    let parameters: Arc<[RuleParameter]> =
-        bdd.parameters().iter().map(RuleParameter::from).collect();
+    let parameters: Arc<[RuleParameter]> = bdd.parameters().iter().map(parameter).collect();
     let resolver = match DefaultResolver::new(&bdd, parameters.clone()) {
         Ok(resolver) => Ok(resolver),
         Err(LowerError::UnknownFunction(function)) => Err(function),
@@ -132,9 +137,10 @@ fn missing_function(rule_set: &EndpointRuleSet) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::{BehaviorVersion, Config};
+    use crate::config::{BehaviorVersion, Config, EndpointParam, EndpointParams};
     use crate::{BuildError, DynamicClient};
     use aws_smithy_http_client::test_util::infallible_client_fn;
+    use aws_smithy_lang::endpoint_rules::ParameterType;
     use aws_smithy_lang::ShapeId;
     use aws_smithy_types::body::SdkBody;
     use aws_smithy_types::Document;
@@ -317,6 +323,152 @@ mod tests {
             vec!["https://pail.prod.example.com/"],
             *sent.lock().unwrap()
         );
+    }
+
+    const ACCELERATE: EndpointParam<bool> = EndpointParam::from_static("Accelerate");
+    const FLAG: EndpointParam<String> = EndpointParam::from_static("Flag");
+
+    #[tokio::test]
+    async fn endpoint_params_set_a_client_context_param() {
+        let config = Config::builder().put(EndpointParams::new().set(&ACCELERATE, true));
+        let (client, sent) = build("smithy.example#Bound", config).unwrap();
+        client.call("GetWidget").send().await.unwrap();
+        assert_eq!(
+            vec!["https://accelerate.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn endpoint_params_set_a_built_in_without_a_setting() {
+        let config = Config::builder().put(EndpointParams::new().set(&FLAG, "red"));
+        let (client, sent) = build("smithy.example#Bound", config).unwrap();
+        client.call("GetWidget").send().await.unwrap();
+        assert_eq!(vec!["https://red.flag.example.com/"], *sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_per_call_set_wins_over_the_client_set() {
+        let config = Config::builder().put(EndpointParams::new().set(&FLAG, "red"));
+        let (client, sent) = build("smithy.example#Bound", config).unwrap();
+        client
+            .call("GetWidget")
+            .config_override(Config::builder().put(EndpointParams::new().set(&FLAG, "blue")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            vec!["https://blue.flag.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_per_call_unset_goes_back_to_the_default() {
+        let config = Config::builder().put(EndpointParams::new().set(&ACCELERATE, true));
+        let (client, sent) = build("smithy.example#Bound", config).unwrap();
+        client
+            .call("GetWidget")
+            .config_override(Config::builder().put(EndpointParams::new().unset(&ACCELERATE)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            vec!["https://static.beta.example.com/"],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn build_fails_on_a_parameter_endpoint_params_cannot_set() {
+        use crate::endpoint::params::EndpointParamsErrorKind as Kind;
+        use crate::error::BuildErrorKind;
+        // The parameters, the name the error has, and a check of the error kind.
+        type Case = (EndpointParams, &'static str, fn(&Kind) -> bool);
+        let cases: [Case; 3] = [
+            (
+                EndpointParams::new().set(&EndpointParam::<String>::new("Name"), "gear"),
+                "Name",
+                |kind| matches!(kind, Kind::SetByTheOperation),
+            ),
+            (
+                EndpointParams::new().set(&EndpointParam::<String>::new("Stage"), "beta"),
+                "Stage",
+                |kind| matches!(kind, Kind::SetByTheOperation),
+            ),
+            (
+                EndpointParams::new().set(&EndpointParam::<String>::new("Accelerate"), "yes"),
+                "Accelerate",
+                |kind| matches!(kind, Kind::WrongType { kind } if *kind == ParameterType::Boolean),
+            ),
+        ];
+        for (params, name, expected) in cases {
+            let error = build("smithy.example#Bound", Config::builder().put(params))
+                .err()
+                .unwrap();
+            let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
+                panic!("{error:?}");
+            };
+            assert_eq!(name, source.name());
+            assert!(expected(source.kind()), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn build_fails_on_an_unknown_parameter() {
+        use crate::endpoint::params::EndpointParamsErrorKind;
+        use crate::error::BuildErrorKind;
+        let typo = EndpointParam::<bool>::new("Acelerate");
+        let config = Config::builder().put(EndpointParams::new().set(&typo, true));
+        let error = build("smithy.example#Bound", config).err().unwrap();
+        let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
+            panic!("{error:?}");
+        };
+        let EndpointParamsErrorKind::Unknown { settable } = source.kind() else {
+            panic!("{source:?}");
+        };
+        // Without the `aws` feature, the client has no `region(..)` setter.
+        let expected: &[&str] = if cfg!(feature = "aws") {
+            &["Accelerate", "Flag"]
+        } else {
+            &["Region", "Accelerate", "Flag"]
+        };
+        assert_eq!(expected, settable.as_slice());
+    }
+
+    #[cfg(feature = "aws")]
+    #[test]
+    fn build_fails_on_a_built_in_with_its_own_setting() {
+        use crate::endpoint::params::EndpointParamsErrorKind;
+        use crate::error::BuildErrorKind;
+        let region = EndpointParam::<String>::new("Region");
+        let config = Config::builder().put(EndpointParams::new().set(&region, "us-west-2"));
+        let error = build("smithy.example#Bound", config).err().unwrap();
+        let BuildErrorKind::InvalidEndpointParam { source, .. } = error.kind() else {
+            panic!("{error:?}");
+        };
+        let EndpointParamsErrorKind::HasASetting { built_in } = source.kind() else {
+            panic!("{source:?}");
+        };
+        assert_eq!("AWS::Region", built_in);
+    }
+
+    #[tokio::test]
+    async fn a_per_call_parameter_endpoint_params_cannot_set_fails_the_call() {
+        use aws_smithy_runtime_api::client::result::SdkError;
+        let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
+        let unknown = EndpointParam::<bool>::new("Acelerate");
+        let error = client
+            .call("GetWidget")
+            .config_override(Config::builder().put(EndpointParams::new().set(&unknown, true)))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SdkError::ConstructionFailure(_)),
+            "{error:?}"
+        );
+        assert!(sent.lock().unwrap().is_empty());
     }
 
     #[cfg(feature = "aws")]

@@ -9,6 +9,7 @@
 use super::params::{Params, RuleParameter};
 use super::value::RuleValue;
 use crate::DynamicInput;
+use aws_smithy_dynamic_client_api::endpoint::EndpointParams;
 use aws_smithy_lang::endpoint_rules::{ContextParam, StaticContextParams};
 use aws_smithy_lang::shape::OperationView;
 use aws_smithy_lang::traits::TraitDecodeError;
@@ -24,8 +25,10 @@ use std::sync::Arc;
 const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
 
 // Each parameter starts at its default. The interceptor then applies the built-ins, the
-// `@staticContextParams` values and the `@contextParam` input members, in that order. A later
-// source overwrites an earlier one. Generated clients use the same order.
+// `EndpointParams` values, the `@staticContextParams` values and the `@contextParam` input
+// members, in that order. A later source overwrites an earlier one. Generated clients use the
+// same order. They apply their client context params at the step where this interceptor applies
+// `EndpointParams`.
 //
 // TODO(dynamic-client): Bind `@operationContextParams` once the client evaluates JMESPath paths
 // over the input.
@@ -118,6 +121,7 @@ impl Intercept for EndpointParamsInterceptor {
                 }
             }
         }
+        params.apply(&self.parameters, cfg.load::<EndpointParams>())?;
         for (slot, value) in &bindings.statics {
             params.values[*slot] = Some(value.clone());
         }

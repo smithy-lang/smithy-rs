@@ -228,7 +228,11 @@ mod tests {
             .unwrap()
             .unwrap();
         let bdd = rule_set.compile(&CompileOptions::default()).unwrap();
-        let parameters = bdd.parameters().iter().map(RuleParameter::from).collect();
+        let parameters = bdd
+            .parameters()
+            .iter()
+            .map(|parameter| RuleParameter::new(parameter, false))
+            .collect();
         DefaultResolver::new(&bdd, parameters)
     }
 

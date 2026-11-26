@@ -151,8 +151,11 @@ fn run(model: &Model, (resolver, parameters): &(DefaultResolver, Arc<[RuleParame
 }
 
 fn prepare(bdd: &EndpointBdd) -> (DefaultResolver, Arc<[RuleParameter]>) {
-    let parameters: Arc<[RuleParameter]> =
-        bdd.parameters().iter().map(RuleParameter::from).collect();
+    let parameters: Arc<[RuleParameter]> = bdd
+        .parameters()
+        .iter()
+        .map(|parameter| RuleParameter::new(parameter, false))
+        .collect();
     (
         DefaultResolver::new(bdd, parameters.clone()).unwrap(),
         parameters,
