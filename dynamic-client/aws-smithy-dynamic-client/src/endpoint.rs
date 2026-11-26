@@ -24,73 +24,114 @@ pub(crate) use params::{EndpointParamsError, Params, RuleParameter};
 pub(crate) use resolver::DefaultResolver;
 
 use crate::error::BuildError;
+use aws_smithy_dynamic_client_api::endpoint::EndpointParams;
 use aws_smithy_lang::endpoint_rules::{
     ClientContextParams, CompileOptions, EndpointBdd, EndpointRuleSet, Expression, ExpressionKind,
     Parameter, Rule, RuleKind,
 };
 use aws_smithy_lang::shape::ServiceView;
+use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
+use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
+use aws_smithy_types::config_bag::ConfigBag;
 use expression::LowerError;
 use functions::Function;
 use std::sync::Arc;
 
-// The endpoint rules of a service.
-pub(crate) struct ServiceRules {
+// The endpoint rules of a service, as `build()` sets them up.
+pub(crate) struct ServiceEndpoints {
     pub(crate) parameters: Arc<[RuleParameter]>,
-    // `Err` holds the name of a function the rules call and the client lacks. A runtime plugin
-    // can still set an endpoint resolver, so `build()` fails only when none does.
-    pub(crate) resolver: Result<DefaultResolver, String>,
+    // The name of a function the rules call and the client lacks. A runtime plugin can still set
+    // an endpoint resolver, so `build()` fails only when none does.
+    missing_function: Option<String>,
 }
 
-// Returns the endpoint rules of `service`, or `None` when the service has none. Fails when the
-// rules don't decode or compile.
-pub(crate) fn rules(service: &ServiceView<'_>) -> Result<Option<ServiceRules>, BuildError> {
-    let invalid =
-        |source: BoxError| BuildError::invalid_endpoint_rules(service.id().clone(), source);
-    let traits = service.traits();
-    let client_context = traits
-        .get_as::<ClientContextParams>()
-        .map_err(|e| invalid(e.into()))?;
-    let parameter = |parameter: &Parameter| {
-        let in_client_context = client_context
-            .as_ref()
-            .is_some_and(|params| params.get(parameter.name()).is_some());
-        RuleParameter::new(parameter, in_client_context)
-    };
-    let bdd = match traits
-        .get_as::<EndpointBdd>()
-        .map_err(|e| invalid(e.into()))?
-    {
-        Some(bdd) => bdd,
-        None => match traits
-            .get_as::<EndpointRuleSet>()
+impl ServiceEndpoints {
+    // Reads the endpoint rules of `service`, and sets their resolver on `components` when the
+    // client has every function the rules call. Returns `None` when the service has no rules.
+    // Fails when the rules don't decode or compile.
+    pub(crate) fn configure(
+        service: &ServiceView<'_>,
+        components: &mut RuntimeComponentsBuilder,
+    ) -> Result<Option<Self>, BuildError> {
+        let invalid =
+            |source: BoxError| BuildError::invalid_endpoint_rules(service.id().clone(), source);
+        let traits = service.traits();
+        let client_context = traits
+            .get_as::<ClientContextParams>()
+            .map_err(|e| invalid(e.into()))?;
+        let parameter = |parameter: &Parameter| {
+            let in_client_context = client_context
+                .as_ref()
+                .is_some_and(|params| params.get(parameter.name()).is_some());
+            RuleParameter::new(parameter, in_client_context)
+        };
+        let bdd = match traits
+            .get_as::<EndpointBdd>()
             .map_err(|e| invalid(e.into()))?
         {
-            // `compile` rejects a function the client lacks, so the client looks for one first.
-            Some(rule_set) => match missing_function(&rule_set) {
-                Some(function) => {
-                    return Ok(Some(ServiceRules {
-                        parameters: rule_set.parameters().iter().map(parameter).collect(),
-                        resolver: Err(function),
-                    }))
-                }
-                None => rule_set
-                    .compile(&CompileOptions::default())
-                    .map_err(|e| invalid(e.into()))?,
+            Some(bdd) => bdd,
+            None => match traits
+                .get_as::<EndpointRuleSet>()
+                .map_err(|e| invalid(e.into()))?
+            {
+                // `compile` rejects a function the client lacks, so the client looks for one
+                // first.
+                Some(rule_set) => match missing_function(&rule_set) {
+                    Some(function) => {
+                        return Ok(Some(Self {
+                            parameters: rule_set.parameters().iter().map(parameter).collect(),
+                            missing_function: Some(function),
+                        }))
+                    }
+                    None => rule_set
+                        .compile(&CompileOptions::default())
+                        .map_err(|e| invalid(e.into()))?,
+                },
+                None => return Ok(None),
             },
-            None => return Ok(None),
-        },
-    };
-    let parameters: Arc<[RuleParameter]> = bdd.parameters().iter().map(parameter).collect();
-    let resolver = match DefaultResolver::new(&bdd, parameters.clone()) {
-        Ok(resolver) => Ok(resolver),
-        Err(LowerError::UnknownFunction(function)) => Err(function),
-        Err(error) => return Err(invalid(error.into())),
-    };
-    Ok(Some(ServiceRules {
-        parameters,
-        resolver,
-    }))
+        };
+        let parameters: Arc<[RuleParameter]> = bdd.parameters().iter().map(parameter).collect();
+        // A runtime plugin's endpoint resolver replaces this one, because `build()` applies the
+        // runtime plugins after the config.
+        let missing_function = match DefaultResolver::new(&bdd, parameters.clone()) {
+            Ok(resolver) => {
+                components.set_endpoint_resolver(Some(resolver));
+                None
+            }
+            Err(LowerError::UnknownFunction(function)) => Some(function),
+            Err(error) => return Err(invalid(error.into())),
+        };
+        Ok(Some(Self {
+            parameters,
+            missing_function,
+        }))
+    }
+
+    // Checks the config once `build()` has applied the runtime plugins. Rules that call a
+    // function the client lacks can't resolve endpoints. So the check fails on a missing function
+    // when no runtime plugin set an endpoint resolver of its own. It also fails on an
+    // `EndpointParams` value the rules don't allow.
+    pub(crate) fn validate(
+        &self,
+        service: &ShapeId,
+        components: &RuntimeComponentsBuilder,
+        cfg: &ConfigBag,
+    ) -> Result<(), BuildError> {
+        if let Some(function) = &self.missing_function {
+            if components.endpoint_resolver().is_none() {
+                return Err(BuildError::unknown_endpoint_function(
+                    service.clone(),
+                    function.clone(),
+                ));
+            }
+        }
+        // The endpoint params interceptor checks `EndpointParams` again on each call, with the
+        // per-call values.
+        Params::defaults(&self.parameters)
+            .apply(&self.parameters, cfg.load::<EndpointParams>())
+            .map_err(|error| BuildError::invalid_endpoint_param(service.clone(), error))
+    }
 }
 
 // Returns the first function that the rule set calls and the client lacks, or `None` when the

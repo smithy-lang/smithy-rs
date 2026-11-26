@@ -81,6 +81,26 @@ impl DynamicClient {
         DynamicClientBuilder::default()
     }
 
+    // Creates the client of `service`, and sorts the client's operations by shape name.
+    pub(crate) fn new(
+        schemas: RuntimeSchemaSet,
+        service: &ServiceView<'_>,
+        endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
+        runtime_plugins: RuntimePlugins,
+    ) -> Self {
+        let mut operations: Vec<ShapeId> = schemas.operation_ids().cloned().collect();
+        operations.sort_by(|a, b| a.name().cmp(b.name()));
+        Self {
+            schemas: Arc::new(schemas),
+            operation_plugins: operations.iter().map(|_| OnceLock::new()).collect(),
+            operations: operations.into(),
+            sdk_id: sdk_id(service).into(),
+            unused_keys: Arc::default(),
+            endpoint_parameters,
+            runtime_plugins,
+        }
+    }
+
     /// Returns a call to the operation with the shape name `operation`, such as `"GetForecast"`.
     ///
     /// Send the call with [`CallBuilder::send`]. A call to an operation the service does not
@@ -218,4 +238,18 @@ impl DynamicClient {
             .protocol_id()
             .to_string()
     }
+}
+
+const AWS_API_SERVICE: ShapeId = ShapeId::from_static("aws.api#service");
+
+// Returns the `sdkId` of the service's `aws.api#service` trait, or the service's shape name when
+// the trait is absent. Generated clients use the same service name.
+fn sdk_id(service: &ServiceView<'_>) -> String {
+    service
+        .get_trait(&AWS_API_SERVICE)
+        .and_then(|value| value.as_object())
+        .and_then(|value| value.get("sdkId"))
+        .and_then(|value| value.as_str())
+        .unwrap_or(service.id().name())
+        .to_owned()
 }

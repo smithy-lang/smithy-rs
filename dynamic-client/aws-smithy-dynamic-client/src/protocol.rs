@@ -5,6 +5,7 @@
 
 // Protocol detection from the protocol traits of a service.
 
+use crate::error::BuildError;
 use aws_smithy_cbor::protocol::RpcV2CborProtocol;
 use aws_smithy_json::protocol::aws_json_rpc::AwsJsonRpcProtocol;
 use aws_smithy_json::protocol::aws_rest_json_1::AwsRestJsonProtocol;
@@ -19,7 +20,7 @@ const AWS_JSON_1_0: ShapeId = ShapeId::from_static("aws.protocols#awsJson1_0");
 const AWS_JSON_1_1: ShapeId = ShapeId::from_static("aws.protocols#awsJson1_1");
 const REST_JSON_1: ShapeId = ShapeId::from_static("aws.protocols#restJson1");
 const REST_XML: ShapeId = ShapeId::from_static("aws.protocols#restXml");
-pub(crate) const AWS_QUERY: ShapeId = ShapeId::from_static("aws.protocols#awsQuery");
+const AWS_QUERY: ShapeId = ShapeId::from_static("aws.protocols#awsQuery");
 const EC2_QUERY: ShapeId = ShapeId::from_static("aws.protocols#ec2Query");
 const PROTOCOL_DEFINITION: ShapeId = ShapeId::from_static("smithy.api#protocolDefinition");
 
@@ -75,8 +76,28 @@ const BUILT_IN_PROTOCOLS: &[(ShapeId, CreateProtocol)] = &[
     }),
 ];
 
+// Returns the protocol set in the config, or the first built-in protocol that matches a protocol
+// trait of the service. Fails when none matches, or when the protocol is awsQuery and the service
+// has no version. An awsQuery request carries the service version as its `Version` parameter.
+pub(crate) fn resolve(
+    protocol: Option<SharedClientProtocol>,
+    model: &Model,
+    service: &ServiceView<'_>,
+) -> Result<SharedClientProtocol, BuildError> {
+    let protocol = match protocol {
+        Some(protocol) => protocol,
+        None => detect_protocol(service).ok_or_else(|| {
+            BuildError::protocol_not_found(service.id().clone(), protocol_traits(model, service))
+        })?,
+    };
+    if protocol.protocol_id().to_string() == AWS_QUERY.as_str() && service.version().is_none() {
+        return Err(BuildError::missing_service_version(service.id().clone()));
+    }
+    Ok(protocol)
+}
+
 // The first built-in protocol, in priority order, whose protocol trait the service has.
-pub(crate) fn detect_protocol(service: &ServiceView<'_>) -> Option<SharedClientProtocol> {
+fn detect_protocol(service: &ServiceView<'_>) -> Option<SharedClientProtocol> {
     BUILT_IN_PROTOCOLS
         .iter()
         .find(|(id, _)| service.has_trait(id))
@@ -85,7 +106,7 @@ pub(crate) fn detect_protocol(service: &ServiceView<'_>) -> Option<SharedClientP
 
 // The protocol traits on the service, sorted by shape ID. A trait counts as a protocol trait
 // when the model defines it with `@protocolDefinition`, or when it is a known protocol trait.
-pub(crate) fn protocol_traits(model: &Model, service: &ServiceView<'_>) -> Vec<ShapeId> {
+fn protocol_traits(model: &Model, service: &ServiceView<'_>) -> Vec<ShapeId> {
     let defined = |id: &ShapeId| {
         model
             .get_shape(id)
