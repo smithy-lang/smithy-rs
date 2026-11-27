@@ -11,6 +11,7 @@
 
 mod expression;
 mod functions;
+mod host_prefix;
 mod interceptor;
 // Left out of the published package: see the file.
 #[cfg(all(test, feature = "aws"))]
@@ -737,6 +738,66 @@ mod tests {
             matches!(error, SdkError::ConstructionFailure(_)),
             "{error:?}"
         );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    fn named(name: &str) -> Document {
+        Document::Object([("name".to_owned(), Document::String(name.to_owned()))].into())
+    }
+
+    #[tokio::test]
+    async fn a_host_prefix_goes_in_front_of_the_endpoint_host() {
+        let (client, sent) = build("smithy.example#Prefixed", Config::builder()).unwrap();
+        client.call("GetData").send().await.unwrap();
+        client
+            .call("GetNamed")
+            .input(named("gear"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            vec![
+                "https://data.prod.gauges.example.com/",
+                "https://gear-api.prod.gauges.example.com/"
+            ],
+            *sent.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_prefix_applies_to_an_endpoint_url() {
+        let config = Config::builder().endpoint_url("http://localhost:4566");
+        let (client, sent) = build("smithy.example#Prefixed", config).unwrap();
+        client.call("GetData").send().await.unwrap();
+        assert_eq!(vec!["http://data.localhost:4566/"], *sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_host_label_that_is_missing_empty_or_not_valid_in_a_host_fails_the_call() {
+        use aws_smithy_runtime_api::client::result::SdkError;
+        let (client, sent) = build("smithy.example#Prefixed", Config::builder()).unwrap();
+        let inputs = [
+            Document::Object(Default::default()),
+            named(""),
+            named("a/b"),
+            named("evil.example.com"),
+            named("user@evil.example.com"),
+            named("a:8080"),
+            named("a_b"),
+            named(&"a".repeat(64)),
+        ];
+        for input in inputs {
+            let error = client
+                .call("GetNamed")
+                .input(input)
+                .send()
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, SdkError::ConstructionFailure(_)),
+                "{error:?}"
+            );
+        }
         assert!(sent.lock().unwrap().is_empty());
     }
 

@@ -6,6 +6,7 @@
 // Sets the endpoint parameters of each call to one operation. Generated clients have one such
 // interceptor for each operation, named `<Operation>EndpointParamsInterceptor`.
 
+use super::host_prefix::HostPrefix;
 use super::params::{Params, RuleParameter};
 use super::value::RuleValue;
 use crate::DynamicInput;
@@ -40,6 +41,9 @@ pub(crate) struct EndpointParamsInterceptor {
     parameters: Option<Arc<[RuleParameter]>>,
     // `Err` holds the error of a binding trait that doesn't decode. Each call fails with it.
     bindings: Result<Bindings, Arc<TraitDecodeError>>,
+    // The operation's host prefix, or `None` when it has no `@endpoint` trait. `Err` holds the
+    // error from `HostPrefix::new`. Each call fails with it.
+    host_prefix: Result<Option<HostPrefix>, String>,
 }
 
 // The bindings of one operation, by parameter slot.
@@ -71,6 +75,7 @@ impl EndpointParamsInterceptor {
         Self {
             parameters,
             bindings,
+            host_prefix: HostPrefix::new(operation),
         }
     }
 }
@@ -118,6 +123,14 @@ impl Intercept for EndpointParamsInterceptor {
         context: &BeforeSerializationInterceptorContextRef<'_>,
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
+        let input = context
+            .input()
+            .downcast_ref::<DynamicInput>()
+            .expect("the input of a call is a `DynamicInput`");
+        if let Some(host_prefix) = self.host_prefix.as_ref().map_err(|error| error.clone())? {
+            let prefix = host_prefix.expand(input.members())?;
+            cfg.interceptor_state().store_put(prefix);
+        }
         let Some(parameters) = &self.parameters else {
             // The orchestrator panics when the interceptor state has no endpoint resolver params.
             // A service without rules has no parameters. The endpoint resolver that a runtime
@@ -133,10 +146,6 @@ impl Intercept for EndpointParamsInterceptor {
         for (slot, value) in &bindings.statics {
             params.values[*slot] = Some(value.clone());
         }
-        let input = context
-            .input()
-            .downcast_ref::<DynamicInput>()
-            .expect("the input of a call is a `DynamicInput`");
         let members = input.members().as_object();
         for ContextMember {
             slot,

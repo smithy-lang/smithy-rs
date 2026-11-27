@@ -532,6 +532,71 @@
                 }
             }
         },
+        "smithy.example#Prefixed": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetData"
+                },
+                {
+                    "target": "smithy.example#GetNamed"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Stage": {
+                            "type": "string",
+                            "required": true,
+                            "default": "prod"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://{Stage}.gauges.example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetData": {
+            "type": "operation",
+            "traits": {
+                "smithy.api#endpoint": {
+                    "hostPrefix": "data."
+                }
+            }
+        },
+        "smithy.example#GetNamed": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetNamedInput"
+            },
+            "traits": {
+                "smithy.api#endpoint": {
+                    "hostPrefix": "{name}-api."
+                }
+            }
+        },
+        "smithy.example#GetNamedInput": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#hostLabel": {}
+                    }
+                }
+            }
+        },
         "smithy.example#Custom": {
             "type": "service",
             "version": "2024-01-01",
