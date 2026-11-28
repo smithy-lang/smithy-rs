@@ -9,10 +9,16 @@
 use aws_runtime::auth::{PayloadSigningOverride, SigV4OperationSigningConfig, SigningOptions};
 use aws_smithy_lang::shape::{OperationView, ServiceView};
 use aws_smithy_lang::ShapeId;
-use aws_smithy_runtime_api::client::auth::AuthSchemeId;
-use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
-use aws_smithy_types::config_bag::Layer;
+use aws_smithy_runtime_api::box_error::BoxError;
+use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemeOption};
+use aws_smithy_runtime_api::client::endpoint::{EndpointResolverParams, ResolveEndpoint};
+use aws_smithy_runtime_api::client::runtime_components::{
+    RuntimeComponents, RuntimeComponentsBuilder,
+};
+use aws_smithy_types::config_bag::{ConfigBag, Layer, Storable, StoreReplace};
+use aws_smithy_types::Document;
 use aws_types::SigningName;
+use std::borrow::Cow;
 
 const SIGV4: ShapeId = ShapeId::from_static("aws.auth#sigv4");
 const SIGV4A: ShapeId = ShapeId::from_static("aws.auth#sigv4a");
@@ -35,9 +41,99 @@ pub(crate) fn store_service_auth(
     if service.has_trait(&SIGV4) {
         components.push_auth_scheme(aws_runtime::auth::sigv4::SigV4AuthScheme::new());
     }
-    if service.has_trait(&SIGV4A) {
+    let endpoint_based_auth = uses_endpoint_based_auth(service);
+    // A service with endpoint-based auth gets SigV4a, because its endpoint rules can list it.
+    if service.has_trait(&SIGV4A) || endpoint_based_auth {
         components.push_auth_scheme(aws_runtime::auth::sigv4a::SigV4aAuthScheme::new());
     }
+    if endpoint_based_auth {
+        layer.store_put(EndpointBasedAuth);
+    }
+}
+
+// The `sdkId`s of the services whose auth options follow the `authSchemes` of their endpoint. The
+// generated clients of these services get the same list from the `EndpointBasedAuthScheme` and
+// `Sigv4aAuthTraitBackfill` decorators.
+const ENDPOINT_BASED_AUTH_SERVICES: &[&str] =
+    &["CloudFront KeyValueStore", "EventBridge", "S3", "SESv2"];
+
+// Returns whether the service's auth options follow the `authSchemes` of its endpoint.
+pub(crate) fn uses_endpoint_based_auth(service: &ServiceView<'_>) -> bool {
+    crate::client::modeled_sdk_id(service)
+        .is_some_and(|sdk_id| ENDPOINT_BASED_AUTH_SERVICES.contains(&sdk_id))
+}
+
+// Marks a client of a service with endpoint-based auth. With the marker set, the default auth
+// scheme resolver orders the auth options by the endpoint's `authSchemes`.
+#[derive(Clone, Debug)]
+pub(crate) struct EndpointBasedAuth;
+
+impl Storable for EndpointBasedAuth {
+    type Storer = StoreReplace<Self>;
+}
+
+// Resolves the endpoint of the call, and returns the auth scheme options in the endpoint's
+// order. The schemes that the endpoint's `authSchemes` lists come first, in that order. The
+// modeled schemes that the endpoint doesn't list come after them, in the model's order. A listed
+// scheme keeps the properties of its modeled option.
+//
+// This is a copy of `resolve_endpoint_based_auth_scheme_options` in `aws-inlineable`, which
+// generated clients use. `aws-inlineable` is not published.
+pub(crate) async fn endpoint_based_auth_options(
+    modeled: Vec<AuthSchemeOption>,
+    cfg: &ConfigBag,
+    runtime_components: &RuntimeComponents,
+) -> Result<Vec<AuthSchemeOption>, BoxError> {
+    let params = cfg
+        .load::<EndpointResolverParams>()
+        .ok_or("the endpoint resolver params of the call are not set")?;
+    let endpoint = runtime_components
+        .endpoint_resolver()
+        .resolve_endpoint(params)
+        .await?;
+    let typed = endpoint.auth_schemes();
+    let listed: Vec<AuthSchemeId> = if !typed.is_empty() {
+        typed
+            .iter()
+            .map(|scheme| AuthSchemeId::from(Cow::Owned(scheme.name().to_owned())))
+            .collect()
+    } else {
+        match endpoint.properties().get("authSchemes") {
+            Some(Document::Array(schemes)) => schemes
+                .iter()
+                .filter_map(|scheme| scheme.as_object()?.get("name")?.as_string())
+                .map(|name| AuthSchemeId::from(Cow::Owned(name.to_owned())))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    Ok(merge_auth_scheme_options(&modeled, listed))
+}
+
+fn merge_auth_scheme_options(
+    modeled: &[AuthSchemeOption],
+    listed: Vec<AuthSchemeId>,
+) -> Vec<AuthSchemeOption> {
+    let mut options: Vec<AuthSchemeOption> = listed
+        .iter()
+        .map(|id| {
+            let mut builder = AuthSchemeOption::builder().scheme_id(id.clone());
+            builder.set_properties(
+                modeled
+                    .iter()
+                    .find(|option| option.scheme_id() == id)
+                    .and_then(|option| option.properties()),
+            );
+            builder.build().expect("the scheme ID is set")
+        })
+        .collect();
+    options.extend(
+        modeled
+            .iter()
+            .filter(|option| !listed.contains(option.scheme_id()))
+            .cloned(),
+    );
+    options
 }
 
 // Stores the signing config of an operation that SigV4 or SigV4a may sign. An operation with
@@ -262,5 +358,155 @@ mod tests {
                 .is_some_and(|value| value.starts_with("AWS4-HMAC-SHA256 Credential=ANOTREAL/")),
             "the request was sent with authorization {authorization:?}"
         );
+    }
+
+    // Returns a client for `service` of the endpoint-based auth test model. Its endpoint comes
+    // from the model's rules, and the test config signs with test credentials in `us-west-2`.
+    fn endpoint_auth_client(
+        service: &str,
+        config: crate::config::Builder,
+    ) -> (DynamicClient, Sent) {
+        let sent = Sent::default();
+        let seen = sent.clone();
+        let http_client = infallible_client_fn(move |request| {
+            seen.lock().unwrap().push(request.headers().clone());
+            http_1x::Response::builder()
+                .status(200)
+                .body(SdkBody::from("{}"))
+                .unwrap()
+        });
+        let client = DynamicClient::builder()
+            .model_file(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/endpoint-auth.json"),
+            )
+            .service(ShapeId::new(service).unwrap())
+            .config(
+                Config::builder()
+                    .behavior_version(BehaviorVersion::latest())
+                    .http_client(http_client)
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(Credentials::for_tests()),
+            )
+            .config(config)
+            .build()
+            .unwrap();
+        (client, sent)
+    }
+
+    fn signed_with(sent: &Sent) -> Option<String> {
+        header(sent, 0, "authorization")
+            .and_then(|value| value.split(' ').next().map(str::to_owned))
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_based_auth_service_signs_with_the_first_endpoint_scheme() {
+        let (client, sent) =
+            endpoint_auth_client("smithy.example#EndpointBased", Config::builder());
+        client.call("GetThing").send().await.unwrap();
+        assert_eq!(
+            Some("AWS4-ECDSA-P256-SHA256".to_owned()),
+            signed_with(&sent)
+        );
+        assert_eq!(Some("*".to_owned()), header(&sent, 0, "x-amz-region-set"));
+    }
+
+    #[tokio::test]
+    async fn another_service_with_the_same_rules_signs_with_the_modeled_scheme() {
+        let (client, sent) =
+            endpoint_auth_client("smithy.example#NotEndpointBased", Config::builder());
+        client.call("GetThing").send().await.unwrap();
+        assert_eq!(Some("AWS4-HMAC-SHA256".to_owned()), signed_with(&sent));
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_lists_only_sigv4_keeps_sigv4() {
+        let (client, sent) =
+            endpoint_auth_client("smithy.example#EndpointBasedSigV4", Config::builder());
+        client.call("GetThing").send().await.unwrap();
+        assert_eq!(Some("AWS4-HMAC-SHA256".to_owned()), signed_with(&sent));
+    }
+
+    #[tokio::test]
+    async fn a_custom_auth_scheme_resolver_skips_the_endpoint_order() {
+        use aws_smithy_runtime_api::client::auth::static_resolver::StaticAuthSchemeOptionResolver;
+        let resolver =
+            StaticAuthSchemeOptionResolver::new(vec![aws_runtime::auth::sigv4::SCHEME_ID]);
+        let (client, sent) = endpoint_auth_client(
+            "smithy.example#EndpointBased",
+            Config::builder().auth_scheme_resolver(resolver),
+        );
+        client.call("GetThing").send().await.unwrap();
+        assert_eq!(Some("AWS4-HMAC-SHA256".to_owned()), signed_with(&sent));
+    }
+
+    #[test]
+    fn an_endpoint_based_auth_service_gets_sigv4a_last() {
+        let (client, _) = endpoint_auth_client("smithy.example#EndpointBased", Config::builder());
+        let model = client.schemas.model();
+        let operation = model
+            .get_shape(&ShapeId::new("smithy.example#GetThing").unwrap())
+            .and_then(|shape| shape.as_shape())
+            .and_then(|shape| shape.as_operation())
+            .unwrap();
+        let params = crate::auth::params(model, &client.service_view(), &operation);
+        assert_eq!(
+            vec![
+                aws_runtime::auth::sigv4::SCHEME_ID,
+                aws_runtime::auth::sigv4a::SCHEME_ID
+            ],
+            params.auth_schemes()
+        );
+    }
+
+    mod merge {
+        use super::super::merge_auth_scheme_options;
+        use aws_runtime::auth::PayloadSigningOverride;
+        use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemeOption};
+        use aws_smithy_types::config_bag::Layer;
+
+        fn ids<const N: usize>(names: [&'static str; N]) -> Vec<AuthSchemeId> {
+            names.into_iter().map(AuthSchemeId::from).collect()
+        }
+
+        fn options<const N: usize>(names: [&'static str; N]) -> Vec<AuthSchemeOption> {
+            names
+                .into_iter()
+                .map(|name| AuthSchemeOption::from(AuthSchemeId::from(name)))
+                .collect()
+        }
+
+        #[test]
+        fn the_endpoint_schemes_come_first_in_the_endpoint_order() {
+            let merged = merge_auth_scheme_options(
+                &options(["schemeA", "schemeX", "schemeB", "schemeY"]),
+                ids(["schemeY", "schemeX"]),
+            );
+            assert_eq!(
+                vec!["schemeY", "schemeX", "schemeA", "schemeB"],
+                merged
+                    .iter()
+                    .map(|option| option.scheme_id().inner())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        #[test]
+        fn a_listed_scheme_keeps_its_modeled_properties() {
+            let mut modeled = options(["schemeA"]);
+            let mut layer = Layer::new("TestAuthSchemeProperties");
+            layer.store_put(PayloadSigningOverride::unsigned_payload());
+            modeled.push(
+                AuthSchemeOption::builder()
+                    .scheme_id(AuthSchemeId::new("schemeY"))
+                    .properties(layer.freeze())
+                    .build()
+                    .unwrap(),
+            );
+            let merged = merge_auth_scheme_options(&modeled, ids(["schemeY"]));
+            assert_eq!("schemeY", merged[0].scheme_id().inner());
+            assert!(merged[0]
+                .properties()
+                .is_some_and(|properties| properties.load::<PayloadSigningOverride>().is_some()));
+        }
     }
 }

@@ -1,0 +1,159 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "smithy.example#EndpointBased": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetThing"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gizmo"
+                },
+                "aws.api#service": {
+                    "sdkId": "EventBridge"
+                },
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://example.com",
+                                "properties": {
+                                    "authSchemes": [
+                                        {
+                                            "name": "sigv4a",
+                                            "signingName": "gizmo",
+                                            "signingRegionSet": [
+                                                "*"
+                                            ]
+                                        },
+                                        {
+                                            "name": "sigv4",
+                                            "signingName": "gizmo",
+                                            "signingRegion": "us-west-2"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#NotEndpointBased": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetThing"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gizmo"
+                },
+                "aws.api#service": {
+                    "sdkId": "Not Endpoint Based"
+                },
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://example.com",
+                                "properties": {
+                                    "authSchemes": [
+                                        {
+                                            "name": "sigv4a",
+                                            "signingName": "gizmo",
+                                            "signingRegionSet": [
+                                                "*"
+                                            ]
+                                        },
+                                        {
+                                            "name": "sigv4",
+                                            "signingName": "gizmo",
+                                            "signingRegion": "us-west-2"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#EndpointBasedSigV4": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetThing"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gizmo"
+                },
+                "aws.api#service": {
+                    "sdkId": "EventBridge"
+                },
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://example.com",
+                                "properties": {
+                                    "authSchemes": [
+                                        {
+                                            "name": "sigv4",
+                                            "signingName": "gizmo",
+                                            "signingRegion": "us-west-2"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetThing": {
+            "type": "operation"
+        },
+        "aws.auth#sigv4": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#trait": {
+                    "selector": "service"
+                },
+                "smithy.api#authDefinition": {}
+            }
+        }
+    }
+}
