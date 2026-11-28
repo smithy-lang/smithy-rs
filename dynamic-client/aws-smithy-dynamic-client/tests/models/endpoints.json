@@ -529,6 +529,9 @@
                             }
                         }
                     ]
+                },
+                "aws.api#service": {
+                    "sdkId": "Custom Endpoint"
                 }
             }
         },

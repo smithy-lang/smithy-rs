@@ -91,7 +91,7 @@ pub struct Builder {
     pub(crate) auth_schemes: Vec<SharedAuthScheme>,
     pub(crate) auth_scheme_resolver: Option<SharedAuthSchemeOptionResolver>,
     pub(crate) auth_scheme_preference: Option<AuthSchemePreference>,
-    pub(crate) endpoint_url: Option<String>,
+    pub(crate) endpoint_url: Option<EndpointUrl>,
     pub(crate) stalled_stream_protection: Option<StalledStreamProtectionConfig>,
     pub(crate) retry_classifiers: Vec<SharedRetryClassifier>,
     pub(crate) interceptors: Vec<SharedInterceptor>,
@@ -382,7 +382,7 @@ impl Builder {
     /// rules and has no scheme or no host. A per-call URL with the same problem fails the call
     /// before it sends.
     pub fn endpoint_url(mut self, endpoint_url: impl Into<String>) -> Self {
-        self.endpoint_url = Some(endpoint_url.into());
+        self.endpoint_url = Some(EndpointUrl::Set(endpoint_url.into()));
         self
     }
 
@@ -468,7 +468,10 @@ impl Builder {
             auth_schemes: self.auth_schemes,
             auth_scheme_resolver: later.auth_scheme_resolver.or(self.auth_scheme_resolver),
             auth_scheme_preference: later.auth_scheme_preference.or(self.auth_scheme_preference),
-            endpoint_url: later.endpoint_url.or(self.endpoint_url),
+            endpoint_url: match later.endpoint_url {
+                Some(later) => Some(later.over(self.endpoint_url)),
+                None => self.endpoint_url,
+            },
             stalled_stream_protection: later
                 .stalled_stream_protection
                 .or(self.stalled_stream_protection),
@@ -605,6 +608,76 @@ impl fmt::Debug for Put {
     }
 }
 
+// Where the endpoint URL of a config comes from. An `SdkConfig` URL depends on the service, so the
+// client resolves it once the client knows the service.
+#[derive(Clone, Debug)]
+pub(crate) enum EndpointUrl {
+    // Set by `endpoint_url(..)`.
+    Set(String),
+    // From an `SdkConfig`. Its service config loader can hold a URL for each service, from the
+    // environment or the profile. `earlier` is the URL of the config this one is layered over.
+    // The client uses it when the `SdkConfig` has no URL for the service.
+    #[cfg(feature = "aws")]
+    FromSdkConfig {
+        sdk_config: Box<SdkConfig>,
+        earlier: Option<Box<EndpointUrl>>,
+    },
+}
+
+impl EndpointUrl {
+    // Layers `self` over `_earlier`, the URL of an earlier config.
+    fn over(self, _earlier: Option<EndpointUrl>) -> Self {
+        match self {
+            EndpointUrl::Set(url) => EndpointUrl::Set(url),
+            #[cfg(feature = "aws")]
+            EndpointUrl::FromSdkConfig {
+                sdk_config,
+                earlier,
+            } => EndpointUrl::FromSdkConfig {
+                sdk_config,
+                earlier: match earlier {
+                    Some(earlier) => Some(Box::new(earlier.over(_earlier))),
+                    None => _earlier.map(Box::new),
+                },
+            },
+        }
+    }
+
+    // Returns the URL for the service with `_sdk_id`, the `sdkId` of the service's
+    // `@aws.api#service` trait. An `SdkConfig` URL set in code wins. A URL for the service comes
+    // next, then the `SdkConfig`'s shared URL. Generated clients pick the URL in the same order.
+    // Without any of them, the URL of the earlier config wins.
+    pub(crate) fn resolve(self, _sdk_id: Option<&str>) -> Option<String> {
+        match self {
+            EndpointUrl::Set(url) => Some(url),
+            #[cfg(feature = "aws")]
+            EndpointUrl::FromSdkConfig {
+                sdk_config,
+                earlier,
+            } => {
+                let shared = sdk_config.endpoint_url().map(str::to_owned);
+                let earlier = || earlier.and_then(|earlier| earlier.resolve(_sdk_id));
+                if sdk_config.get_origin("endpoint_url").is_client_config() {
+                    return shared.or_else(earlier);
+                }
+                let key = |sdk_id| {
+                    aws_types::service_config::ServiceConfigKey::builder()
+                        .service_id(sdk_id)
+                        .env("AWS_ENDPOINT_URL")
+                        .profile("endpoint_url")
+                        .build()
+                        .expect("every field is set")
+                };
+                _sdk_id
+                    .zip(sdk_config.service_config())
+                    .and_then(|(sdk_id, service_config)| service_config.load_config(key(sdk_id)))
+                    .or(shared)
+                    .or_else(earlier)
+            }
+        }
+    }
+}
+
 // How `put` stores a key: `StoreReplace` keys with `store_put`, and `StoreAppend` keys with
 // `store_append`. The trait is sealed, so new store kinds can be added without a breaking change.
 mod sealed {
@@ -660,7 +733,12 @@ impl From<&SdkConfig> for Builder {
             identity_cache: sdk_config.identity_cache(),
             stalled_stream_protection: sdk_config.stalled_stream_protection(),
             auth_scheme_preference: sdk_config.auth_scheme_preference().cloned(),
-            endpoint_url: sdk_config.endpoint_url().map(str::to_owned),
+            endpoint_url: (sdk_config.endpoint_url().is_some()
+                || sdk_config.service_config().is_some())
+            .then(|| EndpointUrl::FromSdkConfig {
+                sdk_config: Box::new(sdk_config.clone()),
+                earlier: None,
+            }),
             region: sdk_config.region().cloned(),
             sigv4a_signing_region_set: sdk_config.sigv4a_signing_region_set().cloned(),
             disable_clock_skew_correction: sdk_config.disable_clock_skew_correction(),

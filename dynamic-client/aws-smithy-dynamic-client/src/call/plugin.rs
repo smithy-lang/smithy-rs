@@ -4,7 +4,7 @@
  */
 
 use crate::auth;
-use crate::client::warn_unused_keys;
+use crate::client::{modeled_sdk_id, warn_unused_keys};
 use crate::config::{self, puts_plugin, ConfigParts};
 use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
@@ -96,7 +96,8 @@ pub(super) fn per_call_plugins(
         mut components,
         runtime_plugins: mut plugins,
     } = config_override.into_parts("DynamicConfigOverride");
-    if let Some(url) = endpoint_url {
+    let service = client.service_view();
+    if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(&service))) {
         let parameters = client.endpoint_parameters.as_deref();
         apply_endpoint_url(url, parameters, &mut layer, &mut components)?;
     }

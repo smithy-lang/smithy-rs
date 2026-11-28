@@ -5,7 +5,7 @@
 
 // The builder for a dynamic client, and the steps of `build()`.
 
-use super::DynamicClient;
+use super::{modeled_sdk_id, DynamicClient};
 use crate::auth::DefaultAuthSchemeResolver;
 use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
 use crate::endpoint::{apply_endpoint_url, RuleParameter, ServiceEndpoints};
@@ -151,7 +151,7 @@ fn client_plugins(
         components.push_auth_scheme(auth_scheme);
     }
     let endpoints = ServiceEndpoints::configure(service, &mut components)?;
-    if let Some(url) = endpoint_url {
+    if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(service))) {
         let parameters = endpoints.as_ref().map(|endpoints| &*endpoints.parameters);
         apply_endpoint_url(url, parameters, &mut layer, &mut components)
             .map_err(BuildError::invalid_endpoint_url)?;

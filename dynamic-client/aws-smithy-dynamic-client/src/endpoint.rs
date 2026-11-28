@@ -811,6 +811,189 @@ mod tests {
     }
 
     #[cfg(feature = "aws")]
+    mod sdk_config_endpoint_url {
+        use super::build;
+        use crate::config::{Builder, Config};
+        use aws_types::origin::Origin;
+        use aws_types::service_config::{LoadServiceConfig, ServiceConfigKey};
+        use aws_types::SdkConfig;
+        use std::sync::{Arc, Mutex};
+
+        // The service ID, env name, and profile name of each lookup.
+        type Lookups = Arc<Mutex<Vec<(String, String, String)>>>;
+
+        // Returns `url` for every service, and records each lookup.
+        #[derive(Debug)]
+        struct ServiceUrl {
+            url: Option<&'static str>,
+            lookups: Lookups,
+        }
+
+        impl LoadServiceConfig for ServiceUrl {
+            fn load_config(&self, key: ServiceConfigKey<'_>) -> Option<String> {
+                self.lookups.lock().unwrap().push((
+                    key.service_id().to_owned(),
+                    key.env().to_owned(),
+                    key.profile().to_owned(),
+                ));
+                self.url.map(str::to_owned)
+            }
+        }
+
+        // Returns an `SdkConfig` with the shared URL `shared`, whose origin is `origin`. Its
+        // service config loader returns `service` for every service.
+        fn sdk_config(
+            shared: Option<&str>,
+            origin: Origin,
+            service: Option<&'static str>,
+        ) -> (SdkConfig, Lookups) {
+            let lookups = Lookups::default();
+            let mut builder = SdkConfig::builder().service_config(ServiceUrl {
+                url: service,
+                lookups: lookups.clone(),
+            });
+            builder.set_endpoint_url(shared.map(str::to_owned));
+            builder.insert_origin("endpoint_url", origin);
+            (builder.build(), lookups)
+        }
+
+        #[tokio::test]
+        async fn a_service_url_wins_over_the_shared_url() {
+            let (sdk_config, lookups) = sdk_config(
+                Some("https://shared.example.com"),
+                Origin::shared_environment_variable(),
+                Some("https://service.example.com"),
+            );
+            let config = Builder::from(&sdk_config);
+            let (client, sent) = build("smithy.example#CustomEndpoint", config).unwrap();
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://service.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+            assert_eq!(
+                vec![(
+                    "Custom Endpoint".to_owned(),
+                    "AWS_ENDPOINT_URL".to_owned(),
+                    "endpoint_url".to_owned()
+                )],
+                *lookups.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_shared_url_set_in_code_wins_over_a_service_url() {
+            let (sdk_config, lookups) = sdk_config(
+                Some("https://shared.example.com"),
+                Origin::shared_config(),
+                Some("https://service.example.com"),
+            );
+            let config = Builder::from(&sdk_config);
+            let (client, sent) = build("smithy.example#CustomEndpoint", config).unwrap();
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://shared.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+            assert!(lookups.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn the_shared_url_is_used_without_a_service_url() {
+            let (sdk_config, _) = sdk_config(
+                Some("https://shared.example.com"),
+                Origin::shared_environment_variable(),
+                None,
+            );
+            let config = Builder::from(&sdk_config);
+            let (client, sent) = build("smithy.example#CustomEndpoint", config).unwrap();
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://shared.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn an_endpoint_url_layered_after_the_sdk_config_wins() {
+            let (sdk_config, _) =
+                sdk_config(None, Origin::unknown(), Some("https://service.example.com"));
+            let config = Builder::from(&sdk_config)
+                .merge(Config::builder().endpoint_url("https://later.example.com"));
+            let (client, sent) = build("smithy.example#CustomEndpoint", config).unwrap();
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://later.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn an_sdk_config_without_a_url_keeps_an_earlier_endpoint_url() {
+            let (sdk_config, _) = sdk_config(None, Origin::unknown(), None);
+            let config = Config::builder()
+                .endpoint_url("https://earlier.example.com")
+                .merge(Builder::from(&sdk_config));
+            let (client, sent) = build("smithy.example#CustomEndpoint", config).unwrap();
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(
+                vec!["https://earlier.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_per_call_sdk_config_without_a_url_keeps_an_earlier_endpoint_url() {
+            let (client, sent) = build("smithy.example#CustomEndpoint", Config::builder()).unwrap();
+            let (sdk_config, _) = sdk_config(None, Origin::unknown(), None);
+            let config_override = Config::builder()
+                .endpoint_url("https://earlier.example.com")
+                .merge(Builder::from(&sdk_config));
+            client
+                .call("GetGauge")
+                .config_override(config_override)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                vec!["https://earlier.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_service_without_an_sdk_id_has_no_service_url() {
+            let (sdk_config, lookups) = sdk_config(
+                Some("https://shared.example.com"),
+                Origin::shared_environment_variable(),
+                Some("https://service.example.com"),
+            );
+            let config = Builder::from(&sdk_config);
+            let (client, sent) = build("smithy.example#Gauges", config).unwrap();
+            client.call("GetGauge").send().await.unwrap();
+            assert_eq!(vec!["https://shared.example.com/"], *sent.lock().unwrap());
+            assert!(lookups.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_per_call_sdk_config_resolves_for_the_service() {
+            let (client, sent) = build("smithy.example#CustomEndpoint", Config::builder()).unwrap();
+            let (sdk_config, _) =
+                sdk_config(None, Origin::unknown(), Some("https://service.example.com"));
+            client
+                .call("GetGauge")
+                .config_override(Builder::from(&sdk_config))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                vec!["https://service.example.com/rules/"],
+                *sent.lock().unwrap()
+            );
+        }
+    }
+
+    #[cfg(feature = "aws")]
     mod aws_built_ins {
         use super::{build, Sent};
         use crate::config::{
