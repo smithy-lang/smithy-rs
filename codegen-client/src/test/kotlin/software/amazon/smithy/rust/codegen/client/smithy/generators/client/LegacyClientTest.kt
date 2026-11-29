@@ -42,11 +42,9 @@ class LegacyClientTest {
         assert(cargoToml.contains("legacy-test-util = [\"test-util\", \"aws-smithy-runtime/legacy-test-util\"]")) {
             "Expected Cargo.toml to offer an opt-in 'legacy-test-util' feature that also enables 'test-util'.\n$cargoToml"
         }
-        // `test-util` must not reach the legacy test utilities, and must not enable
-        // `aws-smithy-runtime/test-util` either: that reaches
-        // `aws-smithy-http-client/test-util` -> `aws-smithy-protocol-test`, whose default features
-        // include `http-02x`, which would pull http 0.2.x back into the tree of anything built with
-        // `--features test-util`.
+        // Neither the legacy test utilities nor `aws-smithy-runtime/test-util` may be reachable
+        // from `test-util`: the latter pulls a test-only closure (`aws-smithy-protocol-test`,
+        // `pretty_assertions`, `tracing-subscriber`) into the normal tree.
         val testUtilLine = cargoToml.lines().single { it.startsWith("test-util = ") }
         assert(!testUtilLine.contains("aws-smithy-runtime/test-util")) {
             "Expected 'test-util' to not enable 'aws-smithy-runtime/test-util'.\n$testUtilLine"

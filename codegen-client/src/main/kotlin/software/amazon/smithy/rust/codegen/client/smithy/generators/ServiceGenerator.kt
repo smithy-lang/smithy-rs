@@ -49,12 +49,10 @@ class ServiceGenerator(
                 )
             serviceConfigGenerator.render(this)
 
-            // NOTE: `test-util` deliberately does not enable `aws-smithy-runtime/test-util`, even
-            // though that feature no longer implies `legacy-test-util`. It still reaches
-            // `aws-smithy-http-client/test-util` -> `aws-smithy-protocol-test`, which puts http
-            // 0.2.x back in the normal dependency tree. The http test utilities generated code and
-            // tests use are declared as dev-dependencies instead, where they cannot leak into a
-            // consumer's build. Callers needing the pre-1.x helpers opt in to `legacy-test-util`.
+            // NOTE: `test-util` deliberately does not enable `aws-smithy-runtime/test-util`, which
+            // would pull a test-only closure (`aws-smithy-protocol-test`, `pretty_assertions`,
+            // `tracing-subscriber` and their dependencies) into the *normal* tree of anything built
+            // with `--features test-util`. Generated code and tests get those as dev-dependencies.
             rustCrate.mergeFeature(TestUtilFeature.copy(deps = listOf()))
             if (codegenContext.settings.codegenConfig.includeLegacyClient) {
                 // `legacy-test-util` is a superset of `test-util`, matching the shape of
