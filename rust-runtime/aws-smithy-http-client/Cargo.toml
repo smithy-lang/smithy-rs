@@ -2,7 +2,7 @@
 name = "aws-smithy-http-client"
 authors = ["AWS Rust SDK Team <aws-sdk-rust@amazon.com>"]
 description = "HTTP client abstractions for generated smithy clients"
-version = "1.5.3"
+version = "1.6.0"
 license = "Apache-2.0"
 edition = "2021"
 repository = "https://github.com/smithy-lang/smithy-rs"
@@ -53,6 +53,9 @@ wire-mock = [
 
 test-util = [
     "dep:aws-smithy-protocol-test",
+    # `aws-smithy-protocol-test` defaults to `http-02x`, so its dependency entry turns defaults
+    # off and this picks the 1.x helpers. `legacy-test-util` adds the 0.2.x ones back.
+    "aws-smithy-protocol-test/http-1x",
     "dep:serde",
     "dep:serde_json",
     "dep:indexmap",
@@ -70,6 +73,7 @@ test-util = [
 legacy-test-util = [
     "test-util",
     "dep:http-02x",
+    "aws-smithy-protocol-test/http-02x",
     "aws-smithy-runtime-api/http-02x",
     "aws-smithy-types/http-body-0-4-x",
 ]
@@ -86,7 +90,7 @@ s2n-tls = ["dep:s2n-tls", "dep:s2n-tls-hyper", "dep:s2n-tls-tokio", "default-cli
 aws-smithy-async = { path = "../aws-smithy-async" }
 aws-smithy-runtime-api = { path = "../aws-smithy-runtime-api", features = ["client"] }
 aws-smithy-types = { path = "../aws-smithy-types" }
-aws-smithy-protocol-test = { path = "../aws-smithy-protocol-test", optional = true }
+aws-smithy-protocol-test = { path = "../aws-smithy-protocol-test", optional = true, default-features = false }
 h2 = { version = "0.4.11", default-features = false }
 tokio = { version = "1.49", features = [] }
 pin-project-lite = "0.2.14"

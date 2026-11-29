@@ -407,7 +407,7 @@ mod tests {
             connection.events().as_slice(),
             network_traffic.events.as_slice()
         );
-        let requests = inner.take_requests().await;
+        let requests = inner.take_requests_http_02x().await;
         assert_eq!(
             requests[0].uri(),
             &http_02x::Uri::from_static("https://www.example.com")
