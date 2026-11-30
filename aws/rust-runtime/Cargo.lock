@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-client"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-protocol-test",
@@ -337,6 +337,7 @@ dependencies = [
  "cbor-diag",
  "ciborium",
  "http 0.2.12",
+ "http 1.5.0",
  "pretty_assertions",
  "regex-lite",
  "roxmltree",
