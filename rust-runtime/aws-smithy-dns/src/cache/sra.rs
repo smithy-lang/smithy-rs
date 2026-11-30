@@ -7,7 +7,6 @@ use aws_smithy_runtime_api::client::dns::*;
 use priority_queue::PriorityQueue;
 use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
-use std::fmt::Debug;
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -62,131 +61,26 @@ This means that in the event of an outage, the address cache will be preserved r
 
  */
 
-// it's useful to be able to override the resolver's notion of elapsed time when testing
-type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
-
-/// Determines what kind of addresses resolution should return.  Happy eyeballs is implemented
-/// internally in hyper and so if we want to support it we need to return both ipv4 and ipv6
-/// addresses (if they exist).  This makes error correlation much harder (impossible really)
-/// because partial failures aren't detectable (for ex: fail to connect to ipv6 but succeed on
-/// ipv4 will not trigger any detectable way of penalizing the ipv6 address).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum NameResolutionAddressTypes {
-    /// Resolution should return one ipv4 and ipv6 address, if they exist
-    #[default]
-    All,
-
-    /// Resolution should only return ipv4 addresses
-    IpV4,
-
-    /// Resolution should only return ipv6 addresses
-    IpV6,
-}
-
-const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(60);
-
-/// Refresh delay is the amount of time that needs to elapse between resolves on a given name.
-/// Unlike the CRT, we don't "ping" resolves at this interval, instead we lazily do them over time
-/// in response to lookup requests.
-const DEFAULT_REFRESH_DELAY: Duration = Duration::from_secs(6);
-
-/// Configuration options specific to an SRA Resolver
-#[derive(Clone)]
-pub struct SraResolverConfig {
-    address_types: NameResolutionAddressTypes,
-
+pub(crate) struct SraConfig {
+    address_types: super::NameResolutionAddressTypes,
     resolution_ttl: Duration,
-
     refresh_delay: Duration,
-
-    clock: ClockFn,
+    clock: super::ClockFn,
 }
 
-impl Default for SraResolverConfig {
-    fn default() -> Self {
-        Self {
-            address_types: NameResolutionAddressTypes::default(),
-            resolution_ttl: DEFAULT_CACHE_TTL,
-            refresh_delay: DEFAULT_REFRESH_DELAY,
-            #[allow(clippy::disallowed_methods)] // we're currently in a no-wasm module, so this is ok
-            clock: Arc::new(Instant::now),
+impl SraConfig {
+    pub(crate) fn new(
+        address_types: super::NameResolutionAddressTypes,
+        resolution_ttl: Duration,
+        refresh_delay: Duration,
+        clock: super::ClockFn,
+    ) -> Self {
+        SraConfig {
+            address_types,
+            resolution_ttl,
+            refresh_delay,
+            clock,
         }
-    }
-}
-
-impl SraResolverConfig {
-    /// Creates a new builder for SraResolverConfig instances
-    pub fn builder() -> SraResolverConfigBuilder {
-        SraResolverConfigBuilder {
-            config: SraResolverConfig::default(),
-        }
-    }
-
-    /// What types of addresses to resolve
-    pub fn address_types(&self) -> NameResolutionAddressTypes {
-        self.address_types
-    }
-
-    /// What TTL value to use for resolved addresses
-    pub fn resolution_ttl(&self) -> Duration {
-        self.resolution_ttl
-    }
-
-    /// Amount of time that needs to elapse between resolves for a given name
-    pub fn refresh_delay(&self) -> Duration {
-        self.refresh_delay
-    }
-
-    /// Clock function to use when computing time stamps
-    pub fn clock(&self) -> ClockFn {
-        self.clock.clone()
-    }
-}
-
-impl Debug for SraResolverConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut formatter = f.debug_struct("SraResolverConfig");
-        formatter.field("address_types", &self.address_types);
-        formatter.field("resolution_ttl", &self.resolution_ttl);
-        formatter.finish()
-    }
-}
-
-/// Builder type for SraResolverConfig instances
-#[derive(Debug)]
-pub struct SraResolverConfigBuilder {
-    config: SraResolverConfig,
-}
-
-impl SraResolverConfigBuilder {
-    /// Configures what kind of addresses resolution should return
-    pub fn with_address_types(mut self, address_types: NameResolutionAddressTypes) -> Self {
-        self.config.address_types = address_types;
-        self
-    }
-
-    /// Configures the time-to-live for each resolved address
-    pub fn with_resolution_ttl(mut self, ttl: Duration) -> Self {
-        self.config.resolution_ttl = ttl;
-        self
-    }
-
-    /// Configures the per-name delay between lookups
-    pub fn with_refresh_delay(mut self, refresh_delay: Duration) -> Self {
-        self.config.refresh_delay = refresh_delay;
-        self
-    }
-
-    /// (Test-only) Clock function to use when computing time stamps
-    #[cfg(test)]
-    pub fn with_clock(mut self, clock: ClockFn) -> Self {
-        self.config.clock = clock.clone();
-        self
-    }
-
-    /// Creates a new SraResolverConfig instance
-    pub fn build(self) -> SraResolverConfig {
-        self.config
     }
 }
 
@@ -367,12 +261,12 @@ struct HostEntry {
     pending_resolution: bool,
 
     /// reference to the resolver's configuration as we need its fields internally
-    config: Arc<SraResolverConfig>,
+    config: Arc<SraConfig>,
 }
 
 impl HostEntry {
     /// Create a new HostEntry instance
-    fn new(config: Arc<SraResolverConfig>) -> HostEntry {
+    fn new(config: Arc<SraConfig>) -> HostEntry {
         HostEntry {
             pending_requests: VecDeque::new(),
             ipv4_addresses: GenerationalAddressSet::new(),
@@ -539,7 +433,7 @@ impl HostEntry {
             let refresh_delay = request
                 .request()
                 .refresh_delay()
-                .unwrap_or(self.config.refresh_delay());
+                .unwrap_or(self.config.refresh_delay);
             if now.saturating_duration_since(last_resolution_timepoint) >= refresh_delay
                 && !self.pending_resolution
             {
@@ -607,14 +501,14 @@ impl HostEntry {
     }
 }
 
-struct SraCachingResolverState {
+pub(crate) struct SraCachingResolverState {
     hosts: HashMap<String, HostEntry>,
 
-    sra_config: Arc<SraResolverConfig>,
+    sra_config: Arc<SraConfig>,
 }
 
 impl SraCachingResolverState {
-    fn new(sra_config: SraResolverConfig) -> Self {
+    pub(crate) fn new(sra_config: SraConfig) -> Self {
         SraCachingResolverState {
             hosts: HashMap::new(),
             sra_config: Arc::new(sra_config),
@@ -651,7 +545,7 @@ fn handle_host_event(state: &mut SraCachingResolverState, event: HostEvent) {
     }
 }
 
-fn handle_operation_sra(
+pub(crate) fn handle_operation_sra(
     context: &OperationHandlerContext,
     state: &mut SraCachingResolverState,
     operation: ResolverOperation,
@@ -665,19 +559,6 @@ fn handle_operation_sra(
         }
         ResolverOperation::HostEvent(event) => handle_host_event(state, event),
     }
-}
-
-/// Creates a new caching resolver that follows the SRA specification for domain name resolution
-pub fn new_sra_caching_resolver(
-    sra_config: SraResolverConfig,
-    caching_config: ResolverConfig,
-) -> SharedDnsResolver {
-    let state = SraCachingResolverState::new(sra_config);
-    SharedDnsResolver::new(ResolverImpl::new(
-        caching_config,
-        state,
-        handle_operation_sra,
-    ))
 }
 
 #[cfg(test)]
@@ -1039,27 +920,27 @@ mod testing {
 
     struct HostEntryTestContext {
         entry: HostEntry,
-        config: Arc<SraResolverConfig>,
+        config: Arc<SraConfig>,
         operation_handler_context: OperationHandlerContext,
         mock_clock: MockClock,
         mock_results: MockResolveFunctionWrapper,
     }
 
     impl HostEntryTestContext {
-        fn new(mut config_builder: SraResolverConfigBuilder) -> Self {
+        fn new(mut config: ResolverConfig) -> Self {
             let mock_clock = MockClock::new();
-            config_builder = config_builder.with_clock(mock_clock.create_clock_wrapper());
+            config.clock = mock_clock.create_clock_wrapper();
 
             let mock_results = MockResolveFunctionWrapper::new();
             let results_clone = mock_results.clone();
             let mock_resolution_function: ResolutionFunction =
                 Box::new(move |request| results_clone.resolve(request));
 
-            let config = Arc::new(config_builder.build());
+            let arc_config = Arc::new(config.split().1);
 
             Self {
-                entry: HostEntry::new(config.clone()),
-                config,
+                entry: HostEntry::new(arc_config.clone()),
+                config: arc_config,
                 operation_handler_context: OperationHandlerContext {
                     resolution_function: mock_resolution_function,
                 },
@@ -1075,7 +956,7 @@ mod testing {
 
     impl Default for HostEntryTestContext {
         fn default() -> Self {
-            HostEntryTestContext::new(SraResolverConfig::builder())
+            HostEntryTestContext::new(ResolverConfig::builder().build())
         }
     }
 
@@ -1401,8 +1282,10 @@ mod testing {
     }
 
     fn do_address_restricted_lookup_test(address_types: NameResolutionAddressTypes) {
-        let restricted_builder = SraResolverConfig::builder().with_address_types(address_types);
-        let mut context = HostEntryTestContext::new(restricted_builder);
+        let config = ResolverConfig::builder()
+            .with_address_types(address_types)
+            .build();
+        let mut context = HostEntryTestContext::new(config);
         initialize_resolution_test_context_single(&mut context);
 
         let result_targets = submit_requests(&mut context, 3, 100);
@@ -2141,8 +2024,10 @@ mod testing {
 
     #[test]
     fn host_entry_dont_spawn_resolve_on_next_resolve_overflow() {
-        let config_builder = SraResolverConfig::builder().with_refresh_delay(Duration::MAX);
-        let mut context = HostEntryTestContext::new(config_builder);
+        let config = ResolverConfig::builder()
+            .with_refresh_delay(Duration::MAX)
+            .build();
+        let mut context = HostEntryTestContext::new(config);
         initialize_resolution_test_context_single(&mut context);
 
         // initial resolve
@@ -2245,13 +2130,12 @@ mod testing {
         let mut mock_clock = MockClock::new();
         let clock_wrapper = mock_clock.create_clock_wrapper();
 
-        let base_config = ResolverConfig::builder()
+        let config = ResolverConfig::builder()
             .with_internal_resolver(panic_resolver)
-            .build();
-        let sra_config = SraResolverConfig::builder()
             .with_clock(clock_wrapper)
             .build();
-        let sra_resolver = new_sra_caching_resolver(sra_config, base_config);
+
+        let sra_resolver = new_caching_resolver(config);
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let handle = runtime.handle().clone();
@@ -2296,14 +2180,12 @@ mod testing {
         let mock_clock = MockClock::new();
         let clock_wrapper = mock_clock.create_clock_wrapper();
 
-        let base_config = ResolverConfig::builder()
+        let config = ResolverConfig::builder()
             .with_internal_resolver(delayed_resolver)
             .with_internal_resolution_timeout(Duration::from_secs(1))
-            .build();
-        let sra_config = SraResolverConfig::builder()
             .with_clock(clock_wrapper)
             .build();
-        let sra_resolver = new_sra_caching_resolver(sra_config, base_config);
+        let sra_resolver = new_caching_resolver(config);
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let handle = runtime.handle().clone();

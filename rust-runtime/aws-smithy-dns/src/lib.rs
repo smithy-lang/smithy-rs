@@ -17,6 +17,3 @@ pub use hickory::HickoryDnsResolver;
 
 #[cfg(all(feature = "sra", not(target_family = "wasm")))]
 pub mod cache;
-
-#[cfg(all(feature = "sra", not(target_family = "wasm")))]
-pub mod sra;

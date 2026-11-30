@@ -3,18 +3,97 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+mod sra;
+
+use crate::cache::sra::*;
 use aws_smithy_runtime_api::client::dns::*;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
+/// Determines what kind of addresses resolution should return.  Happy eyeballs is implemented
+/// internally in hyper and so if we want to support it we need to return both ipv4 and ipv6
+/// addresses (if they exist).  This makes error correlation much harder (impossible really)
+/// because partial failures aren't detectable (for ex: fail to connect to ipv6 but succeed on
+/// ipv4 will not trigger any detectable way of penalizing the ipv6 address).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameResolutionAddressTypes {
+    /// Resolution should return one ipv4 and ipv6 address, if they exist
+    #[default]
+    All,
+
+    /// Resolution should only return ipv4 addresses
+    IpV4,
+
+    /// Resolution should only return ipv6 addresses
+    IpV6,
+}
+
+/// Default duration an address will stay in the cache.  Re-resolves that get the same address
+/// will extend this duration.
+pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Refresh delay is the amount of time that needs to elapse between resolves on a given name.
+/// Unlike the CRT, we don't "ping" resolves at this interval, instead we lazily do them over time
+/// in response to lookup requests.
+pub const DEFAULT_REFRESH_DELAY: Duration = Duration::from_secs(6);
+
+// There are two different sets of configuration values: one for the caching resolver framework and
+// one for the specific resolver implementation.  Since both of those systems are internal now,
+// we make the public configuration the union of the two sets, but split things internally
+// on creation.
+
+struct CachingConfig {
+    internal_resolver: Option<SharedDnsResolver>,
+    runtime: Option<tokio::runtime::Handle>,
+    internal_resolution_timeout: Option<Duration>,
+}
+
+// it's useful to be able to override the resolver's notion of elapsed time when testing
+type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// All configuration options for a caching DNS resolver
-#[derive(Debug, Default)]
 pub struct ResolverConfig {
     internal_resolver: Option<SharedDnsResolver>,
     runtime: Option<tokio::runtime::Handle>,
     internal_resolution_timeout: Option<Duration>,
+    address_types: NameResolutionAddressTypes,
+    resolution_ttl: Duration,
+    refresh_delay: Duration,
+    clock: ClockFn,
+}
+
+impl Debug for ResolverConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut formatter = f.debug_struct("SraResolverConfig");
+        formatter.field("internal_resolver", &self.internal_resolver);
+        formatter.field("runtime", &self.runtime);
+        formatter.field(
+            "internal_resolution_timeout",
+            &self.internal_resolution_timeout,
+        );
+        formatter.field("address_types", &self.address_types);
+        formatter.field("resolution_ttl", &self.resolution_ttl);
+        formatter.field("refresh_delay", &self.refresh_delay);
+        formatter.finish()
+    }
+}
+
+impl Default for ResolverConfig {
+    fn default() -> Self {
+        Self {
+            internal_resolver: None,
+            runtime: None,
+            internal_resolution_timeout: None, // default to a value?
+            address_types: NameResolutionAddressTypes::default(),
+            resolution_ttl: DEFAULT_CACHE_TTL,
+            refresh_delay: DEFAULT_REFRESH_DELAY,
+            #[allow(clippy::disallowed_methods)] // we're currently in a no-wasm module, so this is ok
+            clock: Arc::new(Instant::now),
+        }
+    }
 }
 
 impl ResolverConfig {
@@ -23,6 +102,22 @@ impl ResolverConfig {
         ResolverConfigBuilder {
             config: ResolverConfig::default(),
         }
+    }
+
+    fn split(self) -> (CachingConfig, SraConfig) {
+        (
+            CachingConfig {
+                internal_resolver: self.internal_resolver,
+                runtime: self.runtime,
+                internal_resolution_timeout: self.internal_resolution_timeout,
+            },
+            SraConfig::new(
+                self.address_types,
+                self.resolution_ttl,
+                self.refresh_delay,
+                self.clock,
+            ),
+        )
     }
 }
 
@@ -39,10 +134,10 @@ impl ResolverConfigBuilder {
         self
     }
 
-    /// Configures the runtime that will execute our recurrent async processing task as well as
-    /// name resolution lookups.  We may need to split into two if we want to use anything other
-    /// than tokio.  The recurrent async processing task requires tokio (mpsc, one-shot, select!),
-    /// while the name resolution lookups could use any kind of future-handling runtime.
+    /// Configures the runtime that will execute our recurrent async operation processing task as well as
+    /// name resolution lookups.  We may want to split this into two if we want resolution
+    /// lookups (which could be blocking/long-running) to be partitioned from the async operation processing task
+    /// If a runtime is not specified, one will be created for the resolver.
     pub fn with_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
         self.config.runtime = Some(runtime);
         self
@@ -52,6 +147,36 @@ impl ResolverConfigBuilder {
     /// does not complete a resolve in this duration, then the attempt is failed.
     pub fn with_internal_resolution_timeout(mut self, timeout: Duration) -> Self {
         self.config.internal_resolution_timeout = Some(timeout);
+        self
+    }
+
+    /// Configures what kind of addresses resolution should return
+    /// Useful when you know a given address type will fail on the local network configuration.
+    /// By default, both v4 and v6 addresses are resolved.
+    pub fn with_address_types(mut self, address_types: NameResolutionAddressTypes) -> Self {
+        self.config.address_types = address_types;
+        self
+    }
+
+    /// Configures the time-to-live for each resolved address.  Re-resolves that hit the same
+    /// address will extend the address's lifetime appropriately.  If not specified, defaults
+    /// to `DEFAULT_CACHE_TTL`
+    pub fn with_resolution_ttl(mut self, ttl: Duration) -> Self {
+        self.config.resolution_ttl = ttl;
+        self
+    }
+
+    /// Configures the per-name delay between invocations of the internal resolver.  If not specified,
+    /// defaults to `DEFAULT_REFRESH_DELAY`
+    pub fn with_refresh_delay(mut self, refresh_delay: Duration) -> Self {
+        self.config.refresh_delay = refresh_delay;
+        self
+    }
+
+    /// (Test-only) Clock function to use when computing time stamps
+    #[cfg(test)]
+    pub fn with_clock(mut self, clock: ClockFn) -> Self {
+        self.config.clock = clock.clone();
         self
     }
 
@@ -316,8 +441,8 @@ impl ResolverImpl {
     #[cfg(test)]
     /// Creates a new resolver implementation using the default constructor for the bookkeeping
     /// state
-    pub(crate) fn new_default<T>(
-        config: ResolverConfig,
+    fn new_default<T>(
+        config: CachingConfig,
         operation_handler: ResolverOperationHandlerFn<T>,
     ) -> Self
     where
@@ -327,8 +452,8 @@ impl ResolverImpl {
     }
 
     /// Creates a new resolver implementation
-    pub(crate) fn new<T>(
-        config: ResolverConfig,
+    fn new<T>(
+        config: CachingConfig,
         state: T,
         operation_handler: ResolverOperationHandlerFn<T>,
     ) -> Self
@@ -409,6 +534,18 @@ impl ResolveDns for ResolverImpl {
     }
 }
 
+/// Creates a new caching DNS resolver
+pub fn new_caching_resolver(config: ResolverConfig) -> SharedDnsResolver {
+    let (caching_config, sra_config) = config.split();
+
+    let state = sra::SraCachingResolverState::new(sra_config);
+    SharedDnsResolver::new(ResolverImpl::new(
+        caching_config,
+        state,
+        sra::handle_operation_sra,
+    ))
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
@@ -437,7 +574,7 @@ pub(crate) mod testing {
         }
     }
 
-    fn new_caching_resolver_mock_lookup_success(config: ResolverConfig) -> SharedDnsResolver {
+    fn new_caching_resolver_mock_lookup_success(config: CachingConfig) -> SharedDnsResolver {
         SharedDnsResolver::new(ResolverImpl::new_default(
             config,
             handle_operation_mock_lookup_success,
@@ -451,7 +588,9 @@ pub(crate) mod testing {
         let resolver = new_caching_resolver_mock_lookup_success(
             ResolverConfig::builder()
                 .with_runtime(handle.clone())
-                .build(),
+                .build()
+                .split()
+                .0,
         );
 
         let lookup_future = resolver.resolve(ResolveRequest::builder("hello.world.com").build());
@@ -484,7 +623,7 @@ pub(crate) mod testing {
         }
     }
 
-    fn new_caching_resolver_mock_lookup_failure(config: ResolverConfig) -> SharedDnsResolver {
+    fn new_caching_resolver_mock_lookup_failure(config: CachingConfig) -> SharedDnsResolver {
         SharedDnsResolver::new(ResolverImpl::new_default(
             config,
             handle_operation_mock_lookup_failure,
@@ -498,7 +637,9 @@ pub(crate) mod testing {
         let resolver = new_caching_resolver_mock_lookup_failure(
             ResolverConfig::builder()
                 .with_runtime(handle.clone())
-                .build(),
+                .build()
+                .split()
+                .0,
         );
 
         let lookup_future = resolver.resolve(ResolveRequest::builder("hello.world.com").build());
@@ -532,7 +673,7 @@ pub(crate) mod testing {
     }
 
     fn new_caching_resolver_mock_host_event(
-        config: ResolverConfig,
+        config: CachingConfig,
     ) -> (
         SharedDnsResolver,
         std::pin::Pin<Box<dyn Future<Output = HostEvent>>>,
@@ -562,7 +703,9 @@ pub(crate) mod testing {
         let (resolver, event_future) = new_caching_resolver_mock_host_event(
             ResolverConfig::builder()
                 .with_runtime(handle.clone())
-                .build(),
+                .build()
+                .split()
+                .0,
         );
 
         let address_penalty =
