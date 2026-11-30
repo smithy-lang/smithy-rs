@@ -197,6 +197,12 @@ impl Clone for PresignedRequest {
     }
 }
 
+// `AwsPresigningDecorator` declares the `http-02x` feature only for services with presignable
+// operations, but the checksum decorators pull this file in for any checksum operation to name
+// `PresigningMarker`. Such a crate has the cfg below without the feature, and the feature cannot
+// simply be declared everywhere: it names `dep:http`, and this file is what brings that optional
+// dependency in. The methods are correctly absent there, so only the lint is wrong.
+#[allow(unexpected_cfgs)]
 impl PresignedRequest {
     #[allow(dead_code)]
     pub(crate) fn new(inner: HttpRequest) -> Result<Self, BoxError> {
