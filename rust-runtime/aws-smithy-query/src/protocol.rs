@@ -5,14 +5,19 @@
 
 use aws_smithy_runtime_api::client::orchestrator::Metadata;
 use aws_smithy_runtime_api::http::{Request, Response};
+use aws_smithy_schema::codec::Codec;
 use aws_smithy_schema::protocol::{apply_http_endpoint, ClientProtocolInner, ServiceVersion};
 use aws_smithy_schema::serde::{
     SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer,
 };
-use aws_smithy_schema::{shape_id, Schema, ShapeId};
+use aws_smithy_schema::{shape_id, Schema, ShapeId, ShapeType};
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::config_bag::ConfigBag;
-use aws_smithy_xml::codec::find_depth2_element_slice_by;
+use aws_smithy_types::error::metadata::Builder as ErrorMetadataBuilder;
+use aws_smithy_xml::codec::{find_depth2_element_slice_by, XmlCodec, XmlCodecSettings};
+use aws_smithy_xml::protocol::aws_rest_xml::{
+    find_error_element_slice, parse_wrapped_error_metadata,
+};
 
 use crate::codec::serializer::QueryShapeSerializer;
 
@@ -124,11 +129,18 @@ impl ClientProtocolInner for AwsQueryProtocol {
     fn deserialize_response<'a>(
         &self,
         response: &'a Response,
-        _output_schema: &Schema<'_>,
+        output_schema: &Schema<'_>,
         _cfg: &'a ConfigBag,
     ) -> Result<Box<dyn ShapeDeserializer + 'a>, SerdeError> {
-        use aws_smithy_schema::codec::Codec;
-        use aws_smithy_xml::codec::{XmlCodec, XmlCodecSettings};
+        // An output with no members has nothing to read, so its body is never parsed. The
+        // legacy awsQuery parser behaves the same way, and services may send an empty body for
+        // such an output, which the strict XML codec would otherwise reject as having no root
+        // element. A structure check keeps member-less placeholders such as
+        // `prelude::DOCUMENT` on the normal path.
+        if output_schema.shape_type() == ShapeType::Structure && output_schema.members().is_empty()
+        {
+            return Ok(Box::new(xml_codec().create_deserializer(EMPTY_RESULT)));
+        }
 
         let body = response
             .body()
@@ -144,17 +156,38 @@ impl ClientProtocolInner for AwsQueryProtocol {
         // children).
         let inner = strip_aws_query_envelope(body_str);
 
-        // AWS Query deserializes responses as XML with a default timestamp
-        // format of `date-time` (per the protocol spec). `XmlCodec` is
-        // stateless; the returned deserializer borrows `inner` (and therefore
-        // `response`), not the local codec — `create_deserializer` clones the
-        // shared settings `Arc` into the deserializer.
-        let codec = XmlCodec::new(
-            XmlCodecSettings::builder()
-                .default_timestamp_format(aws_smithy_types::date_time::Format::DateTime)
-                .build(),
-        );
-        Ok(Box::new(codec.create_deserializer(inner.as_bytes())))
+        // `XmlCodec` is stateless; the returned deserializer borrows `inner`
+        // (and therefore `response`), not the local codec —
+        // `create_deserializer` clones the shared settings `Arc` into the
+        // deserializer.
+        Ok(Box::new(xml_codec().create_deserializer(inner.as_bytes())))
+    }
+
+    /// Extracts `Code` and `Message` from the `<ErrorResponse><Error>` envelope, the same
+    /// envelope wrapped restXml errors use.
+    fn parse_error_metadata(
+        &self,
+        response: &Response,
+        _cfg: &ConfigBag,
+    ) -> Result<ErrorMetadataBuilder, SerdeError> {
+        parse_wrapped_error_metadata(response.body().bytes().unwrap_or(&[]))
+    }
+
+    /// Returns a deserializer positioned on the `<Error>` element, whose children are the
+    /// modeled error's members.
+    ///
+    /// Overridden because the default forwards to [`Self::deserialize_response`] with
+    /// `prelude::DOCUMENT`, which would tie error reads to the success path's envelope
+    /// handling. awsQuery ignores HTTP bindings, so the body is all there is.
+    fn deserialize_error_response<'a>(
+        &self,
+        response: &'a Response,
+        _cfg: &'a ConfigBag,
+    ) -> Result<Box<dyn ShapeDeserializer + 'a>, SerdeError> {
+        let body = response.body().bytes().unwrap_or(&[]);
+        Ok(Box::new(
+            xml_codec().create_deserializer(find_error_element_slice(body)),
+        ))
     }
 
     fn update_endpoint(
@@ -165,6 +198,20 @@ impl ClientProtocolInner for AwsQueryProtocol {
     ) -> Result<(), SerdeError> {
         apply_http_endpoint(request, endpoint, cfg)
     }
+}
+
+/// Stands in for the body of an output with no members: an element with no children, which
+/// `read_struct` reads as a structure with no members set.
+const EMPTY_RESULT: &[u8] = b"<Result/>";
+
+/// The XML codec for awsQuery responses. awsQuery reads timestamps as `date-time` by default,
+/// per the protocol spec.
+fn xml_codec() -> XmlCodec {
+    XmlCodec::new(
+        XmlCodecSettings::builder()
+            .default_timestamp_format(aws_smithy_types::date_time::Format::DateTime)
+            .build(),
+    )
 }
 
 /// Extracts the result (or error) element from an AWS Query XML response
@@ -461,5 +508,69 @@ mod tests {
                 .as_str(),
             "aws.protocols#awsQuery"
         );
+    }
+
+    /// An error's code and message come from the `<ErrorResponse><Error>` envelope, and its
+    /// members are read from inside `<Error>`.
+    #[test]
+    fn error_response_metadata_and_members() {
+        let xml = "<ErrorResponse><Error><Type>Sender</Type><Code>Customized</Code>\
+                   <Message>Hi</Message><Detail>d</Detail></Error>\
+                   <RequestId>req-1</RequestId></ErrorResponse>";
+        let response = Response::new(400u16.try_into().unwrap(), SdkBody::from(xml));
+        let cfg = ConfigBag::base();
+        let protocol = AwsQueryProtocol::new();
+
+        let metadata = protocol
+            .parse_error_metadata(&response, &cfg)
+            .unwrap()
+            .build();
+        assert_eq!(metadata.code(), Some("Customized"));
+        assert_eq!(metadata.message(), Some("Hi"));
+
+        static DETAIL: Schema<'static> =
+            Schema::new_member(shape_id!("t", "E"), ShapeType::String, "Detail", 0);
+        static ERROR_SCHEMA: Schema<'static> =
+            Schema::new_struct(shape_id!("t", "E"), ShapeType::Structure, &[&DETAIL]);
+        let mut detail = None;
+        protocol
+            .deserialize_error_response(&response, &cfg)
+            .unwrap()
+            .read_struct(&ERROR_SCHEMA, &mut |member, d| {
+                if member.member_name() == Some("Detail") {
+                    detail = Some(d.read_string(member)?);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(detail.as_deref(), Some("d"));
+    }
+
+    /// An output with no members never reads its body, so an empty body succeeds, as it does
+    /// on the legacy path. An output with members still rejects one.
+    #[test]
+    fn empty_body_is_read_only_for_outputs_with_members() {
+        let response = Response::new(200u16.try_into().unwrap(), SdkBody::from(""));
+        let cfg = ConfigBag::base();
+
+        static EMPTY_OUTPUT: Schema<'static> =
+            Schema::new_struct(shape_id!("t", "Empty"), ShapeType::Structure, &[]);
+        AwsQueryProtocol::new()
+            .deserialize_response(&response, &EMPTY_OUTPUT, &cfg)
+            .unwrap()
+            .read_struct(&EMPTY_OUTPUT, &mut |_, _| {
+                panic!("an output with no members has nothing to read")
+            })
+            .unwrap();
+
+        static NAME: Schema<'static> =
+            Schema::new_member(shape_id!("t", "S"), ShapeType::String, "Name", 0);
+        static OUTPUT: Schema<'static> =
+            Schema::new_struct(shape_id!("t", "S"), ShapeType::Structure, &[&NAME]);
+        AwsQueryProtocol::new()
+            .deserialize_response(&response, &OUTPUT, &cfg)
+            .unwrap()
+            .read_struct(&OUTPUT, &mut |_, _| Ok(()))
+            .expect_err("an empty body is malformed for an output with members");
     }
 }

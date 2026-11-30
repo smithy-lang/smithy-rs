@@ -64,6 +64,9 @@ object SchemaSerdeAllowlist {
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(
+            // awsQuery phased rollout
+            // Phase 1
+            "com.amazonaws.cloudsearch",
             // restXml phased rollout
             // Phase 1
             "com.amazonaws.cloudfront",
@@ -73,6 +76,8 @@ object SchemaSerdeAllowlist {
             // Dedicated fixture namespace for the example client with runtime protocol selection.
             "smithy.rust.codegen.test.multiprotocol",
             // Test model namespaces, listed explicitly until protocols are fully enabled.
+            // awsQuery
+            "aws.protocoltests.query",
             // restXml
             "aws.protocoltests.restxml",
             "aws.protocoltests.restxml.xmlns",
