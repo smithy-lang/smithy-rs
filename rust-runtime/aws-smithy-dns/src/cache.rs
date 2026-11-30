@@ -6,6 +6,7 @@
 use aws_smithy_runtime_api::client::dns::*;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 /// All configuration options for a caching DNS resolver
@@ -13,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 pub struct ResolverConfig {
     internal_resolver: Option<SharedDnsResolver>,
     runtime: Option<tokio::runtime::Handle>,
+    internal_resolution_timeout: Option<Duration>,
 }
 
 impl ResolverConfig {
@@ -43,6 +45,13 @@ impl ResolverConfigBuilder {
     /// while the name resolution lookups could use any kind of future-handling runtime.
     pub fn with_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
         self.config.runtime = Some(runtime);
+        self
+    }
+
+    /// Configures a timeout for internal resolution attempts.  If the internal resolver
+    /// does not complete a resolve in this duration, then the attempt is failed.
+    pub fn with_internal_resolution_timeout(mut self, timeout: Duration) -> Self {
+        self.config.internal_resolution_timeout = Some(timeout);
         self
     }
 
@@ -187,6 +196,7 @@ impl<T> ResolverProcess<T> {
         internal_resolver: SharedDnsResolver,
         sender: Arc<mpsc::UnboundedSender<ResolverOperation>>,
         receiver: mpsc::UnboundedReceiver<ResolverOperation>,
+        internal_resolution_timeout: Option<Duration>,
     ) -> Self {
         // build the resolver function that runs resolution as a background task on the tokio
         // runtime and then takes the result and sends it back to the resolver process via
@@ -199,17 +209,32 @@ impl<T> ResolverProcess<T> {
             let internal_resolver = resolver.clone();
             let internal_channel = operation_channel.clone();
             handle.spawn(async move {
+                // internal_resolver is user_supplied and has unknown behavior.  By wrapping this
+                // in a spawn (rather than awaiting it directly), we can catch panics and keep them
+                // from propagating
                 let low_level_lookup =
                     tokio::spawn(
                         async move { internal_resolver.resolve_dns(&internal_name).await },
                     );
-                let low_level_result = low_level_lookup
-                    .await
-                    .unwrap_or_else(|e| Err(ResolveDnsError::new(std::io::Error::other(e))));
+
+                let low_level_result = if let Some(timeout) = internal_resolution_timeout {
+                    // deref a doubly-nested result with mixed error types
+                    tokio::time::timeout(timeout, low_level_lookup)
+                        .await
+                        .map_err(ResolveDnsError::new) // Elapsed error type
+                        .and_then(|res| res.map_err(ResolveDnsError::new)) // JoinError error type
+                        .and_then(std::convert::identity)
+                } else {
+                    low_level_lookup
+                        .await
+                        .unwrap_or_else(|e| Err(ResolveDnsError::new(std::io::Error::other(e))))
+                };
 
                 let caching_result = ResolverOperation::ResolveResult(
                     ResolveResultBuilder::new(request, low_level_result).build(),
                 );
+
+                // we only keep a weak reference to the channel sender so that it can clean up naturally
                 let strong_channel_option = internal_channel.upgrade();
                 if let Some(strong_channel) = strong_channel_option {
                     let _ = strong_channel.send(caching_result);
@@ -271,6 +296,7 @@ fn spawn_resolution_runtime<T>(
 {
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_time()
             .worker_threads(2)
             .thread_name("caching-resolver-fallback-rt")
             .build()
@@ -319,7 +345,13 @@ impl ResolverImpl {
         let internal_resolver = config.internal_resolver.unwrap_or(SharedDnsResolver::new(
             aws_smithy_runtime::client::dns::TokioDnsResolver::new(),
         ));
-        let mut resolver_process = ResolverProcess::<T>::new(state, internal_resolver, atx, rx);
+        let mut resolver_process = ResolverProcess::<T>::new(
+            state,
+            internal_resolver,
+            atx,
+            rx,
+            config.internal_resolution_timeout,
+        );
 
         // Config runtime || create a new runtime
         if let Some(config_runtime) = config.runtime {

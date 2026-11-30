@@ -2267,4 +2267,50 @@ mod testing {
             assert_eq!(LOCALHOST_IPV4, second_result.unwrap()[0]);
         });
     }
+
+    #[derive(Debug)]
+    struct DelayedResolver {
+        resolve_delay: Duration,
+    }
+
+    impl DelayedResolver {
+        fn new(resolve_delay: Duration) -> Self {
+            DelayedResolver { resolve_delay }
+        }
+    }
+
+    impl ResolveDns for DelayedResolver {
+        fn resolve_dns<'a>(&'a self, _name: &'a str) -> DnsFuture<'a> {
+            DnsFuture::new(async move {
+                tokio::time::sleep(self.resolve_delay).await;
+
+                Ok(vec![LOCALHOST_IPV4])
+            })
+        }
+    }
+
+    #[test]
+    fn sra_resolver_honors_timeout() {
+        let delayed_resolver =
+            SharedDnsResolver::new(DelayedResolver::new(Duration::from_secs(300)));
+        let mock_clock = MockClock::new();
+        let clock_wrapper = mock_clock.create_clock_wrapper();
+
+        let base_config = ResolverConfig::builder()
+            .with_internal_resolver(delayed_resolver)
+            .with_internal_resolution_timeout(Duration::from_secs(1))
+            .build();
+        let sra_config = SraResolverConfig::builder()
+            .with_clock(clock_wrapper)
+            .build();
+        let sra_resolver = new_sra_caching_resolver(sra_config, base_config);
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let handle = runtime.handle().clone();
+
+        handle.block_on(async move {
+            let first_result = sra_resolver.resolve_dns("amazon.com").await;
+            assert!(first_result.is_err());
+        });
+    }
 }
