@@ -3,97 +3,86 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! A [`Clone`] bound was introduced to [`http::Extensions`] as of http 1.x, and [`SlotGuard`] is
-//! not [`Clone`], meaning we need to wrap `SlotGuard<T>` metrics with Arc Mutex before insertion
-//!
-//! To expose the types directly, we would need non-cloneable [`http::Extensions`] or a custom
-//! cloneable [`SlotGuard`] implementation to expose the types directly
-//!
-//! Uses a double-slot pattern to enable metrics to be modified in handlers
-//! while still being collected and serialized by the metrics layer. [`Metrics`]
-//! implements [`FromParts`] to
-//!
-//! 1. The outer slot (`Slot<Slot<T>>`) lives in the main metrics struct
-//! 2. The outer slot is opened, yielding a `SlotGuard<Slot<T>>` stored in request extensions
-//! 3. Handlers extract this and open the inner slot to get `SlotGuard<T>`
-//! 4. When the handler finishes, the inner guard drops and sends values back to the inner slot
-//! 5. When the request finishes, the outer guard drops and sends the inner slot back to the outer slot
-//! 6. The metrics layer serializes the outer slot, which now contains the handler's values
+//! Metrics recorded by operation handlers.
 
 use std::ops::Deref;
 use std::ops::DerefMut;
-use std::sync::Arc;
-use std::sync::Mutex;
 
-use metrique::OnParentDrop;
-use metrique::Slot;
-use metrique::SlotGuard;
+use metrique::AppendAndCloseOnDrop;
+use metrique::RootMetric;
+use metrique_core::CloseEntry;
+use metrique_util::MetricsPool;
+use metrique_util::MetricsPoolHandle;
+use metrique_writer::EntrySink;
 use thiserror::Error;
 
-use crate::traits::ThreadSafeCloseEntry;
-use crate::types::aws_smithy_http_server::request::FromParts;
-use crate::types::aws_smithy_http_server::response::IntoResponse;
+use crate::pool::SmithyMetricsPool;
 use crate::types::empty_response_body;
 use crate::types::HttpRequestParts;
 use crate::types::HttpResponse;
 use crate::types::HttpStatusCode;
+use aws_smithy_http_server::request::FromParts;
+use aws_smithy_http_server::response::IntoResponse;
 
-/// Type for metrics that can be extracted in operation handlers.
+/// Metrics that an operation handler records into the request's metrics entry.
+///
+/// Extracting `Metrics<T>` in an operation handler starts from `T::default()`. When the
+/// `Metrics<T>` is dropped, its fields are contributed to the request's metrics entry through the
+/// [`SmithyMetricsPool`]. A handler can extract any number of metrics types.
+///
+/// Extraction fails, rejecting the request, if the service is not wrapped in a
+/// [`MetricsLayer`](crate::MetricsLayer).
 ///
 /// # Example
 ///
 /// ```rust, ignore
+/// #[metrics]
+/// #[derive(Default)]
+/// pub struct GetPokemonSpeciesMetrics {
+///     requested_pokemon_name: Option<String>,
+/// }
+///
 /// pub async fn get_pokemon_species(
 ///     input: input::GetPokemonSpeciesInput,
-///     state: Extension<Arc<State>>,
-///     mut metrics: Metrics<PokemonOperationMetrics>,
+///     mut metrics: Metrics<GetPokemonSpeciesMetrics>,
 /// ) -> Result<output::GetPokemonSpeciesOutput, error::GetPokemonSpeciesError> {
-///     metrics.get_pokemon_species_metrics = Some("hello world".to_string());
+///     metrics.requested_pokemon_name = Some(input.name.clone());
+///     // ...
 /// }
 /// ```
 pub struct Metrics<T>
 where
-    T: ThreadSafeCloseEntry,
+    T: CloseEntry,
+    MetricsPoolHandle: EntrySink<RootMetric<T>>,
 {
-    /// The inner slot guard that handlers can modify
-    guard: SlotGuard<T>,
-    /// Keeps the outer guard alive so the inner slot has a parent to send values back to
-    _parent: Arc<Mutex<SlotGuard<Slot<T>>>>,
+    guard: AppendAndCloseOnDrop<T, MetricsPoolHandle>,
+    // Owns the pool of a test instance, which discards it. Declared after `guard` so that the
+    // metrics are appended before the pool is dropped.
+    _test_pool: Option<MetricsPool>,
 }
 
 impl<T> Metrics<T>
 where
-    T: ThreadSafeCloseEntry,
+    T: CloseEntry + Default,
+    MetricsPoolHandle: EntrySink<RootMetric<T>>,
 {
     /// Create a test instance that discards metrics
     ///
     /// Use this in tests when you need to provide metrics to handlers
     /// but don't care about capturing the output.
-    pub fn test() -> Self
-    where
-        T: Default,
-    {
-        let inner_slot = Slot::new(T::default());
-        let mut outer_slot = Slot::new(inner_slot);
-        let outer_guard = outer_slot.open(OnParentDrop::Discard).unwrap();
-        let parent = Arc::new(Mutex::new(outer_guard));
-        let guard = parent
-            .lock()
-            .unwrap()
-            .deref_mut()
-            .open(OnParentDrop::Discard)
-            .unwrap();
-
+    pub fn test() -> Self {
+        let pool = MetricsPool::new();
         Self {
-            guard,
-            _parent: parent,
+            guard: metrique::append_and_close(T::default(), pool.handle()),
+            _test_pool: Some(pool),
         }
     }
 }
 
 impl<T> Deref for Metrics<T>
 where
-    T: ThreadSafeCloseEntry,
+    T: CloseEntry,
+    MetricsPoolHandle: EntrySink<RootMetric<T>>,
 {
     type Target = T;
 
@@ -104,7 +93,8 @@ where
 
 impl<T> DerefMut for Metrics<T>
 where
-    T: ThreadSafeCloseEntry,
+    T: CloseEntry,
+    MetricsPoolHandle: EntrySink<RootMetric<T>>,
 {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.guard
@@ -113,73 +103,29 @@ where
 
 impl<Protocol, T> FromParts<Protocol> for Metrics<T>
 where
-    T: ThreadSafeCloseEntry,
-    T::Closed: Send,
+    T: CloseEntry + Default,
+    MetricsPoolHandle: EntrySink<RootMetric<T>>,
 {
     type Rejection = MetricsError;
 
     fn from_parts(parts: &mut HttpRequestParts) -> Result<Self, Self::Rejection> {
-        // Get a reference to the MetricsInExtensions without removing it from the request.
-        // This keeps the outer guard alive in the extensions.
-        let Some(metrics_slot) = parts.extensions.get::<MetricsExtension<T>>() else {
-            return Err(MetricsError::UnknownExtension);
-        };
-
-        // Clone the Arc to keep a reference to the outer guard.
-        // This ensures the outer guard stays alive until this ExtensionMetrics is dropped.
-        let arc_clone = Arc::clone(&metrics_slot.inner);
-
-        // Lock the mutex and open the inner slot through deref_mut.
-        // The outer SlotGuard<Slot<T>> derefs to Slot<T>, so we can call .open() on it.
-        let metrics_guard = arc_clone
-            .lock()
-            .expect("we only hold the lock while removing, never panics")
-            .open(OnParentDrop::Discard)
-            .ok_or(MetricsError::MetricAlreadyOpened)?;
-
-        Ok(Metrics {
-            guard: metrics_guard,
-            _parent: arc_clone, // Keep outer guard alive
+        let pool = parts
+            .extensions
+            .get::<SmithyMetricsPool>()
+            .ok_or(MetricsError::MissingMetricsLayer)?;
+        Ok(Self {
+            guard: metrique::append_and_close(T::default(), MetricsPoolHandle::clone(pool)),
+            _test_pool: None,
         })
-    }
-}
-
-/// Wrapper for storing metrics in request extensions. This type should not be used directly
-/// and is only public for usage in aws-smithy-http-server-metrics-macro. See [`Metrics`].
-///
-/// Wraps a `SlotGuard<Slot<T>>` (the outer guard) in `Arc<Mutex<...>>`
-/// to allow it to be cloned and shared across the request lifecycle while remaining
-/// in the request extensions. The double slot allows for a better public API via [`Metrics`].
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct MetricsExtension<T>
-where
-    T: ThreadSafeCloseEntry,
-{
-    inner: Arc<Mutex<SlotGuard<Slot<T>>>>,
-}
-impl<T> MetricsExtension<T>
-where
-    T: ThreadSafeCloseEntry,
-{
-    /// Intended to be used by `aws_smithy_http_metrics_macro` only
-    ///
-    /// Takes a [`SlotGuard<T>`] to construct an instance of this wrapper type
-    #[doc(hidden)]
-    pub fn __macro_new(slotguard: SlotGuard<Slot<T>>) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(slotguard)),
-        }
     }
 }
 
 /// A type of error which can be returned when attempting to set metrics.
 #[derive(Error, Debug)]
 pub enum MetricsError {
-    #[error("Unknown extension")]
-    UnknownExtension,
-    #[error("Slot has already been opened. Perhaps the extensions were cloned and the slot was opened multiple times.")]
-    MetricAlreadyOpened,
+    /// The service is not wrapped in a [`MetricsLayer`](crate::MetricsLayer).
+    #[error("operation metrics require the service to be wrapped in a `MetricsLayer`")]
+    MissingMetricsLayer,
 }
 
 impl<Protocol> IntoResponse<Protocol> for MetricsError {
@@ -234,5 +180,51 @@ mod schema {
         fn status_code(&self) -> u16 {
             500
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use metrique::unit_of_work::metrics;
+
+    use super::*;
+
+    #[metrics]
+    #[derive(Default)]
+    struct TestMetrics {
+        value: Option<u32>,
+    }
+
+    #[test]
+    fn extraction_is_rejected_without_metrics_layer() {
+        let (mut parts, ()) = http::Request::new(()).into_parts();
+        let result = <Metrics<TestMetrics> as FromParts<()>>::from_parts(&mut parts);
+        assert!(matches!(result, Err(MetricsError::MissingMetricsLayer)));
+    }
+
+    #[test]
+    fn extraction_contributes_to_the_pool() {
+        let pool = MetricsPool::new();
+        let (mut parts, ()) = http::Request::new(()).into_parts();
+        parts
+            .extensions
+            .insert(SmithyMetricsPool::new(pool.handle()));
+        for value in [1, 2] {
+            let mut metrics =
+                <Metrics<TestMetrics> as FromParts<()>>::from_parts(&mut parts).expect("extracts");
+            metrics.value = Some(value);
+        }
+        // Both extractions are contributed, and the later one wins the field-name collision.
+        let entry = metrique::test_util::to_test_entry(metrique::RootEntry::new(
+            metrique::CloseValue::close(pool),
+        ));
+        assert_eq!(entry.metrics["value"], 2);
+    }
+
+    #[test]
+    fn test_instance_discards_metrics() {
+        let mut metrics = Metrics::<TestMetrics>::test();
+        metrics.value = Some(1);
+        drop(metrics);
     }
 }

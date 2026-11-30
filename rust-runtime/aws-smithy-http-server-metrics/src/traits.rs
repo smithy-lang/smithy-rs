@@ -3,13 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use metrique::AppendAndCloseOnDrop;
 use metrique::RootEntry;
 use metrique_core::CloseEntry;
 use metrique_writer::EntrySink;
 
-use crate::types::HttpRequest;
-use crate::types::HttpResponse;
+use crate::default::SmithyMetrics;
 
 /// A thread safe [`CloseEntry`]
 pub trait ThreadSafeCloseEntry: CloseEntry + Send + Sync + 'static {}
@@ -29,52 +27,11 @@ where
 {
 }
 
-/// Helper trait for functions that initialize a metrics entry for each request
+/// A metrics entry type that a [`MetricsLayer`](crate::MetricsLayer) can publish.
 ///
-/// # Example
-///
-/// ```rust,ignore
-/// .init_metrics(|req| {
-///     MyMetrics::default().append_on_drop(MetricsSink::default())
-/// })
-/// ```
-pub trait InitMetrics<Entry, Sink>:
-    Fn(&mut HttpRequest) -> AppendAndCloseOnDrop<Entry, Sink> + Clone + Send + Sync + 'static
-where
-    Entry: ThreadSafeCloseEntry,
-    Sink: ThreadSafeEntrySink<Entry>,
-{
-}
-impl<T, Entry, Sink> InitMetrics<Entry, Sink> for T
-where
-    Entry: ThreadSafeCloseEntry,
-    Sink: ThreadSafeEntrySink<Entry>,
-    T: Fn(&mut HttpRequest) -> AppendAndCloseOnDrop<Entry, Sink> + Clone + Send + Sync + 'static,
-{
-}
-
-/// Helper trait for functions that populate metrics from responses
-///
-/// # Example
-///
-/// ```rust,ignore
-/// .response_metrics(|response, metrics| {
-///     metrics.content_length = response
-///         .headers()
-///         .get("content-length")
-///         .and_then(|v| v.to_str().ok())
-///         .and_then(|v| v.parse().ok());
-/// })
-/// ```
-pub trait ResponseMetrics<Entry>:
-    Fn(&mut HttpResponse, &mut Entry) + Clone + Send + Sync + 'static
-where
-    Entry: ThreadSafeCloseEntry,
-{
-}
-impl<T, Entry> ResponseMetrics<Entry> for T
-where
-    Entry: ThreadSafeCloseEntry,
-    T: Fn(&mut HttpResponse, &mut Entry) + Clone + Send + Sync + 'static,
-{
-}
+/// Implemented for [`SmithyMetrics`] and for the types defined by
+/// [`custom_metrics!`](crate::custom_metrics). The layer constructs each request's entry from a
+/// [`SmithyMetrics`] and accesses it again through [`AsMut`] when the request finishes.
+pub trait MetricsEntry: From<SmithyMetrics> + AsMut<SmithyMetrics> + ThreadSafeCloseEntry {}
+impl<T> MetricsEntry for T where T: From<SmithyMetrics> + AsMut<SmithyMetrics> + ThreadSafeCloseEntry
+{}

@@ -72,82 +72,91 @@
 //!
 //! # Publishing custom metrics
 //!
-//! Use [`MetricsLayer::builder`] to define your own metrics, which are published alongside the
-//! default metrics.
-//!
-//! ```rust, ignore
-//! use aws_smithy_http_server_metrics::MetricsLayer;
-//! use metrique::ServiceMetrics;
-//! use metrique::writer::GlobalEntrySink;
-//! use metrique::unit_of_work::metrics;
-//! use metrique_macro::metrics;
-//!
-//! let metrics_layer = MetricsLayer::builder()
-//!     .init_metrics(|request| {
-//!         let mut metrics = MyMetrics::default().append_on_drop(ServiceMetrics::sink());
-//!         metrics.request_metrics.user_agent = request.headers()
-//!             .get("user-agent")
-//!             .and_then(|v| v.to_str().ok())
-//!             .map(Into::into);
-//!         metrics
-//!     })
-//!     .response_metrics(|response, metrics| {
-//!         metrics.response_metrics.content_length = response
-//!             .headers()
-//!             .get("content-length")
-//!             .and_then(|v| v.to_str().ok())
-//!             .and_then(|v| v.parse().ok());
-//!     })
-//!     .build();
-//!
-//! let app = metrics_layer.layer(app);
-//! ```
-//!
-//! Use the `#[smithy_metrics]` macro to integrate with a metrique metrics struct.
-//!
-//! Use the `#[smithy_metrics(operation)` macro on a field for metrics access of that field in
-//! operation handlers.
+//! Operation handlers record metrics by extracting [`OperationMetrics<T>`](OperationMetrics), where
+//! `T` is any [metrique] metrics struct implementing [`Default`]. Its fields are added to the
+//! request's entry when it is dropped:
 //!
 //! ```rust
-//! use aws_smithy_http_server_metrics::operation::Metrics;
-//! use aws_smithy_http_server_metrics::smithy_metrics;
+//! use aws_smithy_http_server_metrics::OperationMetrics;
 //! use metrique::unit_of_work::metrics;
 //!
-//! #[smithy_metrics]
-//! #[metrics]
-//! struct MyMetrics {
-//!     #[metrics(flatten)]
-//!     request_metrics: MyRequestMetrics,
-//!     #[metrics(flatten)]
-//!     response_metrics: MyResponseMetrics,
-//!     #[metrics(flatten)]
-//!     operation_metrics: MyOperationMetrics,
-//! }
+//! # // Normally this would be generated from the model
+//! # struct GetPokemonSpeciesInput {
+//! #     name: String,
+//! # }
 //!
 //! #[metrics]
-//! struct MyRequestMetrics {
-//!     my_request_metric: Option<String>,
+//! #[derive(Default)]
+//! struct GetPokemonSpeciesMetrics {
+//!     name_length: usize,
 //! }
 //!
-//! #[metrics]
-//! struct MyResponseMetrics {
-//!     my_response_metric: Option<String>,
-//! }
-//!
-//! #[metrics]
-//! struct MyOperationMetrics {
-//!     my_operation_metric: Option<String>,
-//! }
-//!
-//! // Does not include the input parameter and output return type for example's sake
-//! fn operation_handler(mut metrics: Metrics<MyOperationMetrics>) {
-//!     metrics.my_operation_metric = Some("example".to_string());
+//! async fn get_pokemon_species(
+//!     input: GetPokemonSpeciesInput,
+//!     mut metrics: OperationMetrics<GetPokemonSpeciesMetrics>,
+//! ) {
+//!     metrics.name_length = input.name.len();
 //! }
 //! ```
 //!
+//! Other middleware and libraries contribute metrics through the [`SmithyMetricsPool`] that the
+//! metrics layer stores in the request extensions. They append metrics structs to it, which are
+//! added to the request's entry when the request finishes. For example, a rate-limiting
+//! middleware could record whether it throttled the request, published as
+//! `rate_limiter_throttled`:
+//!
+//! ```rust
+//! use aws_smithy_http_server_metrics::SmithyMetricsPool;
+//! use metrique::unit_of_work::metrics;
+//!
+//! #[metrics]
+//! struct RateLimiterMetrics {
+//!     throttled: bool,
+//! }
+//!
+//! // Called by the rate limiter with each request it handles.
+//! fn record_rate_limiter_metrics<B>(req: &http::Request<B>, throttled: bool) {
+//!     if let Some(pool) = req.extensions().get::<SmithyMetricsPool>() {
+//!         pool.with_prefix(["rate_limiter"])
+//!             .append(RateLimiterMetrics { throttled });
+//!     }
+//! }
+//! ```
+//!
+//! Such middleware must be layered inside the metrics layer.
+//!
+//! Give each contributor field names distinct from the default metrics and from every other
+//! contributor, e.g. by giving it a prefix (via
+//! [`with_prefix`](metrique_util::MetricsPoolHandle::with_prefix) or
+//! [`with_exact_prefix`](metrique_util::MetricsPoolHandle::with_exact_prefix)). For how the pool
+//! resolves field-name collisions among its contributors, see the
+//! [`MetricsPool`](metrique_util::MetricsPool) crate-level documentation.
+//!
 //! For a complete example, see the [pokemon-service
-//! example](https://github.com/smithy-lang/smithy-rs/tree/main/examples/pokemon-service) for an
-//! example that uses CloudWatch EMF (Embedded Metric Format) as an output format.
+//! example](https://github.com/smithy-lang/smithy-rs/tree/main/examples/pokemon-service), which
+//! uses CloudWatch EMF (Embedded Metric Format) as an output format.
+//!
+//! # Customizing the entry
+//!
+//! The entry published for each request is a [`SmithyMetrics`] by default. To apply
+//! container-level [`metrics`](metrique::unit_of_work::metrics) attributes to the entry, such as
+//! `rename_all` or `emf::dimension_sets`, define an entry type with [`custom_metrics!`] and pass it
+//! to [`MetricsLayerBuilder::entry`]:
+//!
+//! ```rust
+//! use aws_smithy_http_server_metrics::{custom_metrics, MetricsLayer};
+//! use metrique::unit_of_work::metrics;
+//!
+//! custom_metrics! {
+//!     #[metrics(rename_all = "PascalCase")]
+//!     pub struct MyMetrics;
+//! }
+//!
+//! let layer = MetricsLayer::builder().entry::<MyMetrics>().build();
+//! ```
+//!
+//! Field names are inflected according to the entry's `rename_all`, except for those of metrics
+//! structs with their own `rename_all`.
 //!
 //! # Default metrics
 //!
@@ -171,39 +180,6 @@
 //! produced no response. Requests are classified as successes, client errors or server errors as
 //! described by [`Outcome`](aws_smithy_http_server::metrics::Outcome).
 //!
-//! # Contributing metrics dynamically
-//!
-//! Most metrics are recorded by code that can name the request's metrics entry type: the metrics
-//! layer and operation handlers through their own `#[smithy_metrics(operation)]` field (see
-//! [`OperationMetrics`]). Prefer that whenever possible.
-//!
-//! Independently-owned middleware and libraries *cannot* name the entry type. For them, the metrics
-//! layer stores a [`SmithyMetricsPool`] in the request extensions. Pull it out and append a
-//! prefixed child metrics struct; it flattens into the single per-request entry when the request
-//! finishes:
-//!
-//! ```rust,ignore
-//! use aws_smithy_http_server_metrics::SmithyMetricsPool;
-//! use metrique::unit_of_work::metrics;
-//!
-//! #[metrics]
-//! struct MiddlewareMetrics {
-//!     middleware_calls: u64,
-//! }
-//!
-//! // `req` is the incoming request held by the middleware.
-//! if let Some(pool) = req.extensions().get::<SmithyMetricsPool>() {
-//!     pool.with_prefix(["middleware"])
-//!         .append(MiddlewareMetrics { middleware_calls: 1 });
-//! }
-//! ```
-//!
-//! Give each contributor a prefix distinct from the parent's fields and from every other
-//! contributor (via [`with_prefix`](metrique_util::MetricsPoolHandle::with_prefix) or
-//! [`with_exact_prefix`](metrique_util::MetricsPoolHandle::with_exact_prefix)). For how the pool
-//! resolves field-name collisions among its children, see the
-//! [`MetricsPool`](metrique_util::MetricsPool) crate-level documentation.
-//!
 //! # Platform support
 //!
 //! MIPS and PowerPC are currently not supported due to lack of
@@ -217,17 +193,16 @@
 /* End of automatically managed default lints */
 #![cfg(not(any(target_arch = "mips", target_arch = "powerpc")))]
 
-pub mod default;
+mod default;
 pub mod layer;
 pub mod operation;
 pub mod pool;
 pub mod service;
 pub mod traits;
-pub mod types;
+mod types;
 
+pub use default::SmithyMetrics;
 pub use layer::builder::MetricsLayerBuilder;
 pub use layer::MetricsLayer;
 pub use operation::Metrics as OperationMetrics;
 pub use pool::SmithyMetricsPool;
-
-pub use aws_smithy_http_server_metrics_macro::smithy_metrics;

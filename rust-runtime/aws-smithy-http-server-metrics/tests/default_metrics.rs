@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use aws_smithy_http_server::body::BoxBody;
 use aws_smithy_http_server::metrics::MetricsService;
+use aws_smithy_http_server::request::FromParts;
 use aws_smithy_http_server::routing::IntoMakeService;
 use aws_smithy_http_server::serve::serve;
 use aws_smithy_http_server::service::ServiceShape;
 use aws_smithy_http_server::shape_id::ShapeId;
-use aws_smithy_http_server_metrics::MetricsLayer;
+use aws_smithy_http_server_metrics::{custom_metrics, MetricsLayer, OperationMetrics};
 use metrique::test_util::{test_entry_sink, TestEntry};
+use metrique::unit_of_work::metrics;
 use tokio::sync::oneshot;
 use tower::Layer;
 
@@ -40,9 +42,21 @@ const DEFAULT_METRIC_METRICS: [&str; 5] = [
     "operation_time",
 ];
 
-/// The handler: responds with its status code.
+/// The handler: runs `record` on the request, then responds with `status`.
 #[derive(Clone)]
-struct Respond(http::StatusCode);
+struct Respond {
+    status: http::StatusCode,
+    record: fn(&mut http::request::Parts),
+}
+
+impl Respond {
+    fn with_status(status: http::StatusCode) -> Self {
+        Self {
+            status,
+            record: |_| {},
+        }
+    }
+}
 
 impl tower::Service<http::Request<hyper::body::Incoming>> for Respond {
     type Response = http::Response<BoxBody>;
@@ -56,9 +70,11 @@ impl tower::Service<http::Request<hyper::body::Incoming>> for Respond {
         std::task::Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, _req: http::Request<hyper::body::Incoming>) -> Self::Future {
+    fn call(&mut self, req: http::Request<hyper::body::Incoming>) -> Self::Future {
+        let (mut parts, _body) = req.into_parts();
+        (self.record)(&mut parts);
         let mut response = http::Response::new(aws_smithy_http_server::body::to_boxed("body"));
-        *response.status_mut() = self.0;
+        *response.status_mut() = self.status;
         std::future::ready(Ok(response))
     }
 }
@@ -82,8 +98,30 @@ where
         + 'static,
     <L::Service as tower::Service<http::Request<hyper::body::Incoming>>>::Future: Send,
 {
+    entries_for_handler(collect, Respond::with_status(status), layer).await
+}
+
+/// Serves one request, handled by `handler`, through the layer built by `layer` wrapped around a
+/// `MetricsService` collecting standard metrics if `collect`, and returns the emitted entries.
+async fn entries_for_handler<L>(
+    collect: bool,
+    handler: Respond,
+    layer: impl FnOnce(metrique::writer::BoxEntrySink) -> L,
+) -> Vec<TestEntry>
+where
+    L: Layer<MetricsService<Respond>>,
+    L::Service: tower::Service<
+            http::Request<hyper::body::Incoming>,
+            Response = http::Response<BoxBody>,
+            Error = Infallible,
+        > + Clone
+        + Send
+        + 'static,
+    <L::Service as tower::Service<http::Request<hyper::body::Incoming>>>::Future: Send,
+{
     let sink = test_entry_sink();
-    let service = MetricsService::new::<TestService>(Respond(status), collect);
+    let status = handler.status;
+    let service = MetricsService::new::<TestService>(handler, collect);
     let app = layer(sink.sink.clone()).layer(service);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -180,12 +218,8 @@ async fn publishes_no_default_metrics_unless_collected() {
 async fn publishes_no_default_metrics_when_disabled() {
     let entry = only(
         entries_for(true, http::StatusCode::OK, |sink| {
-            use aws_smithy_http_server_metrics::layer::builder::DefaultMetricsBuildExt;
             MetricsLayer::builder()
-                .init_metrics(move |_req| {
-                    aws_smithy_http_server_metrics::default::SmithyMetrics::default()
-                        .append_on_drop(sink.clone())
-                })
+                .sink(sink)
                 .disable_default_metrics()
                 .build()
         })
@@ -198,12 +232,8 @@ async fn publishes_no_default_metrics_when_disabled() {
 async fn individual_default_metrics_can_be_disabled() {
     let entry = only(
         entries_for(true, http::StatusCode::OK, |sink| {
-            use aws_smithy_http_server_metrics::layer::builder::DefaultMetricsBuildExt;
             MetricsLayer::builder()
-                .init_metrics(move |_req| {
-                    aws_smithy_http_server_metrics::default::SmithyMetrics::default()
-                        .append_on_drop(sink.clone())
-                })
+                .sink(sink)
                 .disable_default_service_version_metric()
                 .disable_default_operation_time_metric()
                 .build()
@@ -216,4 +246,58 @@ async fn individual_default_metrics_can_be_disabled() {
         entry.values["service"], "TestService",
         "other metrics are still published"
     );
+}
+
+#[metrics]
+#[derive(Default)]
+struct HandlerMetrics {
+    pokemon_name: Option<String>,
+}
+
+/// Records `HandlerMetrics` from the handler, as an operation handler extracting
+/// `OperationMetrics<HandlerMetrics>` would.
+fn record_handler_metrics(parts: &mut http::request::Parts) {
+    let mut metrics =
+        <OperationMetrics<HandlerMetrics> as FromParts<()>>::from_parts(parts).expect("extracts");
+    metrics.pokemon_name = Some("pikachu".to_owned());
+}
+
+#[tokio::test]
+async fn publishes_operation_metrics() {
+    let handler = Respond {
+        status: http::StatusCode::OK,
+        record: record_handler_metrics,
+    };
+    let entry = only(entries_for_handler(true, handler, MetricsLayer::new_with_sink).await);
+    assert_eq!(entry.values["pokemon_name"], "pikachu");
+    assert_eq!(
+        entry.values["service"], "TestService",
+        "default metrics are still published"
+    );
+}
+
+custom_metrics! {
+    #[metrics(rename_all = "PascalCase")]
+    struct PascalMetrics;
+}
+
+#[tokio::test]
+async fn custom_metrics_entry_applies_its_attributes() {
+    let handler = Respond {
+        status: http::StatusCode::OK,
+        record: record_handler_metrics,
+    };
+    let entry = only(
+        entries_for_handler(true, handler, |sink| {
+            MetricsLayer::builder()
+                .entry::<PascalMetrics>()
+                .sink(sink)
+                .build()
+        })
+        .await,
+    );
+    assert_eq!(entry.values["Service"], "TestService");
+    assert_eq!(entry.values["HttpStatusCode"], "200");
+    assert_eq!(entry.metrics["OutstandingRequests"], 1);
+    assert_eq!(entry.values["PokemonName"], "pikachu");
 }
