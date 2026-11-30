@@ -62,11 +62,11 @@ impl ResolverConfigBuilder {
 }
 
 /// Type signature for a resolution request's completion callback
-pub type ResolutionCompletionFn = Box<dyn FnOnce(ResolveDnsResult) + Send + Sync>;
+pub(crate) type ResolutionCompletionFn = Box<dyn FnOnce(ResolveDnsResult) + Send + Sync>;
 
 /// Internal resolve request type.  Needs to be public so that caching resolver variants can
 /// be implemented externally.
-pub struct ResolveRequestInternal {
+pub(crate) struct ResolveRequestInternal {
     pub(crate) request: ResolveRequest,
 
     pub(crate) completion_callback: ResolutionCompletionFn,
@@ -74,12 +74,12 @@ pub struct ResolveRequestInternal {
 
 impl ResolveRequestInternal {
     /// The name resolution request
-    pub fn request(&self) -> &ResolveRequest {
+    pub(crate) fn request(&self) -> &ResolveRequest {
         &self.request
     }
 
     /// Function that will complete the resolution request's user-facing future
-    pub fn completion_callback(self) -> ResolutionCompletionFn {
+    pub(crate) fn completion_callback(self) -> ResolutionCompletionFn {
         self.completion_callback
     }
 }
@@ -92,41 +92,45 @@ impl std::fmt::Debug for ResolveRequestInternal {
 
 /// The result of a name resolution lookup attempt
 #[derive(Debug)]
-pub struct ResolveResult {
-    request: ResolveRequest,
-    result: ResolveDnsResult,
+pub(crate) struct ResolveResult {
+    pub(crate) request: ResolveRequest,
+    pub(crate) result: ResolveDnsResult,
 }
 
 impl ResolveResult {
-    pub fn request(&self) -> &ResolveRequest {
+    pub(crate) fn request(&self) -> &ResolveRequest {
         &self.request
     }
 
     /// The result of looking up the host name
-    pub fn result(&self) -> &ResolveDnsResult {
+    pub(crate) fn result(&self) -> &ResolveDnsResult {
         &self.result
     }
 
+    #[cfg(test)]
     /// Creates a new builder for a ResolveResult instance
-    pub fn builder(request: ResolveRequest, result: ResolveDnsResult) -> ResolveResultBuilder {
+    pub(crate) fn builder(
+        request: ResolveRequest,
+        result: ResolveDnsResult,
+    ) -> ResolveResultBuilder {
         ResolveResultBuilder::new(request, result)
     }
 }
 
 /// Builder type for ResolveResult values
-pub struct ResolveResultBuilder {
-    result: ResolveResult,
+pub(crate) struct ResolveResultBuilder {
+    pub(crate) result: ResolveResult,
 }
 
 impl ResolveResultBuilder {
-    fn new(request: ResolveRequest, result: ResolveDnsResult) -> ResolveResultBuilder {
+    pub(crate) fn new(request: ResolveRequest, result: ResolveDnsResult) -> ResolveResultBuilder {
         ResolveResultBuilder {
             result: ResolveResult { request, result },
         }
     }
 
     /// Create a new ResolveResult value
-    pub fn build(self) -> ResolveResult {
+    pub(crate) fn build(self) -> ResolveResult {
         self.result
     }
 }
@@ -134,7 +138,7 @@ impl ResolveResultBuilder {
 /// The fundamental operation type that a caching resolver works with.
 #[non_exhaustive]
 #[derive(Debug)]
-pub enum ResolverOperation {
+pub(crate) enum ResolverOperation {
     /// An operation that requests an IP address for a host name
     ResolveRequest(ResolveRequestInternal),
 
@@ -147,12 +151,12 @@ pub enum ResolverOperation {
 }
 
 /// Type signature for the function that performs background task name lookup resolution
-pub type ResolutionFunction = Box<dyn Fn(ResolveRequest) + Send + Sync>;
+pub(crate) type ResolutionFunction = Box<dyn Fn(ResolveRequest) + Send + Sync>;
 
 /// Configuration for the async recurrent task that handles all incoming ResolverOperation
 /// instances.  This context is passed into the operation handler function a caching resolver
 /// was created with, allowing it to do name lookups
-pub struct OperationHandlerContext {
+pub(crate) struct OperationHandlerContext {
     pub(crate) resolution_function: ResolutionFunction,
 }
 
@@ -166,14 +170,14 @@ impl Debug for OperationHandlerContext {
 impl OperationHandlerContext {
     /// function object that will actually perform lookups.  Lookups are performed on the runtime
     /// associated with the caching resolver
-    pub fn resolution_function(&self) -> &ResolutionFunction {
+    pub(crate) fn resolution_function(&self) -> &ResolutionFunction {
         &self.resolution_function
     }
 }
 
 /// Type signature for a function (pointer) that handles resolver operations together with
 /// an associated bookkeeping context (of type T)
-pub type ResolverOperationHandlerFn<T> =
+pub(crate) type ResolverOperationHandlerFn<T> =
     fn(context: &OperationHandlerContext, &mut T, ResolverOperation) -> ();
 
 /// Represents the centralized, recurrent task that handles ResolverOperation instances
@@ -284,7 +288,7 @@ impl<T> ResolverProcess<T> {
 /// Internal caching resolver implementation type that serves as the entry point for
 /// resolution requests
 #[derive(Debug)]
-pub struct ResolverImpl {
+pub(crate) struct ResolverImpl {
     operation_channel: Arc<mpsc::UnboundedSender<ResolverOperation>>,
 }
 
@@ -309,9 +313,10 @@ fn spawn_resolution_runtime<T>(
 }
 
 impl ResolverImpl {
+    #[cfg(test)]
     /// Creates a new resolver implementation using the default constructor for the bookkeeping
     /// state
-    pub fn new_default<T>(
+    pub(crate) fn new_default<T>(
         config: ResolverConfig,
         operation_handler: ResolverOperationHandlerFn<T>,
     ) -> Self
@@ -322,7 +327,7 @@ impl ResolverImpl {
     }
 
     /// Creates a new resolver implementation
-    pub fn new<T>(
+    pub(crate) fn new<T>(
         config: ResolverConfig,
         state: T,
         operation_handler: ResolverOperationHandlerFn<T>,
