@@ -57,6 +57,23 @@ class RustClientCodegenPlugin : ClientDecoratableBuildPlugin() {
         context: PluginContext,
         vararg decorator: ClientCodegenDecorator,
     ) {
+        // ClientCodegenVisitor is the main driver of code generation that traverses the model and generates code
+        visitor(context, *decorator).execute()
+    }
+
+    /**
+     * Returns the context that [executeWithDecorator] would generate code from, without generating anything. Tools
+     * that inspect the transformed model and symbols, such as the AWS SDK's `DocumentV2` inventory, use it.
+     */
+    fun codegenContext(
+        context: PluginContext,
+        vararg decorator: ClientCodegenDecorator,
+    ): ClientCodegenContext = visitor(context, *decorator).codegenContext
+
+    private fun visitor(
+        context: PluginContext,
+        vararg decorator: ClientCodegenDecorator,
+    ): ClientCodegenVisitor {
         // Suppress extremely noisy logs about reserved words
         Logger.getLogger(ReservedWordSymbolProvider::class.java.name).level = Level.OFF
         // Discover `RustCodegenDecorators` on the classpath. `RustCodegenDecorator` returns different types of
@@ -89,8 +106,7 @@ class RustClientCodegenPlugin : ClientDecoratableBuildPlugin() {
                 *decorator,
             )
 
-        // ClientCodegenVisitor is the main driver of code generation that traverses the model and generates code
-        ClientCodegenVisitor(context, codegenDecorator).execute()
+        return ClientCodegenVisitor(context, codegenDecorator)
     }
 
     companion object {

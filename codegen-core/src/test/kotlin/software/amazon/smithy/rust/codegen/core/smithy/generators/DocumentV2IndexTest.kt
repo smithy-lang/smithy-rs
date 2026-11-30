@@ -319,6 +319,7 @@ internal class DocumentV2IndexTest {
         val holder = mixedModel.lookup<StructureShape>("com.example#Holder")
         mixedIndex.companions(holder, mixedSymbolProvider).map { it.member.memberName } shouldBe listOf("old")
         mixedIndex.v2OnlyMembers(holder).map { it.memberName } shouldBe listOf("new", "newList")
+        mixedIndex.directDocumentMembers(holder).map { it.memberName } shouldBe listOf("old", "new", "newList")
         mixedIndex.isV2Only(holder.expectMember("old")) shouldBe false
         mixedIndex.isV2Only(holder.expectMember("new")) shouldBe true
         mixedIndex.hasV2OnlyMembers() shouldBe true
@@ -331,6 +332,7 @@ internal class DocumentV2IndexTest {
         val choice = mixedModel.lookup<UnionShape>("com.example#Choice")
         mixedIndex.unionVariants(choice, mixedSymbolProvider).map { it.variantName } shouldBe listOf("OldV2")
         mixedIndex.v2OnlyMembers(choice).map { it.memberName } shouldBe listOf("new")
+        mixedIndex.directDocumentMembers(choice).map { it.memberName } shouldBe listOf("old", "new")
 
         index.hasV2OnlyMembers() shouldBe false
     }

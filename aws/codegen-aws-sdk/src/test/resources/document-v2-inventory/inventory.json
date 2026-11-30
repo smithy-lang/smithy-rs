@@ -1,0 +1,546 @@
+{
+  "schemaVersion": 1,
+  "provenance": {
+    "awsSdkRustTag": "release-test",
+    "awsSdkRustCommit": "0000000000000000000000000000000000000000"
+  },
+  "scannedModules": [
+    "aws-sdk-docservice",
+    "aws-sdk-empty",
+    "aws-sdk-legacy"
+  ],
+  "projections": [
+    {
+      "module": "aws-sdk-docservice",
+      "service": "smithy.rust.codegen.test.schemaheaders#DocService",
+      "protocol": "aws.protocols#restJson1",
+      "schemaSerde": true,
+      "members": [
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#Choice$json"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#Choice",
+          "ownerRole": "type",
+          "ownerKind": "union",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "variant": "Json",
+            "type": "Document",
+            "v2": {
+              "variant": "JsonV2",
+              "type": "DocumentV2",
+              "accessor": "json_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#Choice$jsonList"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#Choice",
+          "ownerRole": "type",
+          "ownerKind": "union",
+          "path": [
+            {
+              "kind": "list",
+              "shape": "smithy.rust.codegen.test.schemaheaders#DocList"
+            },
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "variant": "JsonList",
+            "type": "Vec<Document>",
+            "v2": {
+              "variant": "JsonListV2",
+              "type": "Vec<DocumentV2>",
+              "accessor": "json_list_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#ChunkEvent$data"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#ChunkEvent",
+          "ownerRole": "event",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "data",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "data_v2",
+              "type": "DocumentV2",
+              "setter": "set_data_v2",
+              "getter": "get_data_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#ServiceError$info"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#ServiceError",
+          "ownerRole": "error",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "info",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "info_v2",
+              "type": "DocumentV2",
+              "setter": "set_info_v2",
+              "getter": "get_info_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#SharedShape$mixed"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#SharedShape",
+          "ownerRole": "type",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "mixed",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "mixed_v2",
+              "type": "DocumentV2",
+              "setter": "set_mixed_v2",
+              "getter": "get_mixed_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#SharedShape$own"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#SharedShape",
+          "ownerRole": "type",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.rust.codegen.test.schemaheaders#JsonValue"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "own",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "own_v2",
+              "type": "DocumentV2",
+              "setter": "set_own_v2",
+              "getter": "get_own_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#StreamError$details"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#StreamError",
+          "ownerRole": "error",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "details",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "details_v2",
+              "type": "DocumentV2",
+              "setter": "set_details_v2",
+              "getter": "get_details_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "smithy.rust.codegen.test.schemaheaders#ThingError$details"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders#ThingError",
+          "ownerRole": "error",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "details",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "details_v2",
+              "type": "DocumentV2",
+              "setter": "set_details_v2",
+              "getter": "get_details_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "smithy.rust.codegen.test.schemaheaders#PutThing",
+            "role": "input",
+            "member": "alias"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders.synthetic#PutThingInput",
+          "originalOwner": "smithy.rust.codegen.test.schemaheaders#PutThingInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.rust.codegen.test.schemaheaders#JsonValue"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "alias",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "alias_v2",
+              "type": "DocumentV2",
+              "setter": "set_alias_v2",
+              "getter": "get_alias_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "smithy.rust.codegen.test.schemaheaders#PutThing",
+            "role": "input",
+            "member": "list"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders.synthetic#PutThingInput",
+          "originalOwner": "smithy.rust.codegen.test.schemaheaders#PutThingInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "list",
+              "shape": "smithy.rust.codegen.test.schemaheaders#DocList"
+            },
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "list",
+            "type": "Option<Vec<Document>>",
+            "v2": {
+              "field": "list_v2",
+              "type": "Vec<DocumentV2>",
+              "setter": "set_list_v2",
+              "getter": "get_list_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "smithy.rust.codegen.test.schemaheaders#PutThing",
+            "role": "input",
+            "member": "nested"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders.synthetic#PutThingInput",
+          "originalOwner": "smithy.rust.codegen.test.schemaheaders#PutThingInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "map",
+              "shape": "smithy.rust.codegen.test.schemaheaders#NestedDocs",
+              "key": "smithy.api#String"
+            },
+            {
+              "kind": "list",
+              "shape": "smithy.rust.codegen.test.schemaheaders#DocList"
+            },
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "nested",
+            "type": "Option<HashMap<String, Vec<Document>>>",
+            "v2": {
+              "field": "nested_v2",
+              "type": "HashMap<String, Vec<DocumentV2>>",
+              "setter": "set_nested_v2",
+              "getter": "get_nested_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "smithy.rust.codegen.test.schemaheaders#PutThing",
+            "role": "input",
+            "member": "payload"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders.synthetic#PutThingInput",
+          "originalOwner": "smithy.rust.codegen.test.schemaheaders#PutThingInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "payload",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "payload_v2",
+              "type": "DocumentV2",
+              "setter": "set_payload_v2",
+              "getter": "get_payload_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "smithy.rust.codegen.test.schemaheaders#PutThing",
+            "role": "input",
+            "member": "sparseMap"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders.synthetic#PutThingInput",
+          "originalOwner": "smithy.rust.codegen.test.schemaheaders#PutThingInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "map",
+              "shape": "smithy.rust.codegen.test.schemaheaders#SparseDocMap",
+              "sparse": true,
+              "key": "smithy.api#String"
+            },
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "sparse_map",
+            "type": "Option<HashMap<String, Option<Document>>>",
+            "v2": {
+              "field": "sparse_map_v2",
+              "type": "HashMap<String, Option<DocumentV2>>",
+              "setter": "set_sparse_map_v2",
+              "getter": "get_sparse_map_v2"
+            }
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "smithy.rust.codegen.test.schemaheaders#PutThing",
+            "role": "input",
+            "member": "type"
+          },
+          "owner": "smithy.rust.codegen.test.schemaheaders.synthetic#PutThingInput",
+          "originalOwner": "smithy.rust.codegen.test.schemaheaders#PutThingInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "r#type",
+            "type": "Option<Document>",
+            "v2": {
+              "field": "type_v2",
+              "type": "DocumentV2",
+              "setter": "set_type_v2",
+              "getter": "get_type_v2"
+            }
+          }
+        }
+      ],
+      "operations": [
+        {
+          "id": "smithy.rust.codegen.test.schemaheaders#GetThing",
+          "output": [
+            "member:smithy.rust.codegen.test.schemaheaders#Choice$json",
+            "member:smithy.rust.codegen.test.schemaheaders#Choice$jsonList",
+            "member:smithy.rust.codegen.test.schemaheaders#SharedShape$mixed",
+            "member:smithy.rust.codegen.test.schemaheaders#SharedShape$own"
+          ],
+          "errors": [
+            "member:smithy.rust.codegen.test.schemaheaders#ServiceError$info",
+            "member:smithy.rust.codegen.test.schemaheaders#ThingError$details"
+          ]
+        },
+        {
+          "id": "smithy.rust.codegen.test.schemaheaders#Plain",
+          "errors": [
+            "member:smithy.rust.codegen.test.schemaheaders#ServiceError$info"
+          ]
+        },
+        {
+          "id": "smithy.rust.codegen.test.schemaheaders#PutThing",
+          "input": [
+            "member:smithy.rust.codegen.test.schemaheaders#SharedShape$mixed",
+            "member:smithy.rust.codegen.test.schemaheaders#SharedShape$own",
+            "operation:smithy.rust.codegen.test.schemaheaders#PutThing:input:alias",
+            "operation:smithy.rust.codegen.test.schemaheaders#PutThing:input:list",
+            "operation:smithy.rust.codegen.test.schemaheaders#PutThing:input:nested",
+            "operation:smithy.rust.codegen.test.schemaheaders#PutThing:input:payload",
+            "operation:smithy.rust.codegen.test.schemaheaders#PutThing:input:sparseMap",
+            "operation:smithy.rust.codegen.test.schemaheaders#PutThing:input:type"
+          ],
+          "errors": [
+            "member:smithy.rust.codegen.test.schemaheaders#ServiceError$info"
+          ]
+        },
+        {
+          "id": "smithy.rust.codegen.test.schemaheaders#StreamThing",
+          "errors": [
+            "member:smithy.rust.codegen.test.schemaheaders#ServiceError$info",
+            "member:smithy.rust.codegen.test.schemaheaders#StreamError$details"
+          ],
+          "outputEvents": [
+            "member:smithy.rust.codegen.test.schemaheaders#ChunkEvent$data"
+          ]
+        }
+      ],
+      "shapes": [
+        "smithy.rust.codegen.test.schemaheaders#Choice",
+        "smithy.rust.codegen.test.schemaheaders#ChunkEvent",
+        "smithy.rust.codegen.test.schemaheaders#ServiceError",
+        "smithy.rust.codegen.test.schemaheaders#SharedShape",
+        "smithy.rust.codegen.test.schemaheaders#StreamError",
+        "smithy.rust.codegen.test.schemaheaders#ThingError",
+        "smithy.rust.codegen.test.schemaheaders#ThingEvents"
+      ]
+    },
+    {
+      "module": "aws-sdk-legacy",
+      "service": "com.example.legacy#LegacyService",
+      "protocol": "aws.protocols#restJson1",
+      "schemaSerde": false,
+      "members": [
+        {
+          "key": {
+            "kind": "shapeMember",
+            "member": "com.example.legacy#Doc$json"
+          },
+          "owner": "com.example.legacy#Doc",
+          "ownerRole": "type",
+          "ownerKind": "union",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "variant": "Json",
+            "type": "Document"
+          }
+        },
+        {
+          "key": {
+            "kind": "operationMember",
+            "operation": "com.example.legacy#Echo",
+            "role": "input",
+            "member": "doc"
+          },
+          "owner": "com.example.legacy.synthetic#EchoInput",
+          "originalOwner": "com.example.legacy#EchoInput",
+          "ownerRole": "input",
+          "ownerKind": "structure",
+          "path": [
+            {
+              "kind": "document",
+              "shape": "smithy.api#Document"
+            }
+          ],
+          "lane": "sideBySide",
+          "api": {
+            "field": "doc",
+            "type": "Option<Document>"
+          }
+        }
+      ],
+      "operations": [
+        {
+          "id": "com.example.legacy#Echo",
+          "input": [
+            "operation:com.example.legacy#Echo:input:doc"
+          ],
+          "output": [
+            "member:com.example.legacy#Doc$json"
+          ]
+        }
+      ],
+      "shapes": [
+        "com.example.legacy#Doc"
+      ]
+    }
+  ]
+}

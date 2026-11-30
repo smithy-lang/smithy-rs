@@ -69,7 +69,7 @@ fun loadServiceMembership(): Membership {
     return membershipOverride ?: fullSdk
 }
 
-fun generateSmithyBuild(services: AwsServices): String {
+fun generateSmithyBuild(services: AwsServices, pluginName: String = "rust-client-codegen"): String {
     val awsConfigVersion = properties.get(CrateSet.STABLE_VERSION_PROP_NAME)
         ?: throw IllegalStateException("missing ${CrateSet.STABLE_VERSION_PROP_NAME} for aws-config version")
     val debugMode = properties.get("debugMode").toBoolean()
@@ -94,7 +94,7 @@ fun generateSmithyBuild(services: AwsServices): String {
                 "imports": [${files.joinToString()}],
 
                 "plugins": {
-                    "rust-client-codegen": {
+                    "$pluginName": {
                         "runtimeConfig": {
                             "relativePath": "../"
                         },
@@ -139,6 +139,31 @@ fun generateSmithyBuild(services: AwsServices): String {
     """
 }
 
+// DocumentV2 compatibility baseline tooling. See `software.amazon.smithy.rustsdk.documentv2.DocumentV2Inventory`.
+//
+// - `./gradlew :aws:sdk:documentV2Inventory` writes `build/document-v2-inventory/document-v2-inventory.{json,md}`,
+//   the inventory of every member whose generated Rust type holds documents directly, and the operations and shapes
+//   that reach them. Pass `-Paws.sdk.models.path=<aws-sdk-rust>/aws-models` to scan a release's models, and
+//   `-Paws.sdk.documentV2.asBaseline=true` to check that the result can be a compatibility baseline. The release
+//   tag and commit are read from the `aws-sdk-rust` checkout, or from `-Paws.sdk.documentV2.sourceTag` and
+//   `-Paws.sdk.documentV2.sourceCommit`.
+// - `./gradlew :aws:sdk:documentV2Drift -Paws.sdk.documentV2.baseline=<file>` also compares the inventory with a
+//   baseline, writes `build/document-v2-inventory/drift.md`, and fails if the drift needs review.
+//
+// Both replace code generation with the inventory plugin, so they can't run in the same build as `assemble`.
+val documentV2InventoryPlugin = "rust-document-v2-inventory"
+val documentV2InventoryDir = layout.buildDirectory.dir("document-v2-inventory").get()
+val documentV2InventoryFile = documentV2InventoryDir.file("document-v2-inventory.json").asFile
+val documentV2InventoryTool = "software.amazon.smithy.rustsdk.documentv2.DocumentV2InventoryTool"
+val documentV2AsBaseline = properties.get("aws.sdk.documentV2.asBaseline").toBoolean()
+val documentV2Source =
+    aws.sdk.DocumentV2InventorySource(
+        awsSdkRustTag = properties.get("aws.sdk.documentV2.sourceTag"),
+        awsSdkRustCommit = properties.get("aws.sdk.documentV2.sourceCommit"),
+        smithyVersion = libs.versions.smithy.version.get(),
+    )
+val documentV2Baseline: String? = properties.get("aws.sdk.documentV2.baseline")
+
 /**
  * Task to generate smithyBuild.json dynamically
  */
@@ -150,9 +175,72 @@ tasks.register("generateSmithyBuild") {
     outputs.file(layout.buildDirectory.file("smithy-build.json"))
 
     doFirst {
-        layout.buildDirectory.file("smithy-build.json").get().asFile.writeText(generateSmithyBuild(awsServices))
+        // `documentV2Inventory` runs the same projections with the inventory plugin, which writes each client's
+        // DocumentV2 inventory instead of generating it.
+        val pluginName =
+            if (gradle.taskGraph.hasTask("${project.path}:documentV2Inventory")) {
+                documentV2InventoryPlugin
+            } else {
+                "rust-client-codegen"
+            }
+        layout.buildDirectory.file("smithy-build.json").get().asFile
+            .writeText(generateSmithyBuild(awsServices, pluginName))
     }
     // TODO(https://github.com/smithy-lang/smithy-rs/issues/3599)
+    outputs.upToDateWhen { false }
+}
+
+gradle.taskGraph.whenReady {
+    if (hasTask("${project.path}:documentV2Inventory") && hasTask("${project.path}:relocateServices")) {
+        throw GradleException("`documentV2Inventory` and `documentV2Drift` replace code generation; run them alone")
+    }
+}
+
+tasks.register<JavaExec>("documentV2Inventory") {
+    description = "Write the DocumentV2 inventory of the SDK's projections"
+    dependsOn("smithyBuild")
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set(documentV2InventoryTool)
+    val sources = documentV2InventoryDir.file("sources.json").asFile
+    args(
+        listOfNotNull(
+            "merge",
+            "--sources", sources.absolutePath,
+            "--out", documentV2InventoryFile.absolutePath,
+            "--report", documentV2InventoryDir.file("document-v2-inventory.md").asFile.absolutePath,
+            "--as-baseline".takeIf { documentV2AsBaseline },
+        ),
+    )
+    doFirst {
+        aws.sdk.writeDocumentV2InventorySources(
+            services = awsServices,
+            rootDir = rootProject.projectDir,
+            projectionsDir = layout.buildDirectory.dir("smithyprojections/sdk").get().asFile,
+            pluginName = documentV2InventoryPlugin,
+            inventoryFileName = documentV2InventoryFile.name,
+            source = documentV2Source,
+            out = sources,
+        )
+    }
+    outputs.upToDateWhen { false }
+}
+
+tasks.register<JavaExec>("documentV2Drift") {
+    description = "Compare the SDK's DocumentV2 inventory with a compatibility baseline"
+    dependsOn("documentV2Inventory")
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set(documentV2InventoryTool)
+    doFirst {
+        val baseline =
+            documentV2Baseline
+                ?: throw GradleException("pass the baseline to compare with as `-Paws.sdk.documentV2.baseline=<file>`")
+        args(
+            "diff",
+            "--baseline", file(baseline).absolutePath,
+            "--current", documentV2InventoryFile.absolutePath,
+            "--report", documentV2InventoryDir.file("drift.md").asFile.absolutePath,
+        )
+    }
     outputs.upToDateWhen { false }
 }
 

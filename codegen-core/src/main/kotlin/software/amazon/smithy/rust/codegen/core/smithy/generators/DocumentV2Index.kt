@@ -150,6 +150,12 @@ class DocumentV2Index(model: Model) : KnowledgeIndex {
     /** Returns true when at least one of [shape]'s members gets a companion. */
     fun hasCompanions(shape: StructureShape): Boolean = membersWithCompanions.containsKey(shape.id)
 
+    /**
+     * Returns [shape]'s members that directly hold documents, in member order, whatever their representation:
+     * members with a companion or additive union variant, and members that use `DocumentV2` only.
+     */
+    fun directDocumentMembers(shape: Shape): List<MemberShape> = directDocumentMembers[shape.id].orEmpty()
+
     /** Returns true when at least one of [shape]'s members gets a [DocumentV2UnionVariant]. */
     fun hasUnionVariants(shape: UnionShape): Boolean = membersWithUnionVariants.containsKey(shape.id)
 

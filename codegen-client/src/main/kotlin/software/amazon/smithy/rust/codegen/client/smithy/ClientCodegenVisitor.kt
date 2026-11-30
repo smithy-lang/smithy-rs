@@ -72,7 +72,13 @@ class ClientCodegenVisitor(
     private val rustCrate: RustCrate
     private val fileManifest = context.fileManifest
     private val model: Model
-    private var codegenContext: ClientCodegenContext
+
+    /**
+     * The context that [execute] generates code from: the model with every transform applied, and the symbol
+     * provider with every decorator's wrapper. Building it generates nothing.
+     */
+    var codegenContext: ClientCodegenContext
+        private set
     private val protocolGeneratorFactory: ProtocolGeneratorFactory<OperationGenerator, ClientCodegenContext>
     private val operationGenerator: OperationGenerator
 
