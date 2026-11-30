@@ -53,7 +53,16 @@
 //! returns its protocol-neutral response, including for a single-protocol service:
 //! `404` with the XML body `<UnknownOperationException/>` followed by a newline and no
 //! `Content-Type` header.
+//!
+//! A body router can also split a claimed request into a batch: after its definite claim and
+//! before [`BodyProtocolRouter::route_with_body`], the service calls
+//! [`BodyProtocolRouter::split`], dispatches each item of the returned [`BatchDispatch`] to its
+//! handler as that type documents, and hands the responses to the dispatch's
+//! [`BatchAssembler`]. The batch body is collected under the same routing limits as any other
+//! body claim.
 
+#[cfg(test)]
+mod batch_tests;
 mod builder;
 mod protocol_router;
 pub mod route_errors;
@@ -67,8 +76,9 @@ mod tests;
 
 pub use builder::MultiProtocolRoutingServiceBuilder;
 pub use protocol_router::{
-    BodyProtocolRouter, BodyRouteClaim, CollectedBody, MetadataProtocolRouter, OperationTarget, ProtocolOptions,
-    ProtocolResolutionError, RouteClaim, RouterBuildContext, RouterBuildError, SharedProtocolRouter,
+    item_request, BatchAssembler, BatchDispatch, BatchItem, BodyProtocolRouter, BodyRouteClaim, CollectedBody,
+    MetadataProtocolRouter, OperationTarget, ProtocolOptions, ProtocolResolutionError, RouteClaim, RouterBuildContext,
+    RouterBuildError, SharedProtocolRouter,
 };
 pub use route_errors::{RoutingError, RoutingErrorKind};
 pub(crate) use routers::rpc_v2_cbor_router;

@@ -14,7 +14,9 @@ use aws_smithy_types::Document;
 use bytes::Bytes;
 use http::Request;
 
-use std::{collections::HashMap, fmt};
+use crate::response::Response;
+use crate::schema::protocol::AssembleFuture;
+use std::{collections::HashMap, fmt, num::NonZeroUsize};
 
 /// The kind of streaming member in an operation's input or output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +274,108 @@ impl CollectedBody {
     }
 }
 
+/// One request of a batch produced by [`BodyProtocolRouter::split`].
+///
+/// The routing service dispatches `request` to `target`'s handler exactly as it dispatches a
+/// singly routed request: the selection is recorded in the request extensions and the handler's
+/// layers run for this item alone. Built with [`BatchItem::new`]; the struct is not exhaustive,
+/// so fields may be added without breaking callers.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct BatchItem {
+    /// The operation this item invokes.
+    pub target: OperationTarget,
+    /// The item's request: the parent's head, the protocol's extensions and the item's body.
+    /// Start from [`item_request`].
+    pub request: Request<Bytes>,
+}
+
+impl BatchItem {
+    /// An item invoking `target` with `request` (see [`item_request`] for building one from the
+    /// parent request).
+    pub fn new(target: OperationTarget, request: Request<Bytes>) -> Self {
+        Self { target, request }
+    }
+}
+
+/// Builds the combined response of a batch from its item responses: `responses[i]` answers
+/// `items[i]` of the [`BatchDispatch`]. Every item has answered — a failed item is a response with
+/// its status, not a gap — but the bodies are type-erased streams that have not been read.
+/// Assembly polls them, under whatever per-item and aggregate limits the protocol imposes, and
+/// decides how a body error is framed; hence the future.
+pub type BatchAssembler = Box<dyn FnOnce(Vec<Response>) -> AssembleFuture + Send>;
+
+/// A claimed request split into independently dispatched items, returned by
+/// [`BodyProtocolRouter::split`].
+///
+/// The routing service starts the items in index order, keeps at most `max_in_flight` handler
+/// futures live at once, collects the responses by index and hands them to `assemble`. An item's
+/// failure cancels nothing: handlers are infallible, and a non-success response is just that
+/// item's response. Built with [`BatchDispatch::new`]; the struct is not exhaustive.
+#[non_exhaustive]
+pub struct BatchDispatch {
+    /// The items, in the order their responses are assembled.
+    pub items: Vec<BatchItem>,
+    /// Builds the combined response once every item has answered. The protocol's `split` captures
+    /// whatever it parsed from the envelope and needs again to frame that response.
+    pub assemble: BatchAssembler,
+    /// The most handler futures the service keeps live at once. `1` runs the items serially.
+    pub max_in_flight: NonZeroUsize,
+}
+
+impl BatchDispatch {
+    /// Boxes `assemble`.
+    pub fn new(
+        items: Vec<BatchItem>,
+        assemble: impl FnOnce(Vec<Response>) -> AssembleFuture + Send + 'static,
+        max_in_flight: NonZeroUsize,
+    ) -> Self {
+        Self {
+            items,
+            assemble: Box::new(assemble),
+            max_in_flight,
+        }
+    }
+}
+
+impl fmt::Debug for BatchDispatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The assembler is opaque; `..` stands in for it.
+        f.debug_struct("BatchDispatch")
+            .field("items", &self.items)
+            .field("max_in_flight", &self.max_in_flight)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Builds an item request from its parent's head.
+///
+/// The method, URI, version, headers and extensions are cloned from `parent` and `body` becomes
+/// the item body. The parent's body framing described the envelope, so it is derived anew from
+/// the item: `Content-Length` is the item body's length and `Transfer-Encoding` is dropped (an
+/// item body is complete). Other headers that describe the envelope body, such as a content
+/// hash or encoding, are the protocol's to adjust. Extension values are `Clone`, so one stored
+/// behind an `Arc` by middleware is shared, not copied, by every item it is cloned into. An item
+/// is not a new request: it keeps the parent's request-scoped state, such as the request ID and
+/// whatever middleware stored in the extensions, by design.
+/// Trailers are not carried: the parent's were read with its body, and an item has none.
+/// Protocol-specific extensions, such as the item's position in the batch, are added by the
+/// caller afterwards.
+pub fn item_request<B>(parent: &Request<B>, body: Bytes) -> Request<Bytes> {
+    let content_length = http::HeaderValue::from(body.len());
+    let mut request = Request::new(body);
+    *request.method_mut() = parent.method().clone();
+    *request.uri_mut() = parent.uri().clone();
+    *request.version_mut() = parent.version();
+    *request.headers_mut() = parent.headers().clone();
+    request
+        .headers_mut()
+        .insert(http::header::CONTENT_LENGTH, content_length);
+    request.headers_mut().remove(http::header::TRANSFER_ENCODING);
+    *request.extensions_mut() = parent.extensions().clone();
+    request
+}
+
 /// A body-routed protocol's answer to whether a request is its own.
 ///
 /// Distinct from [`RouteClaim`] so that needing the body stays unrepresentable for metadata
@@ -314,6 +418,10 @@ pub enum BodyRouteClaim {
 /// Without a definite claim, the first deferred claim is dispatched. An unclaimed
 /// request uses the first deferred rejection, if any, or the
 /// service's protocol-neutral response, including for a single-protocol service.
+///
+/// A protocol whose envelope carries several operation calls overrides [`split`](Self::split):
+/// after its definite claim, the service dispatches each item separately and the protocol
+/// assembles the responses — see [`BatchDispatch`].
 pub trait BodyProtocolRouter: Send + Sync + fmt::Debug {
     /// Checks the request head, requesting body collection if needed.
     fn claim(&self, request: &Request<()>) -> BodyRouteClaim;
@@ -325,8 +433,28 @@ pub trait BodyProtocolRouter: Send + Sync + fmt::Debug {
         RouteClaim::NoClaim
     }
 
-    /// Selects an operation after [`BodyRouteClaim::Claimed`] or [`RouteClaim::Claimed`].
-    /// Errors are terminal and serialized by this protocol.
+    /// Splits a claimed request into independently dispatched items.
+    ///
+    /// Called after this protocol's definite claim — [`BodyRouteClaim::Claimed`] once the body
+    /// is collected, or [`RouteClaim::Claimed`] from [`Self::claim_with_body`] — and before
+    /// [`Self::route_with_body`]. `Ok(Some(dispatch))` dispatches the items as [`BatchDispatch`]
+    /// describes and hands the responses to the dispatch's [`BatchAssembler`]. `Ok(None)`, the
+    /// default, proceeds to `route_with_body` for a single
+    /// dispatch. `Err` is a terminal routing error framed by this protocol, exactly as a
+    /// `route_with_body` error is.
+    ///
+    /// Claims that already name the operation — [`BodyRouteClaim::ClaimedWithRoute`],
+    /// [`RouteClaim::ClaimedWithRoute`] and the deferred claims — dispatch directly and never
+    /// split. The whole request is collected under the service's routing body limits before
+    /// this is called; the protocol enforces its own item count and size limits here.
+    fn split(&self, request: &Request<CollectedBody>) -> Result<Option<BatchDispatch>, RoutingError> {
+        let _ = request;
+        Ok(None)
+    }
+
+    /// Selects an operation after [`BodyRouteClaim::Claimed`] or [`RouteClaim::Claimed`], when
+    /// [`split`](Self::split) did not produce a batch. Errors are terminal and serialized by this
+    /// protocol.
     fn route_with_body(&self, request: &Request<CollectedBody>) -> Result<OperationTarget, RoutingError> {
         let _ = request;
         Err(RoutingError::unknown_operation())

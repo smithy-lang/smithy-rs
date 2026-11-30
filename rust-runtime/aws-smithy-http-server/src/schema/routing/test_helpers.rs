@@ -10,6 +10,7 @@ use crate::body::{Body, BoxBody};
 use crate::config::RequestBodyCollectionConfig;
 use crate::response::Response;
 use crate::routing::SyncRoute;
+use crate::schema::protocol::AssembleFuture;
 use crate::schema::{DeserializeError, HttpModeledError, ServerProtocol};
 use crate::schema::{
     OperationSchema, ProtocolOrder, ProtocolRegistration, ProtocolRegistry, SelectedOperation, ServiceSchema,
@@ -21,6 +22,7 @@ use http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(super) static UNIT: Schema<'static> = Schema::new(shape_id!("test", "Unit"), ShapeType::Structure);
@@ -85,11 +87,15 @@ pub(super) fn rejection(status: StatusCode, message: impl Into<Bytes>) -> Respon
         .body(crate::body::from_bytes(message.into()))
         .unwrap()
 }
+/// Reads a response body as text.
+pub(super) async fn body_text(response: Response<BoxBody>) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
 /// Asserts a body-collection rejection and returns its message for failure-kind checks.
 pub(super) async fn rejection_message(response: Response<BoxBody>) -> String {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
+    body_text(response).await
 }
 /// The stub's malformed-request diagnostic; the wire form comes from the protocol's
 /// `serialize_routing_error`, which maps `MalformedRequest` to a `400`.
@@ -101,7 +107,75 @@ impl std::fmt::Display for InvalidName {
     }
 }
 impl std::error::Error for InvalidName {}
+
+/// A batch body: the `batch` line, then one `<operation>\n<payload>` block per item.
+pub(super) const BATCH_PREFIX: &str = "batch\n";
+/// Separates the item blocks of a batch body, and the result blocks of its assembled response.
+pub(super) const ITEM_SEPARATOR: &str = "\n--\n";
+/// The item's position in its batch, inserted by the test protocol into each item request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BatchIndex(pub(super) usize);
+/// State one batch shares across its items: every item request holds a clone of the same `Arc`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct BatchShared(pub(super) Arc<Mutex<Vec<String>>>);
+/// Frames the item responses, in order, as `<status> <body>` blocks under a `batch` line, and
+/// an item whose body fails to read as `error <message>`. Reading the bodies is what makes this
+/// asynchronous.
+pub(super) fn assemble_batch(len: usize) -> impl FnOnce(Vec<Response<BoxBody>>) -> AssembleFuture + Send + 'static {
+    move |responses| {
+        Box::pin(async move {
+            assert_eq!(responses.len(), len, "one response per item");
+            let mut blocks = Vec::with_capacity(responses.len());
+            for response in responses {
+                let status = response.status();
+                blocks.push(match response.into_body().collect().await {
+                    Ok(body) => format!("{} {}", status.as_u16(), String::from_utf8_lossy(&body.to_bytes())),
+                    Err(error) => format!("error {error}"),
+                });
+            }
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("x-batch-len", len.to_string())
+                .body(crate::body::from_bytes(
+                    format!("{BATCH_PREFIX}{}", blocks.join(ITEM_SEPARATOR)).into(),
+                ))
+                .unwrap()
+        })
+    }
+}
+/// The stub's diagnostic for a batch without items, framed as a `400` like `InvalidName`.
+#[derive(Debug)]
+pub(super) struct EmptyBatch;
+impl std::fmt::Display for EmptyBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "empty batch")
+    }
+}
+impl std::error::Error for EmptyBatch {}
+/// `x-batch-max-in-flight` bounds a batch's live handlers; absent, two run at a time.
+pub(super) fn max_in_flight(headers: &HeaderMap) -> NonZeroUsize {
+    headers
+        .get("x-batch-max-in-flight")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(NonZeroUsize::new(2).unwrap())
+}
+/// Builds a batch body from `(operation, payload)` items.
+pub(super) fn batch_body(items: &[(&str, &str)]) -> String {
+    let blocks: Vec<String> = items
+        .iter()
+        .map(|(operation, payload)| format!("{operation}\n{payload}"))
+        .collect();
+    format!("{BATCH_PREFIX}{}", blocks.join(ITEM_SEPARATOR))
+}
 impl BodyRouter {
+    /// The target whose operation is named `name`, if any.
+    fn target_named(&self, name: &str) -> Option<OperationTarget> {
+        self.targets
+            .iter()
+            .find(|target| target.operation().shape_id().shape_name() == name)
+            .copied()
+    }
     /// Names the operation the collected body's first line selects, if any.
     fn select(&self, request: &Request<CollectedBody>) -> Result<Option<OperationTarget>, RoutingError> {
         let first_line = request
@@ -111,11 +185,7 @@ impl BodyRouter {
             .next()
             .unwrap_or_default();
         let name = std::str::from_utf8(first_line).map_err(|_| RoutingError::malformed(InvalidName))?;
-        Ok(self
-            .targets
-            .iter()
-            .find(|target| target.operation().shape_id().shape_name() == name)
-            .copied())
+        Ok(self.target_named(name))
     }
 }
 /// The `x-body-claim` header drives the router's claiming style per request, so one protocol
@@ -150,11 +220,45 @@ impl BodyProtocolRouter for BodyRouter {
                 RouteClaim::NoClaim
             };
         }
+        // A batch envelope is this protocol's; `split` decides what it holds.
+        if request.body().bytes().starts_with(BATCH_PREFIX.as_bytes()) {
+            return RouteClaim::Claimed;
+        }
         match self.select(request) {
             Ok(Some(selected)) => RouteClaim::ClaimedWithRoute(selected),
             Ok(None) => RouteClaim::NoClaim,
             Err(_) => RouteClaim::Claimed,
         }
+    }
+    /// A body whose first line is `batch` is split into one item per block. Every item shares one
+    /// [`BatchShared`] and carries its [`BatchIndex`]; an `x-batch-empty-ok` header turns an
+    /// item-less envelope into an empty dispatch instead of the `EmptyBatch` rejection.
+    fn split(&self, request: &Request<CollectedBody>) -> Result<Option<BatchDispatch>, RoutingError> {
+        let bytes = request.body().bytes();
+        let Some(blocks) = bytes.strip_prefix(BATCH_PREFIX.as_bytes()) else {
+            return Ok(None);
+        };
+        let max_in_flight = max_in_flight(request.headers());
+        if blocks.is_empty() {
+            if request.headers().contains_key("x-batch-empty-ok") {
+                return Ok(Some(BatchDispatch::new(Vec::new(), assemble_batch(0), max_in_flight)));
+            }
+            return Err(RoutingError::malformed(EmptyBatch));
+        }
+        let blocks = std::str::from_utf8(blocks).map_err(|_| RoutingError::malformed(InvalidName))?;
+        let shared = BatchShared::default();
+        let mut items = Vec::new();
+        for (index, block) in blocks.split(ITEM_SEPARATOR).enumerate() {
+            let (name, payload) = block.split_once('\n').unwrap_or((block, ""));
+            let target = self.target_named(name).ok_or_else(RoutingError::unknown_operation)?;
+            // The payload is a slice of the collected body, not a copy.
+            let mut item = item_request(request, bytes.slice_ref(payload.as_bytes()));
+            item.extensions_mut().insert(BatchIndex(index));
+            item.extensions_mut().insert(shared.clone());
+            items.push(BatchItem::new(target, item));
+        }
+        let len = items.len();
+        Ok(Some(BatchDispatch::new(items, assemble_batch(len), max_in_flight)))
     }
     fn route_with_body(&self, request: &Request<CollectedBody>) -> Result<OperationTarget, RoutingError> {
         assert_ne!(claim_mode(request.headers()), Some("known-route"));

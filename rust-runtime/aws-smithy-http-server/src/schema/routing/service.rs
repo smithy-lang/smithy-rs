@@ -18,13 +18,17 @@ use crate::{
 use bytes::Bytes;
 use http::{Request, Response};
 
+use crate::schema::protocol::AssembleFuture;
 use crate::schema::routing::{
-    BodyRouteClaim, CollectedBody, MetadataProtocolRouter, OperationTarget, RouteClaim, SharedProtocolRouter,
+    BatchAssembler, BatchDispatch, BatchItem, BodyRouteClaim, CollectedBody, MetadataProtocolRouter, OperationTarget,
+    RouteClaim, SharedProtocolRouter,
 };
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::{
     convert::Infallible,
     fmt,
     future::Future,
+    num::NonZeroUsize,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -228,12 +232,12 @@ impl ProtocolRouting {
             let protocol = &self.service.state.protocols[index];
             let selected = match &protocol.router {
                 SharedProtocolRouter::Metadata(router) => match router.claim(&self.probe) {
-                    RouteClaim::ClaimedWithRoute(selected) => Some(Ok(selected)),
+                    RouteClaim::ClaimedWithRoute(selected) => Some(Ok(selected.into())),
                     RouteClaim::DeferredClaim(selected) => {
                         self.deferred_claim.get_or_insert((index, selected));
                         None
                     }
-                    RouteClaim::Claimed => Some(router.route(&self.probe)),
+                    RouteClaim::Claimed => Some(router.route(&self.probe).map(Selection::from)),
                     RouteClaim::DeferredRejection(error) => {
                         self.deferred.get_or_insert((index, error));
                         None
@@ -243,7 +247,7 @@ impl ProtocolRouting {
                 SharedProtocolRouter::Body(router) => {
                     let claim = router.claim(&self.probe);
                     match claim {
-                        BodyRouteClaim::ClaimedWithRoute(selected) => Some(Ok(selected)),
+                        BodyRouteClaim::ClaimedWithRoute(selected) => Some(Ok(selected.into())),
                         BodyRouteClaim::DeferredClaim(selected) => {
                             self.deferred_claim.get_or_insert((index, selected));
                             None
@@ -293,7 +297,7 @@ impl ProtocolRouting {
         }
         if let Some((index, selected)) = self.deferred_claim.take() {
             self.index = index;
-            return self.dispatch(Ok(selected));
+            return self.dispatch(Ok(selected.into()));
         }
         State::Rejected {
             response: Some(match self.deferred.take() {
@@ -304,7 +308,7 @@ impl ProtocolRouting {
     }
 
     /// Resumes the same body claim after collection, without probing the head again.
-    fn select_body(&mut self, needs_body_to_claim: bool) -> Option<Result<OperationTarget, RoutingError>> {
+    fn select_body(&mut self, needs_body_to_claim: bool) -> Option<Result<Selection, RoutingError>> {
         let SharedProtocolRouter::Body(router) = &self.service.state.protocols[self.index].router else {
             unreachable!("only body routers collect for routing");
         };
@@ -318,12 +322,18 @@ impl ProtocolRouting {
             RouteClaim::Claimed
         };
         let selected = match claim {
-            RouteClaim::ClaimedWithRoute(selected) => Some(Ok(selected)),
+            RouteClaim::ClaimedWithRoute(selected) => Some(Ok(selected.into())),
             RouteClaim::DeferredClaim(selected) => {
                 self.deferred_claim.get_or_insert((self.index, selected));
                 None
             }
-            RouteClaim::Claimed => Some(router.route_with_body(&request)),
+            // The claim is settled: the protocol either splits the request into a batch or
+            // selects its one operation. Either error is terminal and framed by this protocol.
+            RouteClaim::Claimed => Some(match router.split(&request) {
+                Ok(Some(dispatch)) => Ok(Selection::Batch(dispatch)),
+                Ok(None) => router.route_with_body(&request).map(Selection::from),
+                Err(error) => Err(error),
+            }),
             RouteClaim::NoClaim => None,
             RouteClaim::DeferredRejection(error) => {
                 self.deferred.get_or_insert((self.index, error));
@@ -334,9 +344,9 @@ impl ProtocolRouting {
         selected
     }
 
-    fn dispatch(&mut self, selected: Result<OperationTarget, RoutingError>) -> State {
+    fn dispatch(&mut self, selected: Result<Selection, RoutingError>) -> State {
         match selected {
-            Ok(selected) => {
+            Ok(Selection::Operation(selected)) => {
                 let probe = std::mem::replace(&mut self.probe, Request::new(()));
                 State::Handling {
                     future: self.service.handle(
@@ -346,10 +356,120 @@ impl ProtocolRouting {
                     ),
                 }
             }
+            Ok(Selection::Batch(dispatch)) => {
+                // The items carry their own bodies (slices of the envelope keep what they need
+                // alive); neither the parent's body nor the envelope itself is dispatched.
+                self.body = None;
+                self.collected = None;
+                tracing::debug!(
+                    protocol = %self.service.state.protocols[self.index].protocol.protocol_id(),
+                    items = dispatch.items.len(),
+                    max_in_flight = dispatch.max_in_flight.get(),
+                    "dispatching batch"
+                );
+                State::Batching {
+                    batch: Batch::new(dispatch),
+                }
+            }
             Err(error) => State::Rejected {
                 response: Some(self.service.reject(self.index, error)),
             },
         }
+    }
+}
+
+/// What a definite claim selected: one operation, or a batch of them.
+enum Selection {
+    Operation(OperationTarget),
+    Batch(BatchDispatch),
+}
+
+impl From<OperationTarget> for Selection {
+    fn from(selected: OperationTarget) -> Self {
+        Self::Operation(selected)
+    }
+}
+
+/// A [`BatchDispatch`] in progress: the items not yet started, the live handler futures (at most
+/// `max_in_flight`) and the responses by index. The dispatch contract is documented on
+/// [`BatchDispatch`].
+struct Batch {
+    /// The items not yet started, with their indexes, in index order.
+    pending: std::iter::Enumerate<std::vec::IntoIter<BatchItem>>,
+    /// The live handler futures, each tagged with its item's index.
+    in_flight: FuturesUnordered<ItemHandling>,
+    responses: Vec<Option<Response<BoxBody>>>,
+    assemble: Option<BatchAssembler>,
+    max_in_flight: NonZeroUsize,
+}
+
+impl Batch {
+    fn new(dispatch: BatchDispatch) -> Self {
+        let BatchDispatch {
+            items,
+            assemble,
+            max_in_flight,
+        } = dispatch;
+        Self {
+            responses: std::iter::repeat_with(|| None).take(items.len()).collect(),
+            pending: items.into_iter().enumerate(),
+            in_flight: FuturesUnordered::new(),
+            assemble: Some(assemble),
+            max_in_flight,
+        }
+    }
+
+    /// Runs the items until every response is in, then starts assembly. `routing` is the claim
+    /// walk that dispatched the batch: its protocol index and service are the item's too.
+    fn poll(&mut self, routing: &ProtocolRouting, cx: &mut Context<'_>) -> Poll<State> {
+        loop {
+            // Fill the free slots in index order before polling, so items start in order and a
+            // completed item's slot is reused at once.
+            while self.in_flight.len() < self.max_in_flight.get() {
+                let Some((index, item)) = self.pending.next() else {
+                    break;
+                };
+                let request = item.request.map(crate::body::RequestBody::from_bytes);
+                self.in_flight.push(ItemHandling {
+                    index,
+                    future: routing.service.handle(item.target, routing.index, request),
+                });
+            }
+            match self.in_flight.poll_next_unpin(cx) {
+                Poll::Ready(Some((index, response))) => self.responses[index] = Some(response),
+                // Nothing live and, since the slots were just filled, nothing pending.
+                Poll::Ready(None) => {
+                    let responses = std::mem::take(&mut self.responses)
+                        .into_iter()
+                        .map(|response| response.expect("every item answers before assembly"))
+                        .collect();
+                    let assemble = self.assemble.take().expect("assembly starts once");
+                    return Poll::Ready(State::Assembling {
+                        future: assemble(responses),
+                    });
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// One item's handler future, tagged with the item's index so its response lands in place.
+    struct ItemHandling {
+        index: usize,
+        #[pin]
+        future: crate::routing::route::SyncRouteFuture<crate::body::RequestBody>,
+    }
+}
+
+impl Future for ItemHandling {
+    type Output = (usize, Response<BoxBody>);
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        let Ok(response) = std::task::ready!(this.future.poll(cx));
+        Poll::Ready((*this.index, response))
     }
 }
 
@@ -365,6 +485,14 @@ pin_project_lite::pin_project! {
         Handling {
             #[pin]
             future: crate::routing::route::SyncRouteFuture<crate::body::RequestBody>,
+        },
+        // Neither batch state pins anything: the handler futures live in a `FuturesUnordered`
+        // and the assembly future is boxed, so the routing future stays `Unpin`.
+        Batching {
+            batch: Batch,
+        },
+        Assembling {
+            future: AssembleFuture,
         },
         Rejected {
             response: Option<Response<BoxBody>>,
@@ -418,6 +546,19 @@ impl Future for MultiProtocolRoutingFuture {
                     this.inner.set(State::Done);
                     *this.routing = None;
                     return Poll::Ready(response);
+                }
+                StateProj::Batching { batch } => {
+                    let routing = this.routing.as_ref().expect("claim walk exists");
+                    let next = std::task::ready!(batch.poll(routing, cx));
+                    // Assembly owns everything it needs; the claim walk is over.
+                    *this.routing = None;
+                    next
+                }
+                StateProj::Assembling { future } => {
+                    let response = std::task::ready!(future.as_mut().poll(cx));
+                    this.inner.set(State::Done);
+                    *this.routing = None;
+                    return Poll::Ready(Ok(response));
                 }
                 StateProj::Rejected { response } => {
                     let response = response.take().expect("polled after completion");

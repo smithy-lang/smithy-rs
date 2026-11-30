@@ -22,9 +22,9 @@ pub use event_stream::InitialResponsePolicy;
 pub use modeled_error::HttpModeledError;
 pub(crate) use protocol::body_collection_rejection;
 pub use protocol::{
-    collect_request_body, BodyDirective, BodyRoutedProtocol, EventStreamFraming, MetadataRoutedProtocol,
-    ProtocolBuildContext, ProtocolFactory, ProtocolOrder, ProtocolRegistration, ProtocolRegistry,
-    RequestBodyCollectionError, ServerProtocol, SharedServerProtocol,
+    collect_request_body, AssembleFuture, BodyDirective, BodyRoutedProtocol, EventStreamFraming,
+    MetadataRoutedProtocol, ProtocolBuildContext, ProtocolFactory, ProtocolOrder, ProtocolRegistration,
+    ProtocolRegistry, RequestBodyCollectionError, ServerProtocol, SharedServerProtocol,
 };
 
 pub use service::{OperationSchema, ServiceSchema};

@@ -65,6 +65,10 @@ pub use registry::{ProtocolBuildContext, ProtocolFactory, ProtocolOrder, Protoco
 
 use super::{DeserializeError, HttpModeledError};
 
+/// The future a [`BatchAssembler`](crate::schema::routing::BatchAssembler) returns: the combined
+/// response of a batch dispatch, once the item responses have been read.
+pub type AssembleFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send + 'static>>;
+
 /// Shared, erased server protocol selected by routing.
 ///
 /// Wraps one of the routing kinds — [`metadata_routed`](Self::metadata_routed) or
