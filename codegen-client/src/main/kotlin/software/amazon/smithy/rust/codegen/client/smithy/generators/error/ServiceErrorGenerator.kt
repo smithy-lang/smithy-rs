@@ -87,7 +87,7 @@ class ServiceErrorGenerator(
             renderImplDisplay()
             renderImplFromBuildError()
             renderImplProvideErrorMetadata()
-            // Every operation error converts into service::Error, here or in the submodules below.
+            // Every operation error converts into service::Error, here or in its own module below.
             if (!splitConversions) {
                 operations.forEach { operationShape ->
                     renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
@@ -140,19 +140,13 @@ class ServiceErrorGenerator(
             writeCustomizations(customizations, ErrorSection.ServiceErrorAdditionalTraitImpls(allErrors))
         }
         if (splitConversions) {
-            // `From` impls apply crate-wide wherever they are written, and these submodules are
-            // private and never re-exported, so the crate's API is unchanged. `use super::Error`
-            // lets each impl name `Error` unqualified, as it does inline. One module per operation,
-            // reusing that operation's module name, so a new operation adds a file and a `mod` line
-            // rather than reshuffling existing ones.
+            // A `From` impl applies crate-wide wherever it is written, so moving these leaves the
+            // crate's API unchanged. Each one goes to the module that already declares the
+            // operation error it converts, which adds no new files and leaves `error_meta` with no
+            // `mod` declarations to carry.
             operations.forEach { operationShape ->
-                val conversionModule =
-                    RustModule.private(
-                        symbolProvider.moduleForOperationError(operationShape).name,
-                        parent = errorMeta,
-                    )
-                crate.withModule(conversionModule) {
-                    rust("use super::Error;")
+                crate.withModule(symbolProvider.moduleForOperationError(operationShape)) {
+                    rust("use crate::Error;")
                     renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
                 }
             }
