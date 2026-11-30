@@ -8,13 +8,11 @@ package software.amazon.smithy.rustsdk
 import org.junit.jupiter.api.Test
 import software.amazon.smithy.model.Model
 import software.amazon.smithy.rust.codegen.client.smithy.customize.ClientCodegenDecorator
-import software.amazon.smithy.rust.codegen.core.rustlang.Feature
-import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
-import software.amazon.smithy.rust.codegen.core.smithy.RustCrate
 import software.amazon.smithy.rust.codegen.core.testutil.asSmithyModel
-import software.amazon.smithy.rust.codegen.core.testutil.integrationTest
 import software.amazon.smithy.rustsdk.customize.dsql.DsqlDecorator
 import software.amazon.smithy.rustsdk.customize.rds.RdsDecorator
+import kotlin.io.path.exists
+import kotlin.io.path.readText
 
 /**
  * These inlineables have `#[cfg(test)]` modules using `#[tokio::test]`, so they need to declare tokio
@@ -107,42 +105,43 @@ internal class InlineableTestDependenciesTest {
         private val plainModel = model()
     }
 
-    /**
-     * `http_request_checksum` refers to `crate::presigning::PresigningMarker`, which these models
-     * don't wire up. Naming the type in a comment is enough to pull the inlineable in, and it needs
-     * the `http-1x` and `http-02x` features alongside it: `presigning.rs` is `#[cfg]`-gated on
-     * `http-02x` for the deprecated http 0.2.x conversions. `AwsPresigningDecorator` normally
-     * declares both, but only when the model has presignable shapes.
-     */
-    private fun withPresigning(): (Any, RustCrate) -> Unit =
-        { _, rustCrate ->
-            rustCrate.mergeFeature(Feature("http-1x", default = false, listOf("aws-smithy-runtime-api/http-1x")))
-            rustCrate.mergeFeature(
-                Feature("http-02x", default = false, listOf("dep:http", "aws-smithy-runtime-api/http-02x")),
-            )
-            rustCrate.integrationTest("presigning_marker") {
-                rustTemplate(
-                    "//#{PresigningMarker};",
-                    "PresigningMarker" to AwsRuntimeType.presigning().resolve("PresigningMarker"),
-                )
-            }
-        }
-
     private fun assertCargoTestBuilds(
         model: Model,
         decorators: List<ClientCodegenDecorator> = listOf(),
-        needsPresigning: Boolean = false,
     ) {
-        awsSdkIntegrationTest(model, additionalDecorators = decorators) { ctx, rustCrate ->
-            if (needsPresigning) {
-                withPresigning()(ctx, rustCrate)
-            }
-        }
+        awsSdkIntegrationTest(model, additionalDecorators = decorators)
     }
 
     @Test
     fun httpRequestAndResponseChecksumInlineables() {
-        assertCargoTestBuilds(checksumModel, needsPresigning = true)
+        assertCargoTestBuilds(checksumModel)
+    }
+
+    /**
+     * The checksum interceptors read `PresigningMarker` from the config bag. It used to live in the
+     * `presigning` module, whose deprecated `*_http_02x_request` methods are `#[cfg]`-gated on the
+     * `http-02x` feature that `AwsPresigningDecorator` declares only for presignable services. A
+     * service with checksum operations and no presignable ones therefore got the cfg without the
+     * feature, which `-D warnings` rejects as `unexpected_cfgs`.
+     *
+     * The marker now has its own module, so the checksum path no longer reaches `presigning`.
+     */
+    @Test
+    fun `a checksum service without presignable operations stays off the presigning module`() {
+        val crate = awsSdkIntegrationTest(checksumModel)
+        val cargoToml = crate.resolve("Cargo.toml").readText()
+
+        assert(crate.resolve("src/presigning_marker.rs").exists()) {
+            "The checksum interceptors need `PresigningMarker`, so its module must be generated."
+        }
+        assert(!crate.resolve("src/presigning.rs").exists()) {
+            "No presignable operation, so `presigning.rs` and its http 0.2.x gates must not be generated."
+        }
+        // Declaring the feature is not an alternative fix: it names `dep:http`, which only
+        // `presigning.rs` brings in, so a manifest declaring it here would be invalid.
+        assert(!cargoToml.contains("http-02x")) {
+            "A service with no presignable operation must not declare `http-02x`.\n$cargoToml"
+        }
     }
 
     @Test

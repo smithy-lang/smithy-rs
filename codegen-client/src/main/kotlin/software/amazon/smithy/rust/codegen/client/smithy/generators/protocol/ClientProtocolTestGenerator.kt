@@ -137,6 +137,10 @@ class ClientProtocolTestGenerator(
 
     private val rc = codegenContext.runtimeConfig
 
+    private val protocolTestHelpers = CargoDependency.smithyProtocolTestHelpersForHttpVersion(rc).toType()
+
+    override fun protocolTestHelper(name: String): RT = protocolTestHelpers.resolve(name)
+
     private val inputShape = operationShape.inputShape(codegenContext.model)
     private val outputShape = operationShape.outputShape(codegenContext.model)
 
@@ -311,9 +315,9 @@ class ClientProtocolTestGenerator(
             """,
             "ConfigBag" to RT.configBag(rc),
             "copy_from_slice" to RT.Bytes.resolve("copy_from_slice"),
-            "decode_body_data" to RT.protocolTest(rc, "decode_body_data"),
+            "decode_body_data" to protocolTestHelper("decode_body_data"),
             "DeserializeResponse" to RT.smithyRuntimeApiClient(rc).resolve("client::ser_de::DeserializeResponse"),
-            "MediaType" to RT.protocolTest(rc, "MediaType"),
+            "MediaType" to protocolTestHelper("MediaType"),
             "Operation" to codegenContext.symbolProvider.toSymbol(operationShape),
             "RuntimePlugin" to RT.runtimePlugin(rc),
             "SdkBody" to RT.sdkBody(rc),
@@ -368,7 +372,7 @@ class ClientProtocolTestGenerator(
             } else {
                 when (codegenContext.model.expectShape(member.target)) {
                     is DoubleShape, is FloatShape -> {
-                        addUseImports(RT.protocolTest(rc, "FloatEquals").toSymbol())
+                        addUseImports(protocolTestHelper("FloatEquals").toSymbol())
                         rust(
                             """
                             assert!(parsed.$memberName.float_equals(&expected_output.$memberName),
@@ -459,8 +463,8 @@ class ClientProtocolTestGenerator(
                     "#T(body, ${
                         rustWriter.escape(body).dq()
                     }, #T::from(${(mediaType ?: "unknown").dq()}))",
-                    RT.protocolTest(rc, "validate_body"),
-                    RT.protocolTest(rc, "MediaType"),
+                    protocolTestHelper("validate_body"),
+                    protocolTestHelper("MediaType"),
                 )
             }
         }
