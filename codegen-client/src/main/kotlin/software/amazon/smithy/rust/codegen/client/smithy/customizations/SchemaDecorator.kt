@@ -48,7 +48,10 @@ object SchemaSerdeAllowlist {
      */
     private val allowedProtocols: Set<ShapeId> =
         setOf(
+            AwsJson1_0Trait.ID,
             AwsJson1_1Trait.ID,
+            RestJson1Trait.ID,
+            Rpcv2CborTrait.ID,
         )
 
     /**
@@ -61,89 +64,6 @@ object SchemaSerdeAllowlist {
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(
-            // awsJson1_0 phased rollout
-            "com.amazonaws.swf",
-            "com.amazonaws.opensearchserverless",
-            "com.amazonaws.proton",
-            "com.amazonaws.cloudcontrol",
-            "com.amazonaws.paymentcryptography",
-            "com.amazonaws.sfn",
-            "com.amazonaws.apprunner",
-            // Phase 5
-            "com.amazonaws.sqs",
-            "com.amazonaws.dynamodb",
-            // rpcv2Cbor phased rollout
-            "com.amazonaws.marketplaceentitlementservice",
-            "com.amazonaws.cloudwatch",
-            // Phase 3
-            "com.amazonaws.appstream",
-            "com.amazonaws.pi",
-            "com.amazonaws.translate",
-            // restJson1 phased rollout
-            "com.amazonaws.wisdom",
-            "com.amazonaws.cleanrooms",
-            "com.amazonaws.glacier",
-            "com.amazonaws.mediapackage",
-            "com.amazonaws.networkmanager",
-            "com.amazonaws.neptunegraph",
-            "com.amazonaws.securitylake",
-            "com.amazonaws.marketplacecatalog",
-            "com.amazonaws.iot",
-            "com.amazonaws.outposts",
-            "com.amazonaws.managedblockchainquery",
-            "com.amazonaws.mediaconnect",
-            "com.amazonaws.vpclattice",
-            "com.amazonaws.grafana",
-            "com.amazonaws.lexruntimev2",
-            "com.amazonaws.ivs",
-            "com.amazonaws.amp",
-            "com.amazonaws.schemas",
-            "com.amazonaws.connectcases",
-            "com.amazonaws.medialive",
-            "com.amazonaws.ram",
-            "com.amazonaws.accessanalyzer",
-            "com.amazonaws.signer",
-            "com.amazonaws.lexmodelsv2",
-            "com.amazonaws.imagebuilder",
-            "com.amazonaws.emrcontainers",
-            "com.amazonaws.mediaconvert",
-            "com.amazonaws.quicksight",
-            "com.amazonaws.pipes",
-            "com.amazonaws.drs",
-            "com.amazonaws.guardduty",
-            "com.amazonaws.inspector2",
-            "com.amazonaws.pinpoint",
-            "com.amazonaws.appsync",
-            "com.amazonaws.groundstation",
-            "com.amazonaws.resourcegroups",
-            "com.amazonaws.bedrockagent",
-            "com.amazonaws.transcribestreaming",
-            "com.amazonaws.bedrockagentruntime",
-            "com.amazonaws.ssooidc",
-            "com.amazonaws.connect",
-            "com.amazonaws.mq",
-            "com.amazonaws.amplify",
-            "com.amazonaws.fis",
-            "com.amazonaws.bedrock",
-            "com.amazonaws.appconfig",
-            "com.amazonaws.securityhub",
-            "com.amazonaws.account",
-            "com.amazonaws.batch",
-            "com.amazonaws.iotdataplane",
-            "com.amazonaws.appmesh",
-            "com.amazonaws.elasticsearchservice",
-            "com.amazonaws.greengrass",
-            "com.amazonaws.bedrockruntime",
-            "com.amazonaws.dsql",
-            "com.amazonaws.backup",
-            "com.amazonaws.codeguruprofiler",
-            "com.amazonaws.kafka",
-            "com.amazonaws.apigateway",
-            // Phase 5
-            "com.amazonaws.apigatewayv2",
-            "com.amazonaws.lambda",
-            "com.amazonaws.resourceexplorer2",
-            "com.amazonaws.eks",
             // restXml phased rollout
             // Phase 1
             "com.amazonaws.cloudfront",
@@ -153,24 +73,13 @@ object SchemaSerdeAllowlist {
             // Dedicated fixture namespace for the example client with runtime protocol selection.
             "smithy.rust.codegen.test.multiprotocol",
             // Test model namespaces, listed explicitly until protocols are fully enabled.
-            // restJson1
-            "aws.protocoltests.restjson",
-            "com.amazonaws.ebs",
-            "com.amazonaws.simple",
-            "com.amazonaws.bignumbers",
-            // awsJson1_0
-            "aws.protocoltests.json10",
             // restXml
             "aws.protocoltests.restxml",
             "aws.protocoltests.restxml.xmlns",
             "aws.protocoltests.restxmlunwrapped",
-            // rpcv2Cbor
-            "smithy.protocoltests.rpcv2Cbor",
-            "aws.protocoltests.rpcv2cbor",
-            // Namespaces holding services on more than one protocol — uncommenting enables all
-            // of them, not just the one being rolled out:
-            "aws.protocoltests.misc",
-            "com.aws.example",
+            // Holds awsJson1_1 and awsJson1_0 services, which their protocol entries cover, and
+            // the restXml service `RequiredValueXml` in
+            // `codegen-client-test/model/error-correction-nullability-test.smithy`.
             "aws.protocoltests.json",
         )
 
