@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 use tracing::{info, warn};
 
 #[derive(Parser, Debug)]
-pub struct YankArgs {
+pub struct YankSelectedArgs {
     /// Versions to yank, as `name@version`, in the order to yank them.
     #[clap(required = true)]
     crates: Vec<CrateVersion>,
@@ -183,7 +183,7 @@ where
     Ok(dependents)
 }
 
-pub async fn subcommand_yank(args: &YankArgs) -> Result<()> {
+pub async fn subcommand_yank_selected(args: &YankSelectedArgs) -> Result<()> {
     cargo::confirm_installed_on_path()?;
     let (index, index_url) = match &args.registry {
         Some(name) => {
@@ -229,7 +229,7 @@ fn index_url_var(name: &str) -> String {
     )
 }
 
-async fn run(registry: &impl Registry, args: &YankArgs, interactive: bool) -> Result<()> {
+async fn run(registry: &impl Registry, args: &YankSelectedArgs, interactive: bool) -> Result<()> {
     let want_yanked = !args.undo;
     // Look every version up first, so a typo stops the run before anything is yanked.
     let mut todo = Vec::new();
@@ -697,8 +697,8 @@ mod tests {
         }
     }
 
-    fn args(crates: &[&str]) -> YankArgs {
-        YankArgs {
+    fn args(crates: &[&str]) -> YankSelectedArgs {
+        YankSelectedArgs {
             crates: crates.iter().map(|c| c.parse().unwrap()).collect(),
             dry_run: false,
             skip_confirmation: true,
@@ -880,8 +880,14 @@ mod tests {
 
     #[test]
     fn parses_the_command_line() {
-        let args =
-            YankArgs::try_parse_from(["yank", "-y", "--undo", "a@1.0.0", "b@2.0.0"]).unwrap();
+        let args = YankSelectedArgs::try_parse_from([
+            "yank-selected",
+            "-y",
+            "--undo",
+            "a@1.0.0",
+            "b@2.0.0",
+        ])
+        .unwrap();
         assert!(
             args.skip_confirmation && args.undo && !args.dry_run && !args.skip_dependents_check
         );
@@ -893,31 +899,37 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(
-            YankArgs::try_parse_from(["yank", "--dry-run", "a@1.0.0"])
+            YankSelectedArgs::try_parse_from(["yank-selected", "--dry-run", "a@1.0.0"])
                 .unwrap()
                 .dry_run
         );
         assert!(
-            YankArgs::try_parse_from(["yank", "--skip-dependents-check", "a@1.0.0"])
-                .unwrap()
-                .skip_dependents_check
+            YankSelectedArgs::try_parse_from([
+                "yank-selected",
+                "--skip-dependents-check",
+                "a@1.0.0"
+            ])
+            .unwrap()
+            .skip_dependents_check
         );
         assert_eq!(
             Some("mock"),
-            YankArgs::try_parse_from(["yank", "--registry", "mock", "a@1.0.0"])
+            YankSelectedArgs::try_parse_from(["yank-selected", "--registry", "mock", "a@1.0.0"])
                 .unwrap()
                 .registry
                 .as_deref()
         );
         assert_eq!(
             None,
-            YankArgs::try_parse_from(["yank", "a@1.0.0"])
+            YankSelectedArgs::try_parse_from(["yank-selected", "a@1.0.0"])
                 .unwrap()
                 .registry
         );
         // A version list is required, and every entry must be name@version.
-        assert!(YankArgs::try_parse_from(["yank", "-y"]).is_err());
-        assert!(YankArgs::try_parse_from(["yank", "-y", "aws-smithy-types"]).is_err());
+        assert!(YankSelectedArgs::try_parse_from(["yank-selected", "-y"]).is_err());
+        assert!(
+            YankSelectedArgs::try_parse_from(["yank-selected", "-y", "aws-smithy-types"]).is_err()
+        );
     }
 
     #[test]
