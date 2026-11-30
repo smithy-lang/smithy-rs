@@ -30,7 +30,7 @@ smithy-rs-tool-common = { version = "0.1", path = "../../ci-build/smithy-rs-tool
 tokio = { version = "1.20.1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.15", features = ["env-filter", "fmt"] }
-zip = { version = "0.6.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 pretty_assertions = "1.3"
