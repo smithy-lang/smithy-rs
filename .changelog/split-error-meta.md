@@ -1,7 +1,7 @@
 ---
 applies_to: ["client", "aws-sdk-rust"]
 authors: ["yychen23"]
-references: ["smithy-rs#5074"]
+references: []
 breaking: false
 new_feature: false
 bug_fix: false
