@@ -70,9 +70,11 @@ class ServiceErrorGenerator(
     /**
      * Operations a service may have before its per-operation `From` impls move out of `error_meta`.
      *
-     * Each operation contributes two `From` impls, so a service with enough of them makes
-     * `error_meta.rs` big enough to trip CI's 1 MiB generated-file size check. Services at or below
-     * this many operations keep the single-file layout, leaving their output unchanged.
+     * Each operation contributes two `From` impls, so a large service pushes `error_meta.rs` past
+     * CI's 1 MiB generated-file check. The threshold sits well below where that happens because an
+     * operation's contribution scales with how many errors it declares, and the most error-dense
+     * services reach the limit with far fewer operations than the sparsest. At or below the
+     * threshold, generated output is unchanged.
      */
     private val maxInlineOperations = 250
 
@@ -85,8 +87,7 @@ class ServiceErrorGenerator(
             renderImplDisplay()
             renderImplFromBuildError()
             renderImplProvideErrorMetadata()
-            // Every operation error can be converted into service::Error, either here or, for a
-            // service over `maxInlineOperations`, in the submodules written below.
+            // Every operation error converts into service::Error, here or in the submodules below.
             if (!splitConversions) {
                 operations.forEach { operationShape ->
                     renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
@@ -141,10 +142,9 @@ class ServiceErrorGenerator(
         if (splitConversions) {
             // `From` impls apply crate-wide wherever they are written, and these submodules are
             // private and never re-exported, so the crate's API is unchanged. `use super::Error`
-            // lets each impl name `Error` unqualified, exactly as it does inline.
-            //
-            // One module per operation, borrowing that operation's own module name, so a model
-            // that gains an operation gains a file and leaves every other one untouched.
+            // lets each impl name `Error` unqualified, as it does inline. One module per operation,
+            // reusing that operation's module name, so a new operation adds a file and a `mod` line
+            // rather than reshuffling existing ones.
             operations.forEach { operationShape ->
                 val conversionModule =
                     RustModule.private(
