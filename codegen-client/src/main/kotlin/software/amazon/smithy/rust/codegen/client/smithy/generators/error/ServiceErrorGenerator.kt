@@ -67,16 +67,30 @@ class ServiceErrorGenerator(
 
     private val sdkError = RuntimeType.sdkError(codegenContext.runtimeConfig)
 
+    /**
+     * Operations a service may have before its per-operation `From` impls move out of `error_meta`.
+     *
+     * Each operation contributes two `From` impls, so a service with enough of them makes
+     * `error_meta.rs` big enough to trip CI's 1 MiB generated-file size check. Services at or below
+     * this many operations keep the single-file layout, leaving their output unchanged.
+     */
+    private val maxInlineOperations = 250
+
     fun render(crate: RustCrate) {
-        crate.withModule(RustModule.private("error_meta")) {
+        val errorMeta = RustModule.private("error_meta")
+        val splitConversions = operations.size > maxInlineOperations
+
+        crate.withModule(errorMeta) {
             renderDefinition()
             renderImplDisplay()
             renderImplFromBuildError()
             renderImplProvideErrorMetadata()
-            // Every operation error can be converted into service::Error
-            operations.forEach { operationShape ->
-                // operation errors
-                renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
+            // Every operation error can be converted into service::Error, either here or, for a
+            // service over `maxInlineOperations`, in the submodules written below.
+            if (!splitConversions) {
+                operations.forEach { operationShape ->
+                    renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
+                }
             }
             // Every waiter error can be converted into service::Error
             if (operations.any { it.hasTrait<WaitableTrait>() }) {
@@ -123,6 +137,25 @@ class ServiceErrorGenerator(
                 }
             }
             writeCustomizations(customizations, ErrorSection.ServiceErrorAdditionalTraitImpls(allErrors))
+        }
+        if (splitConversions) {
+            // `From` impls apply crate-wide wherever they are written, and these submodules are
+            // private and never re-exported, so the crate's API is unchanged. `use super::Error`
+            // lets each impl name `Error` unqualified, exactly as it does inline.
+            //
+            // One module per operation, borrowing that operation's own module name, so a model
+            // that gains an operation gains a file and leaves every other one untouched.
+            operations.forEach { operationShape ->
+                val conversionModule =
+                    RustModule.private(
+                        symbolProvider.moduleForOperationError(operationShape).name,
+                        parent = errorMeta,
+                    )
+                crate.withModule(conversionModule) {
+                    rust("use super::Error;")
+                    renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
+                }
+            }
         }
         crate.lib { rust("pub use error_meta::Error;") }
     }
