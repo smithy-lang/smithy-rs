@@ -15,7 +15,7 @@
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
 use aws_smithy_types::body::SdkBody;
-use aws_smithy_types::config_bag::{Storable, StoreReplace};
+
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -197,12 +197,6 @@ impl Clone for PresignedRequest {
     }
 }
 
-// `AwsPresigningDecorator` declares the `http-02x` feature only for services with presignable
-// operations, but the checksum decorators pull this file in for any checksum operation to name
-// `PresigningMarker`. Such a crate has the cfg below without the feature, and the feature cannot
-// simply be declared everywhere: it names `dep:http`, and this file is what brings that optional
-// dependency in. The methods are correctly absent there, so only the lint is wrong.
-#[allow(unexpected_cfgs)]
 impl PresignedRequest {
     #[allow(dead_code)]
     pub(crate) fn new(inner: HttpRequest) -> Result<Self, BoxError> {
@@ -278,13 +272,4 @@ impl fmt::Debug for PresignedRequest {
             .field("headers", self.http_request.headers())
             .finish()
     }
-}
-
-/// A marker struct to be stored in the ConfigBag allowing other interceptors to know that
-/// the current request is Presigned
-#[derive(Debug)]
-pub(crate) struct PresigningMarker;
-
-impl Storable for PresigningMarker {
-    type Storer = StoreReplace<Self>;
 }

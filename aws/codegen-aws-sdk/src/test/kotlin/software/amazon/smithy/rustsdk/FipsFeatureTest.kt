@@ -6,7 +6,6 @@
 package software.amazon.smithy.rustsdk
 
 import org.junit.jupiter.api.Test
-import software.amazon.smithy.rust.codegen.core.rustlang.Feature
 import software.amazon.smithy.rust.codegen.core.testutil.asSmithyModel
 import kotlin.io.path.readText
 
@@ -86,22 +85,8 @@ internal class FipsFeatureTest {
         /** A service with no checksum operations, which never depends on `aws-smithy-checksums`. */
         private val plainModel = model()
 
-        /**
-         * Generates [checksumModel] and returns its `Cargo.toml`.
-         *
-         * The `http_request_checksum` inlineable refers to `crate::presigning`, whose deprecated
-         * http 0.2.x conversions are `#[cfg]`-gated on `http-02x`, and `AwsPresigningDecorator`
-         * declares that feature only for models with presignable shapes. See
-         * `InlineableTestDependenciesTest`. The plain model must *not* get these: with no
-         * presignable shape it has no `http` dependency for `dep:http` to name.
-         */
-        private fun checksumCargoToml() =
-            awsSdkIntegrationTest(checksumModel) { _, rustCrate ->
-                rustCrate.mergeFeature(Feature("http-1x", default = false, listOf("aws-smithy-runtime-api/http-1x")))
-                rustCrate.mergeFeature(
-                    Feature("http-02x", default = false, listOf("dep:http", "aws-smithy-runtime-api/http-02x")),
-                )
-            }.resolve("Cargo.toml").readText()
+        /** Generates [checksumModel] and returns its `Cargo.toml`. */
+        private fun checksumCargoToml() = awsSdkIntegrationTest(checksumModel).resolve("Cargo.toml").readText()
 
         /** Generates [plainModel] and returns its `Cargo.toml`. */
         private fun plainCargoToml() = awsSdkIntegrationTest(plainModel).resolve("Cargo.toml").readText()

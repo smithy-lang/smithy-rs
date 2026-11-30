@@ -39,6 +39,10 @@ private fun RuntimeConfig.awsInlineableHttpResponseChecksum() =
     RuntimeType.forInlineDependency(
         InlineAwsDependency.forRustFile(
             "http_response_checksum", visibility = Visibility.PUBCRATE,
+            // The interceptor checks for `PresigningMarker`, so the module defining it has to come
+            // along. Depending on it here rather than only naming the type in generated code keeps
+            // the file from going missing if that reference ever moves.
+            AwsRuntimeType.presigningMarkerDependency,
             CargoDependency.Bytes,
             CargoDependency.Tracing,
             CargoDependency.smithyChecksums(this),
@@ -212,7 +216,7 @@ class HttpResponseChecksumCustomization(
                                 CargoDependency.smithyTypes(codegenContext.runtimeConfig).toType()
                                     .resolve("checksum_config::ResponseChecksumValidation"),
                             "ConfigBag" to RuntimeType.configBag(codegenContext.runtimeConfig),
-                            "PresigningMarker" to AwsRuntimeType.presigning().resolve("PresigningMarker"),
+                            "PresigningMarker" to AwsRuntimeType.presigningMarker().resolve("PresigningMarker"),
                         )
                     }
                 }

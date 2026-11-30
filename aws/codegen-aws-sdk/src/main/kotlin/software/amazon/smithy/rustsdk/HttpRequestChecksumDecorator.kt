@@ -40,6 +40,10 @@ internal fun RuntimeConfig.awsInlineableHttpRequestChecksum() =
     RuntimeType.forInlineDependency(
         InlineAwsDependency.forRustFile(
             "http_request_checksum", visibility = Visibility.PUBCRATE,
+            // The interceptor checks for `PresigningMarker`, so the module defining it has to come
+            // along. Depending on it here rather than only naming the type in generated code keeps
+            // the file from going missing if that reference ever moves.
+            AwsRuntimeType.presigningMarkerDependency,
             CargoDependency.Bytes,
             CargoDependency.Http1x,
             CargoDependency.HttpBody1x,
@@ -269,7 +273,7 @@ class HttpRequestChecksumCustomization(
                                             codegenContext.model,
                                         ),
                                     ),
-                                "PresigningMarker" to AwsRuntimeType.presigning().resolve("PresigningMarker"),
+                                "PresigningMarker" to AwsRuntimeType.presigningMarker().resolve("PresigningMarker"),
                             )
                         }
                     }
