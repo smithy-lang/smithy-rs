@@ -413,8 +413,8 @@ data class CargoDependency(
         /**
          * [smithyProtocolTestHelpers] with the HTTP helpers matching [RuntimeConfig.httpVersion].
          *
-         * The crate defaults to `http-02x`, so an http 1.x build turns defaults off to keep http
-         * 0.2.x out of the generated crate's dev-dependency tree.
+         * The crate defaults to `http-02x`, so an http 1.x build turns defaults off; otherwise this
+         * dev-dependency pulls http 0.2.x into the generated crate's tree.
          */
         fun smithyProtocolTestHelpersForHttpVersion(runtimeConfig: RuntimeConfig) =
             when (runtimeConfig.httpVersion) {

@@ -49,10 +49,9 @@ class ServiceGenerator(
                 )
             serviceConfigGenerator.render(this)
 
-            // NOTE: `test-util` deliberately does not enable `aws-smithy-runtime/test-util`, which
-            // would pull a test-only closure (`aws-smithy-protocol-test`, `pretty_assertions`,
-            // `tracing-subscriber` and their dependencies) into the *normal* tree of anything built
-            // with `--features test-util`. Generated code and tests get those as dev-dependencies.
+            // NOTE: `test-util` deliberately does not enable `aws-smithy-runtime/test-util`: that would
+            // put test-only crates (`aws-smithy-protocol-test`, `pretty_assertions`, `tracing-subscriber`)
+            // in the *normal* tree. Generated tests declare the helpers they need as dev-dependencies.
             rustCrate.mergeFeature(TestUtilFeature.copy(deps = listOf()))
             if (codegenContext.settings.codegenConfig.includeLegacyClient) {
                 // `legacy-test-util` is a superset of `test-util`, matching the shape of

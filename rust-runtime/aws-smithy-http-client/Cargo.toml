@@ -90,6 +90,7 @@ s2n-tls = ["dep:s2n-tls", "dep:s2n-tls-hyper", "dep:s2n-tls-tokio", "default-cli
 aws-smithy-async = { path = "../aws-smithy-async" }
 aws-smithy-runtime-api = { path = "../aws-smithy-runtime-api", features = ["client"] }
 aws-smithy-types = { path = "../aws-smithy-types" }
+# Keep `default-features = false`: its `http-02x` default would put http 0.2.x in every `test-util` build.
 aws-smithy-protocol-test = { path = "../aws-smithy-protocol-test", optional = true, default-features = false }
 h2 = { version = "0.4.11", default-features = false }
 tokio = { version = "1.49", features = [] }
