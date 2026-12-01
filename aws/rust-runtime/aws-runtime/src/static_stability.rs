@@ -227,6 +227,9 @@ impl StaticStabilityCache {
 
         // The cache treats an `Ok` response that has expired by `now` as a failed refresh. It keeps
         // the cached credentials and applies the refresh backoff.
+        //
+        // The cache reads the rejected identity after the source call returns. If `invalidate`
+        // records a rejection during the call, the rejection applies to this refresh.
         let rejected = part.state.lock().unwrap().rejected.clone();
         let refreshed = resolved.and_then(|id| {
             let in_scope = eligible(&id);
@@ -1564,6 +1567,134 @@ mod tests {
         }
     }
 
+    // Holds a cache that is waiting on the source for an advisory refresh when a service rejects
+    // the cached credentials.
+    struct InFlightInvalidation {
+        cache: StaticStabilityCache,
+        resolver: SharedIdentityResolver,
+        components: RuntimeComponents,
+        cfg: ConfigBag,
+        time: TickAdvanceTime,
+        gate: Arc<tokio::sync::Notify>,
+        contacts: Arc<AtomicUsize>,
+        // Holds AKID-1. The service rejects these credentials.
+        served: Identity,
+    }
+
+    impl InFlightInvalidation {
+        // Caches AKID-1, which lasts 3600 seconds, and moves the clock to the advisory window at
+        // 3000 seconds. The next refresh returns `response`, and the one after returns AKID-3.
+        async fn new(response: Result<Identity, BoxError>) -> Self {
+            let (time, sleep) = tick_advance_time_and_sleep();
+            let components = RuntimeComponentsBuilder::for_tests()
+                .with_time_source(Some(time.clone()))
+                .with_sleep_impl(Some(sleep))
+                .build()
+                .unwrap();
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let contacts = Arc::new(AtomicUsize::new(0));
+            let resolver = SharedIdentityResolver::new(GatedSource {
+                gate: gate.clone(),
+                contacts: contacts.clone(),
+                results: Mutex::new(vec![
+                    Ok(identity(1, 3600, true)),
+                    response,
+                    Ok(identity(3, 10_000, true)),
+                ]),
+            });
+            let cache = StaticStabilityCache::new(None);
+            let cfg = ConfigBag::base();
+            gate.notify_one();
+            let served = cache
+                .resolve_cached_identity(resolver.clone(), &components, &cfg)
+                .await
+                .unwrap();
+            assert_eq!(id_of(&served), 1);
+            time.tick(Duration::from_secs(3000)).await;
+            Self {
+                cache,
+                resolver,
+                components,
+                cfg,
+                time,
+                gate,
+                contacts,
+                served,
+            }
+        }
+
+        async fn get(&self) -> (Result<Identity, BoxError>, bool) {
+            let before = self.contacts.load(Ordering::SeqCst);
+            let r = self
+                .cache
+                .resolve_cached_identity(self.resolver.clone(), &self.components, &self.cfg)
+                .await;
+            (r, self.contacts.load(Ordering::SeqCst) > before)
+        }
+
+        // Starts the advisory refresh and calls `invalidate` while the refresh waits on the
+        // source. Then the source answers. Returns the credentials that the refreshing caller
+        // receives.
+        async fn refresh_with_invalidation(&self) -> Identity {
+            let refresh = self.get();
+            let driver = async {
+                tokio::task::yield_now().await;
+                self.cache
+                    .invalidate(&self.served, &self.components, &self.cfg);
+                self.gate.notify_one();
+            };
+            let ((r, contacted), ()) = tokio::join!(refresh, driver);
+            assert!(contacted, "the advisory refresh called the source");
+            r.unwrap()
+        }
+
+        // Checks that the backoff after the failed refresh lasts 60 to 90 seconds.
+        async fn assert_short_backoff(&self) {
+            self.time.tick(Duration::from_secs(59)).await;
+            let (_, contacted) = self.get().await;
+            assert!(!contacted, "the backoff still applies at 59 seconds");
+
+            self.time.tick(Duration::from_secs(32)).await;
+            self.gate.notify_one();
+            let (r, contacted) = self.get().await;
+            assert!(contacted, "the backoff has ended at 91 seconds");
+            assert_eq!(id_of(&r.unwrap()), 3);
+        }
+    }
+
+    // `invalidate` runs while a refresh waits on the source. The source returns the rejected
+    // access key ID, so the refresh fails.
+    #[tokio::test]
+    async fn invalidate_during_refresh_rejects_same_key() {
+        let f = InFlightInvalidation::new(Ok(identity(1, 3600, true))).await;
+        assert_eq!(id_of(&f.refresh_with_invalidation().await), 1);
+        f.assert_short_backoff().await;
+    }
+
+    // `invalidate` runs while a refresh waits on the source. The source returns a different access
+    // key ID, so the refresh succeeds and the cache ignores the rejection.
+    #[tokio::test]
+    async fn invalidate_during_refresh_accepts_new_key() {
+        let f = InFlightInvalidation::new(Ok(identity(2, 7200, true))).await;
+        assert_eq!(id_of(&f.refresh_with_invalidation().await), 2);
+        assert!(
+            !f.cache.rate_limited(f.time.now()),
+            "no backoff after a success"
+        );
+        let (r, contacted) = f.get().await;
+        assert!(!contacted, "AKID-2 is valid and cached");
+        assert_eq!(id_of(&r.unwrap()), 2);
+    }
+
+    // `invalidate` runs while a refresh waits on the source. The source returns an error. The
+    // cache sets the 60 to 90 second backoff for credentials with no lifetime left.
+    #[tokio::test]
+    async fn invalidate_during_failed_refresh_uses_short_backoff() {
+        let f = InFlightInvalidation::new(Err("transient".into())).await;
+        assert_eq!(id_of(&f.refresh_with_invalidation().await), 1);
+        f.assert_short_backoff().await;
+    }
+
     fn source_expired() -> Result<Identity, BoxError> {
         Err(CredentialsError::source_expired("the SSO token has expired").into())
     }
@@ -1607,6 +1738,22 @@ mod tests {
         let served = h.get().await.0.unwrap();
         h.cache.invalidate(&served, &h.components, &h.config_bag);
         assert!(raised_non_recoverable(&h.get().await.0), "invalidated");
+    }
+
+    // `invalidate` runs while a refresh waits on the source, and the source returns a
+    // source-expired error. The rejection applies, so the error is non-recoverable.
+    #[tokio::test]
+    async fn invalidate_during_source_expired_refresh_is_non_recoverable() {
+        let f = InFlightInvalidation::new(source_expired()).await;
+        let refresh = f.get();
+        let driver = async {
+            tokio::task::yield_now().await;
+            f.cache.invalidate(&f.served, &f.components, &f.cfg);
+            f.gate.notify_one();
+        };
+        let ((r, contacted), ()) = tokio::join!(refresh, driver);
+        assert!(contacted);
+        assert!(raised_non_recoverable(&r), "{r:?}");
     }
 
     // A caller waiting on the initial fetch must not reuse an identity that a service rejected
