@@ -3,7 +3,9 @@
  *  SPDX-License-Identifier: Apache-2.0
  */
 
-// Copied from `rust-runtime/inlineable/src/endpoint_lib/partition.rs`.
+// Copied from `rust-runtime/inlineable/src/endpoint_lib/partition.rs`. The one change is that
+// the string getters of `Partition<'a>` return `&'a str`, so `aws.partition` can borrow the cached
+// partition data.
 
 //! Partition function to determine a partition for a given region
 //!
@@ -42,12 +44,12 @@ pub(crate) struct Partition<'a> {
 }
 
 #[allow(unused)]
-impl Partition<'_> {
-    pub(crate) fn name(&self) -> &str {
+impl<'a> Partition<'a> {
+    pub(crate) fn name(&self) -> &'a str {
         self.name
     }
 
-    pub(crate) fn dns_suffix(&self) -> &str {
+    pub(crate) fn dns_suffix(&self) -> &'a str {
         self.dns_suffix
     }
 
@@ -55,7 +57,7 @@ impl Partition<'_> {
         self.supports_fips
     }
 
-    pub(crate) fn dual_stack_dns_suffix(&self) -> &str {
+    pub(crate) fn dual_stack_dns_suffix(&self) -> &'a str {
         self.dual_stack_dns_suffix
     }
 
@@ -63,7 +65,7 @@ impl Partition<'_> {
         self.supports_dual_stack
     }
 
-    pub(crate) fn implicit_global_region(&self) -> &str {
+    pub(crate) fn implicit_global_region(&self) -> &'a str {
         self.implicit_global_region
     }
 }

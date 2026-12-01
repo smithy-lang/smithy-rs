@@ -30,7 +30,7 @@ fn model(name: &str) -> Model {
 
 fn rule_value(node: &Node) -> RuleValue {
     match node.value() {
-        NodeValue::String(value) => RuleValue::String(value.clone()),
+        NodeValue::String(value) => RuleValue::String(value.clone().into()),
         NodeValue::Bool(value) => RuleValue::Bool(*value),
         NodeValue::Array(items) => RuleValue::Array(items.iter().map(rule_value).collect()),
         other => panic!("an endpoint test parameter has an unexpected value: {other:?}"),
@@ -108,13 +108,20 @@ fn run(model: &Model, (resolver, parameters): &(DefaultResolver, Arc<[RuleParame
                     .get("properties")
                     .map(document)
                     .unwrap_or(Document::Object(HashMap::new()));
-                let actual_properties = Document::Object(
-                    endpoint
-                        .properties()
-                        .iter()
-                        .map(|(name, value)| (name.to_string(), value.clone()))
-                        .collect(),
-                );
+                let mut actual_properties: HashMap<String, Document> = endpoint
+                    .properties()
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.clone()))
+                    .collect();
+                // The typed auth schemes are the `authSchemes` property of the rules.
+                if !endpoint.auth_schemes().is_empty() {
+                    let schemes = endpoint.auth_schemes().iter();
+                    actual_properties.insert(
+                        "authSchemes".to_owned(),
+                        Document::Array(schemes.map(|scheme| scheme.as_document()).collect()),
+                    );
+                }
+                let actual_properties = Document::Object(actual_properties);
                 if endpoint.url() != url {
                     Some(format!("url `{}`, expected `{url}`", endpoint.url()))
                 } else if actual_headers != headers {

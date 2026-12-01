@@ -169,7 +169,7 @@ impl Intercept for EndpointParamsInterceptor {
             }
             let value = match value {
                 None | Some(Document::Null) => continue,
-                Some(Document::String(value)) => RuleValue::String(value.clone()),
+                Some(Document::String(value)) => RuleValue::String(value.clone().into()),
                 Some(Document::Bool(value)) => RuleValue::Bool(*value),
                 Some(_) => {
                     return Err(format!(

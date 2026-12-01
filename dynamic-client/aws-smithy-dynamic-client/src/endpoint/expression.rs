@@ -13,6 +13,7 @@ use super::value::{Path, RuleValue};
 use aws_smithy_lang::endpoint_rules::{
     Expression, ExpressionKind, Literal, PathSegment, TemplateSegment,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -102,7 +103,7 @@ impl Lower<'_> {
             Literal::Boolean(value) => Expr::RuleValue(RuleValue::Bool(*value)),
             Literal::Integer(value) => Expr::RuleValue(RuleValue::Integer(i64::from(*value))),
             Literal::String(template) => match template.as_static() {
-                Some(text) => Expr::RuleValue(RuleValue::String(text.to_owned())),
+                Some(text) => Expr::RuleValue(RuleValue::String(text.to_owned().into())),
                 None => Expr::Template(
                     template
                         .segments()
@@ -174,49 +175,70 @@ fn parse_path(text: &str) -> Result<Box<[Path]>, LowerError> {
     Ok(path.into())
 }
 
-// The slot values of one evaluation: the parameter values first, then the assigned values.
-pub(crate) struct Scope {
-    pub(crate) slots: Vec<Option<RuleValue>>,
+// The slot values of one evaluation: the parameter values first, then the assigned values. The
+// parameter values are borrowed from the call's params.
+pub(crate) struct Scope<'p> {
+    pub(crate) params: &'p [Option<RuleValue>],
+    pub(crate) assigned: Vec<Option<RuleValue>>,
 }
 
-impl Scope {
+impl Scope<'_> {
+    fn slot(&self, slot: usize) -> Option<&RuleValue> {
+        match slot.checked_sub(self.params.len()) {
+            Some(assigned) => self.assigned[assigned].as_ref(),
+            None => self.params[slot].as_ref(),
+        }
+    }
+
+    // Stores the value of an assigned slot.
+    pub(crate) fn assign(&mut self, slot: usize, value: RuleValue) {
+        self.assigned[slot - self.params.len()] = Some(value);
+    }
+
     pub(crate) fn string(&self, expr: &Expr) -> Option<String> {
-        match self.eval(expr)? {
-            RuleValue::String(value) => Some(value),
+        match self.eval(expr)?.into_owned() {
+            RuleValue::String(value) => Some(value.into_owned()),
             _ => None,
         }
     }
 
-    pub(crate) fn eval(&self, expr: &Expr) -> Option<RuleValue> {
+    // Evaluates `expr`. A literal, a reference, and a path into either are borrowed, so a
+    // condition that only reads a value copies nothing.
+    pub(crate) fn eval<'s>(&'s self, expr: &'s Expr) -> Option<Cow<'s, RuleValue>> {
         match expr {
-            Expr::RuleValue(value) => Some(value.clone()),
-            Expr::Reference(slot) => self.slots[*slot].clone(),
+            Expr::RuleValue(value) => Some(Cow::Borrowed(value)),
+            Expr::Reference(slot) => self.slot(*slot).map(Cow::Borrowed),
             Expr::Template(segments) => {
                 let mut text = String::new();
                 for segment in segments.iter() {
                     match segment {
                         Segment::Text(literal) => text.push_str(literal),
                         Segment::Reference { slot, path } => {
-                            let value = self.slots[*slot].as_ref()?.get(path)?;
+                            let value = self.slot(*slot)?.get(path)?;
                             text.push_str(value.as_str()?);
                         }
                     }
                 }
-                Some(RuleValue::String(text))
+                Some(Cow::Owned(RuleValue::String(text.into())))
             }
-            Expr::Record(fields) => Some(RuleValue::Record(
+            Expr::Record(fields) => Some(Cow::Owned(RuleValue::Record(
                 fields
                     .iter()
-                    .map(|(name, value)| Some((name.clone(), self.eval(value)?)))
+                    .map(|(name, value)| {
+                        Some((Cow::Owned(name.clone()), self.eval(value)?.into_owned()))
+                    })
                     .collect::<Option<_>>()?,
-            )),
-            Expr::Tuple(items) => Some(RuleValue::Array(
+            ))),
+            Expr::Tuple(items) => Some(Cow::Owned(RuleValue::Array(
                 items
                     .iter()
-                    .map(|item| self.eval(item))
+                    .map(|item| Some(self.eval(item)?.into_owned()))
                     .collect::<Option<_>>()?,
-            )),
-            Expr::GetAttr(value, path) => self.eval(value)?.get(path).cloned(),
+            ))),
+            Expr::GetAttr(value, path) => match self.eval(value)? {
+                Cow::Borrowed(value) => value.get(path).map(Cow::Borrowed),
+                Cow::Owned(value) => value.get(path).cloned().map(Cow::Owned),
+            },
             Expr::Call(function, arguments) => function.call(arguments.len(), &|index| {
                 arguments
                     .get(index)

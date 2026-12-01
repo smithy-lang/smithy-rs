@@ -10,13 +10,14 @@ use super::expression::{Expr, Lower, LowerError, Scope};
 use super::params::{Params, RuleParameter};
 #[cfg(feature = "aws")]
 use super::value::RuleValue;
-use aws_smithy_lang::endpoint_rules::{BddNode, BddRef, EndpointBdd, ResultKind};
+use arc_swap::ArcSwap;
+use aws_smithy_lang::endpoint_rules::{BddNode, BddRef, EndpointBdd, Literal, ResultKind};
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::endpoint::error::ResolveEndpointError;
 use aws_smithy_runtime_api::client::endpoint::{
     EndpointFuture, EndpointResolverParams, ResolveEndpoint,
 };
-use aws_smithy_types::endpoint::Endpoint;
+use aws_smithy_types::endpoint::{Endpoint, EndpointAuthScheme};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -32,8 +33,19 @@ enum Outcome {
         url: Expr,
         headers: Box<[(String, Box<[Expr]>)]>,
         properties: Box<[(String, Expr)]>,
+        // The schemes of the `authSchemes` property, when that property is a tuple of records.
+        // Each scheme becomes a typed `EndpointAuthScheme`, as in generated resolvers. A typed
+        // scheme stores its fields in a short `Vec`, which is cheaper to build than a `HashMap`.
+        auth_schemes: Box<[AuthScheme]>,
     },
     Error(Expr),
+}
+
+#[derive(Debug)]
+struct AuthScheme {
+    name: Expr,
+    // The fields other than `name`, sorted by name, as generated resolvers sort them.
+    fields: Box<[(String, Expr)]>,
 }
 
 #[derive(Debug)]
@@ -45,6 +57,9 @@ pub(crate) struct DefaultResolver {
     outcomes: Box<[Outcome]>,
     nodes: Box<[BddNode]>,
     root: BddRef,
+    // The params and endpoint of the last resolution, as generated resolvers keep them. A call
+    // with equal params gets a clone of that endpoint.
+    last: ArcSwap<Option<(Params, Endpoint)>>,
 }
 
 impl DefaultResolver {
@@ -58,9 +73,15 @@ impl DefaultResolver {
             .map(|(slot, parameter)| (parameter.name.clone(), slot))
             .collect();
         // Every assigned name gets a slot before any reference is lowered, because a condition
-        // can refer to a name that a condition earlier on the path assigns.
+        // can refer to a name that a condition earlier on the path assigns. An assigned name never
+        // shadows a parameter, as the Smithy rules type checker requires.
         for condition in bdd.conditions() {
             if let Some(name) = condition.assign() {
+                if slots.get(name).is_some_and(|slot| *slot < parameters.len()) {
+                    return Err(LowerError::Invalid(format!(
+                        "the condition assigns `{name}`, and `{name}` is a parameter"
+                    )));
+                }
                 let next = slots.len();
                 slots.entry(name.to_owned()).or_insert(next);
             }
@@ -80,23 +101,52 @@ impl DefaultResolver {
             .results()
             .iter()
             .map(|result| match result.kind() {
-                ResultKind::Endpoint(endpoint) => Ok(Outcome::Endpoint {
-                    url: lower.expression(endpoint.url())?,
-                    headers: endpoint
-                        .headers()
-                        .map(|(name, values)| {
-                            let values = values
-                                .iter()
-                                .map(|value| lower.expression(value))
-                                .collect::<Result<_, _>>()?;
-                            Ok((name.to_owned(), values))
-                        })
-                        .collect::<Result<_, LowerError>>()?,
-                    properties: endpoint
-                        .properties()
-                        .map(|(name, value)| Ok((name.to_owned(), lower.literal(value)?)))
-                        .collect::<Result<_, LowerError>>()?,
-                }),
+                ResultKind::Endpoint(endpoint) => {
+                    let mut auth_schemes = None;
+                    let mut properties = Vec::new();
+                    for (name, value) in endpoint.properties() {
+                        match (name, value) {
+                            ("authSchemes", Literal::Tuple(schemes)) => {
+                                auth_schemes = Some(
+                                    schemes
+                                        .iter()
+                                        .map(|scheme| auth_scheme(&lower, scheme))
+                                        .collect::<Option<Result<Box<[_]>, _>>>(),
+                                );
+                            }
+                            _ => properties.push((name.to_owned(), lower.literal(value)?)),
+                        }
+                    }
+                    // A scheme that is not a record with a name keeps the whole property as a
+                    // document.
+                    let auth_schemes = match auth_schemes {
+                        Some(Some(schemes)) => schemes?,
+                        Some(None) => {
+                            let (name, value) = endpoint
+                                .properties()
+                                .find(|(name, _)| *name == "authSchemes")
+                                .expect("the property was just read");
+                            properties.push((name.to_owned(), lower.literal(value)?));
+                            Box::default()
+                        }
+                        None => Box::default(),
+                    };
+                    Ok(Outcome::Endpoint {
+                        url: lower.expression(endpoint.url())?,
+                        headers: endpoint
+                            .headers()
+                            .map(|(name, values)| {
+                                let values = values
+                                    .iter()
+                                    .map(|value| lower.expression(value))
+                                    .collect::<Result<_, _>>()?;
+                                Ok((name.to_owned(), values))
+                            })
+                            .collect::<Result<_, LowerError>>()?,
+                        properties: properties.into(),
+                        auth_schemes,
+                    })
+                }
                 ResultKind::Error(message) => Ok(Outcome::Error(lower.expression(message)?)),
                 _ => Err(LowerError::Invalid("unknown result kind".to_owned())),
             })
@@ -108,6 +158,7 @@ impl DefaultResolver {
             outcomes,
             nodes: bdd.bdd().nodes().into(),
             root: bdd.bdd().root(),
+            last: ArcSwap::from_pointee(None),
         })
     }
 
@@ -122,9 +173,9 @@ impl DefaultResolver {
             }
         }
         let mut scope = Scope {
-            slots: params.values.clone(),
+            params: &params.values,
+            assigned: vec![None; self.slot_count - params.values.len()],
         };
-        scope.slots.resize(self.slot_count, None);
         let mut next = self.root;
         let outcome = loop {
             match next {
@@ -153,6 +204,7 @@ impl DefaultResolver {
                 url,
                 headers,
                 properties,
+                auth_schemes,
             }) => {
                 let url = scope
                     .string(url)
@@ -168,8 +220,21 @@ impl DefaultResolver {
                 }
                 for (name, value) in properties.iter() {
                     if let Some(value) = scope.eval(value) {
-                        endpoint = endpoint.property(name.clone(), value.into_document());
+                        endpoint =
+                            endpoint.property(name.clone(), value.into_owned().into_document());
                     }
+                }
+                for scheme in auth_schemes.iter() {
+                    let Some(name) = scope.string(&scheme.name) else {
+                        continue;
+                    };
+                    let mut typed = EndpointAuthScheme::with_capacity(name, scheme.fields.len());
+                    for (field, value) in scheme.fields.iter() {
+                        if let Some(value) = scope.eval(value) {
+                            typed = typed.put(field.clone(), value.into_owned().into_document());
+                        }
+                    }
+                    endpoint = endpoint.auth_scheme(typed);
                 }
                 Ok(endpoint.build())
             }
@@ -177,17 +242,45 @@ impl DefaultResolver {
     }
 }
 
+// Lowers one entry of an `authSchemes` tuple. Returns `None` when the entry is not a record with
+// a `name`.
+fn auth_scheme(lower: &Lower<'_>, scheme: &Literal) -> Option<Result<AuthScheme, LowerError>> {
+    let Literal::Record(fields) = scheme else {
+        return None;
+    };
+    let (_, name) = fields.iter().find(|(field, _)| field == "name")?;
+    let mut rest: Vec<_> = fields.iter().filter(|(field, _)| field != "name").collect();
+    rest.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let fields = rest
+        .into_iter()
+        .map(|(field, value)| Ok((field.clone(), lower.literal(value)?)))
+        .collect::<Result<_, LowerError>>();
+    Some(lower.literal(name).and_then(|name| {
+        Ok(AuthScheme {
+            name,
+            fields: fields?,
+        })
+    }))
+}
+
 // Evaluates a condition, and assigns its value when it has one. A condition holds when its value
 // is `true`, or is set and not a boolean.
-fn check(scope: &mut Scope, condition: &Condition) -> bool {
-    let value = scope.eval(&condition.call);
-    let holds = match &value {
-        Some(super::value::RuleValue::Bool(value)) => *value,
-        Some(_) => true,
-        None => false,
+fn check(scope: &mut Scope<'_>, condition: &Condition) -> bool {
+    let (holds, assigned) = {
+        let value = scope.eval(&condition.call);
+        let holds = match value.as_deref() {
+            Some(super::value::RuleValue::Bool(value)) => *value,
+            Some(_) => true,
+            None => false,
+        };
+        // Only an assigned value is copied, because the scope keeps it.
+        let assigned = condition
+            .assign
+            .and_then(|_| value.map(|value| value.into_owned()));
+        (holds, assigned)
     };
-    if let (Some(slot), Some(value)) = (condition.assign, value) {
-        scope.slots[slot] = Some(value);
+    if let (Some(slot), Some(value)) = (condition.assign, assigned) {
+        scope.assign(slot, value);
     }
     holds
 }
@@ -195,9 +288,21 @@ fn check(scope: &mut Scope, condition: &Condition) -> bool {
 impl ResolveEndpoint for DefaultResolver {
     fn resolve_endpoint<'a>(&'a self, params: &'a EndpointResolverParams) -> EndpointFuture<'a> {
         let result = match params.get::<Params>() {
-            Some(params) => self
-                .resolve(params)
-                .map_err(|message| ResolveEndpointError::message(message).into()),
+            Some(params) => {
+                if let Some((last, endpoint)) = self.last.load().as_ref() {
+                    if last == params {
+                        return EndpointFuture::ready(Ok(endpoint.clone()));
+                    }
+                }
+                match self.resolve(params) {
+                    Ok(endpoint) => {
+                        self.last
+                            .store(Arc::new(Some((params.clone(), endpoint.clone()))));
+                        Ok(endpoint)
+                    }
+                    Err(message) => Err(ResolveEndpointError::message(message).into()),
+                }
+            }
             None => Err(BoxError::from(
                 "the endpoint params are not the dynamic client's endpoint params",
             )),
@@ -228,7 +333,7 @@ impl ResolveEndpoint for DefaultResolver {
         if let (Some(account_id), Some(slot), Some(params)) =
             (account_id, slot, params.get_mut::<Params>())
         {
-            params.values[slot] = Some(RuleValue::String(account_id.as_str().to_owned()));
+            params.values[slot] = Some(RuleValue::String(account_id.as_str().to_owned().into()));
         }
         Ok(())
     }
@@ -320,7 +425,7 @@ mod tests {
     fn an_error_rule_gives_its_message() {
         let resolver = resolver(URL_RULES).unwrap();
         let params = Params {
-            values: vec![Some(RuleValue::String("bad host".to_owned()))],
+            values: vec![Some(RuleValue::String("bad host".to_owned().into()))],
         };
         assert_eq!(
             Err("no URL for bad host".to_owned()),

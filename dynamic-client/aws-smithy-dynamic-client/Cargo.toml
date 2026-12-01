@@ -26,6 +26,7 @@ default-https-client = ["aws-smithy-runtime/default-https-client"]
 rt-tokio = ["aws-smithy-async/rt-tokio", "aws-smithy-runtime/rt-tokio"]
 
 [dependencies]
+arc-swap = "1.9.5"
 aws-credential-types = { path = "../../aws/rust-runtime/aws-credential-types", optional = true }
 aws-runtime = { path = "../../aws/rust-runtime/aws-runtime", optional = true }
 aws-types = { path = "../../aws/rust-runtime/aws-types", optional = true }

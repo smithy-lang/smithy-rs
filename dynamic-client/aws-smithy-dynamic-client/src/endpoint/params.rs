@@ -69,7 +69,7 @@ impl RuleParameter {
 }
 
 // The endpoint parameter values of one call, in the order of the rules' parameters.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Params {
     pub(crate) values: Vec<Option<RuleValue>>,
 }
@@ -97,11 +97,11 @@ impl Params {
             let value = match parameter.built_in.as_deref() {
                 Some("SDK::Endpoint") => cfg
                     .load::<EndpointUrl>()
-                    .map(|url| RuleValue::String(url.0.clone())),
+                    .map(|url| RuleValue::String(url.0.clone().into())),
                 #[cfg(feature = "aws")]
                 Some("AWS::Region") => cfg
                     .load::<Region>()
-                    .map(|region| RuleValue::String(region.as_ref().to_owned())),
+                    .map(|region| RuleValue::String(region.as_ref().to_owned().into())),
                 #[cfg(feature = "aws")]
                 Some("AWS::UseFIPS") => cfg.load::<UseFips>().map(|v| RuleValue::Bool(v.0)),
                 #[cfg(feature = "aws")]
@@ -114,7 +114,8 @@ impl Params {
                     cfg.load::<AccountIdEndpointMode>()
                         .cloned()
                         .unwrap_or_default()
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 )),
                 _ => None,
             };
@@ -162,14 +163,18 @@ impl Params {
             self.values[slot] = match (value, parameter.kind) {
                 (None, _) => parameter.default.clone(),
                 (Some(EndpointParamValue::String(value)), ParameterType::String) => {
-                    Some(RuleValue::String(value.to_owned()))
+                    Some(RuleValue::String(value.to_owned().into()))
                 }
                 (Some(EndpointParamValue::Bool(value)), ParameterType::Boolean) => {
                     Some(RuleValue::Bool(value))
                 }
                 (Some(EndpointParamValue::StringArray(values)), ParameterType::StringArray) => {
                     Some(RuleValue::Array(
-                        values.iter().cloned().map(RuleValue::String).collect(),
+                        values
+                            .iter()
+                            .cloned()
+                            .map(|value| RuleValue::String(value.into()))
+                            .collect(),
                     ))
                 }
                 (Some(_), kind) => return Err(error(EndpointParamsErrorKind::WrongType { kind })),

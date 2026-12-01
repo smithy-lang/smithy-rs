@@ -9,15 +9,18 @@
 
 use aws_smithy_lang::endpoint_rules::ParameterValue;
 use aws_smithy_types::{Document, Number};
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RuleValue {
-    String(String),
+    // A string. It is borrowed when it comes from static data, such as the partitions file.
+    String(Cow<'static, str>),
     Bool(bool),
     Integer(i64),
     Array(Vec<RuleValue>),
-    // The fields of a record, such as the result of `aws.partition`, in their declared order.
-    Record(Vec<(String, RuleValue)>),
+    // The fields of a record, such as the result of `aws.partition`, in their declared order. The
+    // field names of a function's record are static, so building the record copies no names.
+    Record(Vec<(Cow<'static, str>, RuleValue)>),
 }
 
 // A step of a path into a value, as `getAttr` and `{Name#path}` read it.
@@ -31,11 +34,15 @@ pub(crate) enum Path {
 impl From<&ParameterValue> for RuleValue {
     fn from(value: &ParameterValue) -> Self {
         match value {
-            ParameterValue::String(value) => RuleValue::String(value.clone()),
+            ParameterValue::String(value) => RuleValue::String(value.clone().into()),
             ParameterValue::Boolean(value) => RuleValue::Bool(*value),
-            ParameterValue::StringArray(values) => {
-                RuleValue::Array(values.iter().cloned().map(RuleValue::String).collect())
-            }
+            ParameterValue::StringArray(values) => RuleValue::Array(
+                values
+                    .iter()
+                    .cloned()
+                    .map(|value| RuleValue::String(value.into()))
+                    .collect(),
+            ),
             _ => unreachable!("the parameter value kinds are string, boolean, and string array"),
         }
     }
@@ -44,7 +51,7 @@ impl From<&ParameterValue> for RuleValue {
 impl RuleValue {
     pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
-            RuleValue::String(value) => Some(value),
+            RuleValue::String(value) => Some(value.as_ref()),
             _ => None,
         }
     }
@@ -83,7 +90,7 @@ impl RuleValue {
 
     pub(crate) fn into_document(self) -> Document {
         match self {
-            RuleValue::String(value) => Document::String(value),
+            RuleValue::String(value) => Document::String(value.into_owned()),
             RuleValue::Bool(value) => Document::Bool(value),
             RuleValue::Integer(value) if value < 0 => Document::Number(Number::NegInt(value)),
             RuleValue::Integer(value) => Document::Number(Number::PosInt(value as u64)),
@@ -93,7 +100,7 @@ impl RuleValue {
             RuleValue::Record(fields) => Document::Object(
                 fields
                     .into_iter()
-                    .map(|(name, value)| (name, value.into_document()))
+                    .map(|(name, value)| (name.into_owned(), value.into_document()))
                     .collect(),
             ),
         }
@@ -106,14 +113,14 @@ mod tests {
 
     fn letters() -> RuleValue {
         RuleValue::Array(vec![
-            RuleValue::String("a".to_owned()),
-            RuleValue::String("b".to_owned()),
+            RuleValue::String("a".to_owned().into()),
+            RuleValue::String("b".to_owned().into()),
         ])
     }
 
     #[test]
     fn a_path_reads_record_keys_and_array_indexes() {
-        let record = RuleValue::Record(vec![("letters".to_owned(), letters())]);
+        let record = RuleValue::Record(vec![("letters".into(), letters())]);
         let path = [Path::Key("letters".to_owned()), Path::Index(1)];
         assert_eq!(Some("b"), record.get(&path).and_then(RuleValue::as_str));
     }
