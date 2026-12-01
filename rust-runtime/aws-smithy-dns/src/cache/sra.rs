@@ -445,51 +445,56 @@ impl SraCachingResolverState {
             config,
         }
     }
-}
 
-fn handle_resolve_request(
-    context: &OperationHandlerContext,
-    state: &mut SraCachingResolverState,
-    request: ResolveRequestInternal,
-) {
-    if !state.hosts.contains_key(request.request().name()) {
-        let name = request.request().name();
-        state
-            .hosts
-            .insert(name.to_string(), HostEntry::new(state.config.clone()));
-    }
-
-    let host_entry = state.hosts.get_mut(request.request().name()).unwrap();
-
-    host_entry.handle_resolve_request(request, context);
-}
-
-fn handle_resolve_result(state: &mut SraCachingResolverState, result: ResolveResult) {
-    if let Some(entry) = state.hosts.get_mut(result.request().name()) {
-        entry.handle_resolve_result(result);
-    }
-}
-
-fn handle_host_event(state: &mut SraCachingResolverState, event: HostEvent) {
-    if let Some(entry) = state.hosts.get_mut(event.name()) {
-        entry.handle_host_event(event);
-    }
-}
-
-pub(crate) fn handle_operation_sra(
-    context: &OperationHandlerContext,
-    state: &mut SraCachingResolverState,
-    operation: ResolverOperation,
-) {
-    match operation {
-        ResolverOperation::ResolveRequest(request) => {
-            handle_resolve_request(context, state, request);
+    fn handle_resolve_request(
+        &mut self,
+        context: &OperationHandlerContext,
+        request: ResolveRequestInternal,
+    ) {
+        if !self.hosts.contains_key(request.request().name()) {
+            let name = request.request().name();
+            self.hosts
+                .insert(name.to_string(), HostEntry::new(self.config.clone()));
         }
-        ResolverOperation::ResolveResult(result) => {
-            handle_resolve_result(state, result);
-        }
-        ResolverOperation::HostEvent(event) => handle_host_event(state, event),
+
+        let host_entry = self.hosts.get_mut(request.request().name()).unwrap();
+
+        host_entry.handle_resolve_request(request, context);
     }
+
+    fn handle_resolve_result(&mut self, result: ResolveResult) {
+        if let Some(entry) = self.hosts.get_mut(result.request().name()) {
+            entry.handle_resolve_result(result);
+        }
+    }
+
+    fn handle_host_event(&mut self, event: HostEvent) {
+        if let Some(entry) = self.hosts.get_mut(event.name()) {
+            entry.handle_host_event(event);
+        }
+    }
+}
+
+impl CachingResolverState for SraCachingResolverState {
+    fn handle_operation(
+        &mut self,
+        context: &OperationHandlerContext,
+        operation: ResolverOperation,
+    ) {
+        match operation {
+            ResolverOperation::ResolveRequest(request) => {
+                self.handle_resolve_request(context, request)
+            }
+            ResolverOperation::ResolveResult(result) => self.handle_resolve_result(result),
+            ResolverOperation::HostEvent(event) => self.handle_host_event(event),
+        }
+    }
+
+    fn next_passive_resolve(&self) -> Duration {
+        Duration::MAX
+    }
+
+    fn handle_passive_resolve(&mut self, _context: &OperationHandlerContext) {}
 }
 
 #[cfg(test)]

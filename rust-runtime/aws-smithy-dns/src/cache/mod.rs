@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-
 /*!
 Module that implements a DNS resolver that uses a shared cache to distribute addresses to resolution
 requests via a round-robin IP distribution scheme.  This resolver can be shared across a transfer
@@ -46,7 +45,6 @@ an error.
   in-progress feature.
 
  */
-
 
 mod sra;
 
@@ -347,13 +345,25 @@ impl OperationHandlerContext {
     }
 }
 
-/// Type signature for a function (pointer) that handles resolver operations together with
-/// an associated bookkeeping context (of type T)
-pub(crate) type ResolverOperationHandlerFn<T> =
-    fn(context: &OperationHandlerContext, &mut T, ResolverOperation) -> ();
+pub(crate) trait CachingResolverState {
+    fn handle_operation(
+        &mut self,
+        context: &OperationHandlerContext,
+        operation: ResolverOperation,
+    ) -> ();
+
+    fn next_passive_resolve(&self) -> Duration {
+        Duration::MAX
+    }
+
+    fn handle_passive_resolve(&mut self, _context: &OperationHandlerContext) {}
+}
 
 /// Represents the centralized, recurrent task that handles ResolverOperation instances
-struct ResolverProcess<T> {
+struct ResolverProcess<T>
+where
+    T: CachingResolverState,
+{
     /// Operation handling context passed to the resolver's operation handler function on each
     /// incoming operation.
     context: OperationHandlerContext,
@@ -366,7 +376,10 @@ struct ResolverProcess<T> {
     state: T,
 }
 
-impl<T> ResolverProcess<T> {
+impl<T> ResolverProcess<T>
+where
+    T: CachingResolverState,
+{
     fn new(
         state: T,
         internal_resolver: SharedDnsResolver,
@@ -422,30 +435,29 @@ impl<T> ResolverProcess<T> {
         }
     }
 
-    // is it a problem to run this function on the same runtime that the internal resolves are being
-    // spawned on?  The worry is that long-running timeouts on blocking-style resolutions (like
-    // getaddrinfo) could choke this task's ability to distribute IPs to requests for other names.
-    // that aren't having a problem.  Name lookups can take very different amounts of time depending
-    // on whether they hit a local system cache or must go out on the network.
-    //
-    // If we find we need to split them, then we'll need two runtimes.  This function must run on
-    // tokio (due to mpsc and select!), while the resolution lookups could run on anything that can
-    // handle futures.
-
     /// Core recurrent loop that handles incoming operations
-    async fn run(&mut self, operation_handler: ResolverOperationHandlerFn<T>) {
+    async fn run(&mut self) {
         let receiver = &mut self.receiver;
         let context = &mut self.context;
         let state = &mut self.state;
 
         // runs until recv returns None implying all input queue Sender clones are gone
         loop {
-            match receiver.recv().await {
-                Some(operation) => {
-                    (operation_handler)(context, state, operation);
+            let passive_resolve_timer = tokio::time::sleep(state.next_passive_resolve());
+
+            tokio::select! {
+                recv_result = receiver.recv() => {
+                    match recv_result {
+                        Some(operation) => {
+                            state.handle_operation(context, operation);
+                        }
+                        None => {
+                            return;
+                        }
+                    }
                 }
-                None => {
-                    return;
+                _ = passive_resolve_timer => {
+                    state.handle_passive_resolve(context);
                 }
             }
         }
@@ -459,11 +471,9 @@ pub(crate) struct ResolverImpl {
     operation_channel: Arc<mpsc::UnboundedSender<ResolverOperation>>,
 }
 
-fn spawn_resolution_runtime<T>(
-    mut resolver_process: ResolverProcess<T>,
-    operation_handler: ResolverOperationHandlerFn<T>,
-) where
-    T: Send + 'static,
+fn spawn_resolution_runtime<T>(mut resolver_process: ResolverProcess<T>)
+where
+    T: CachingResolverState + Send + 'static,
 {
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -474,33 +484,16 @@ fn spawn_resolution_runtime<T>(
             .unwrap();
 
         runtime.block_on(async move {
-            resolver_process.run(operation_handler).await;
+            resolver_process.run().await;
         });
     });
 }
 
 impl ResolverImpl {
-    #[cfg(test)]
-    /// Creates a new resolver implementation using the default constructor for the bookkeeping
-    /// state
-    fn new_default<T>(
-        config: Arc<ResolverConfig>,
-        operation_handler: ResolverOperationHandlerFn<T>,
-    ) -> Self
-    where
-        T: Default + Send + 'static,
-    {
-        ResolverImpl::new(config, T::default(), operation_handler)
-    }
-
     /// Creates a new resolver implementation
-    fn new<T>(
-        config: Arc<ResolverConfig>,
-        state: T,
-        operation_handler: ResolverOperationHandlerFn<T>,
-    ) -> Self
+    fn new<T>(config: Arc<ResolverConfig>, state: T) -> Self
     where
-        T: Send + 'static,
+        T: CachingResolverState + Send + 'static,
     {
         let (tx, rx): (
             mpsc::UnboundedSender<ResolverOperation>,
@@ -530,10 +523,10 @@ impl ResolverImpl {
         // Config runtime || create a new runtime
         if let Some(config_runtime) = config.runtime() {
             config_runtime.spawn(async move {
-                resolver_process.run(operation_handler).await;
+                resolver_process.run().await;
             });
         } else {
-            spawn_resolution_runtime(resolver_process, operation_handler);
+            spawn_resolution_runtime(resolver_process);
         }
 
         caching_resolver
@@ -590,11 +583,7 @@ pub fn new_caching_resolver(config: ResolverConfig) -> SharedDnsResolver {
     let arc_config = Arc::new(config);
 
     let state = sra::SraCachingResolverState::new(arc_config.clone());
-    SharedDnsResolver::new(ResolverImpl::new(
-        arc_config,
-        state,
-        sra::handle_operation_sra,
-    ))
+    SharedDnsResolver::new(ResolverImpl::new(arc_config, state))
 }
 
 #[cfg(test)]
@@ -604,31 +593,28 @@ pub(crate) mod testing {
     use std::net::{IpAddr, Ipv4Addr};
 
     #[derive(Default, Debug)]
-    pub(crate) struct EmptyResolverState {}
+    struct ResolveSuccessState {}
 
-    fn handle_operation_mock_lookup_success(
-        _: &OperationHandlerContext,
-        _: &mut EmptyResolverState,
-        operation: ResolverOperation,
-    ) {
-        match operation {
-            ResolverOperation::ResolveRequest(request) => {
-                let address: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
-                let addresses = vec![address];
-                let success_result: ResolveDnsResult = Ok(addresses);
-                (request.completion_callback)(success_result);
+    impl CachingResolverState for ResolveSuccessState {
+        fn handle_operation(&mut self, _: &OperationHandlerContext, operation: ResolverOperation) {
+            match operation {
+                ResolverOperation::ResolveRequest(request) => {
+                    let address: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+                    let addresses = vec![address];
+                    let success_result: ResolveDnsResult = Ok(addresses);
+                    (request.completion_callback)(success_result);
+                }
+
+                ResolverOperation::ResolveResult(_) => {}
+                ResolverOperation::HostEvent(_) => {}
             }
-
-            ResolverOperation::ResolveResult(_) => {}
-
-            ResolverOperation::HostEvent(_) => {}
         }
     }
 
     fn new_caching_resolver_mock_lookup_success(config: ResolverConfig) -> SharedDnsResolver {
-        SharedDnsResolver::new(ResolverImpl::new_default(
+        SharedDnsResolver::new(ResolverImpl::new(
             Arc::new(config),
-            handle_operation_mock_lookup_success,
+            ResolveSuccessState::default(),
         ))
     }
 
@@ -654,28 +640,28 @@ pub(crate) mod testing {
         assert_eq!("127.0.0.1", address.to_string());
     }
 
-    fn handle_operation_mock_lookup_failure(
-        _: &OperationHandlerContext,
-        _: &mut EmptyResolverState,
-        operation: ResolverOperation,
-    ) {
-        match operation {
-            ResolverOperation::ResolveRequest(request) => {
-                let failure_result: ResolveDnsResult =
-                    Err(ResolveDnsError::new("Catastrophic Failure"));
-                (request.completion_callback)(failure_result);
+    #[derive(Default, Debug)]
+    struct ResolveFailureState {}
+
+    impl CachingResolverState for ResolveFailureState {
+        fn handle_operation(&mut self, _: &OperationHandlerContext, operation: ResolverOperation) {
+            match operation {
+                ResolverOperation::ResolveRequest(request) => {
+                    let failure_result: ResolveDnsResult =
+                        Err(ResolveDnsError::new("Catastrophic Failure"));
+                    (request.completion_callback)(failure_result);
+                }
+
+                ResolverOperation::ResolveResult(_) => {}
+                ResolverOperation::HostEvent(_) => {}
             }
-
-            ResolverOperation::ResolveResult(_) => {}
-
-            ResolverOperation::HostEvent(_) => {}
         }
     }
 
     fn new_caching_resolver_mock_lookup_failure(config: ResolverConfig) -> SharedDnsResolver {
-        SharedDnsResolver::new(ResolverImpl::new_default(
+        SharedDnsResolver::new(ResolverImpl::new(
             Arc::new(config),
-            handle_operation_mock_lookup_failure,
+            ResolveFailureState::default(),
         ))
     }
 
@@ -696,24 +682,21 @@ pub(crate) mod testing {
     }
 
     #[derive(Default)]
-    pub(crate) struct MockHostEventCachingResolverState {
+    struct MockHostEventCachingResolverState {
         on_host_event_fn: Option<Box<dyn FnOnce(HostEvent) + Send + Sync>>,
     }
 
-    fn handle_operation_mock_host_event(
-        _: &OperationHandlerContext,
-        state: &mut MockHostEventCachingResolverState,
-        operation: ResolverOperation,
-    ) {
-        match operation {
-            ResolverOperation::ResolveRequest(_) => {}
+    impl CachingResolverState for MockHostEventCachingResolverState {
+        fn handle_operation(&mut self, _: &OperationHandlerContext, operation: ResolverOperation) {
+            match operation {
+                ResolverOperation::ResolveRequest(_) => {}
+                ResolverOperation::ResolveResult(_) => {}
 
-            ResolverOperation::ResolveResult(_) => {}
-
-            ResolverOperation::HostEvent(event) => {
-                let completion_callback = state.on_host_event_fn.take();
-                if let Some(callback) = completion_callback {
-                    (callback)(event);
+                ResolverOperation::HostEvent(event) => {
+                    let completion_callback = self.on_host_event_fn.take();
+                    if let Some(callback) = completion_callback {
+                        (callback)(event);
+                    }
                 }
             }
         }
@@ -733,11 +716,7 @@ pub(crate) mod testing {
             })),
         };
 
-        let resolver = SharedDnsResolver::new(ResolverImpl::new(
-            Arc::new(config),
-            resolver_state,
-            handle_operation_mock_host_event,
-        ));
+        let resolver = SharedDnsResolver::new(ResolverImpl::new(Arc::new(config), resolver_state));
 
         let event_future = async move || rx.await.unwrap();
         (resolver, Box::pin(event_future()))
