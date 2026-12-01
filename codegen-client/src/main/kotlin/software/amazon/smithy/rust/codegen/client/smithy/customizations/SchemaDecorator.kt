@@ -37,7 +37,7 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
  *
  * The allowlist supports two dimensions:
  * - Protocol trait IDs: all services using a given protocol are allowed
- * - Service shape IDs: specific services are allowed regardless of protocol
+ * - Service namespaces: all services in these namespaces are allowed regardless of protocol
  *
  * During phased rollout, protocols/services can be added incrementally.
  * Once all protocols are listed, the allowlist can be removed entirely.
@@ -60,7 +60,7 @@ object SchemaSerdeAllowlist {
      * Keyed on namespace because AWS service shape names encode the API version and get bumped
      * in place (`AWSDnsV20130401` -> `AWSDnsV20130527`). One service per AWS model file.
      *
-     * We should uncomment the test namespaces as we enable protocols
+     * Test namespaces remain listed explicitly until their protocols are fully enabled.
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(

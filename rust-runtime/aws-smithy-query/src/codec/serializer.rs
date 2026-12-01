@@ -380,16 +380,20 @@ impl ShapeSerializer for QueryShapeSerializer {
             inherited_member_name: names.nested_element.clone(),
             inherited_key_name: names.nested_key.clone(),
         });
-        let output_len_before = self.output.len();
         write_elements(self)?;
-        let wrote_elements = self.output.len() > output_len_before;
-        self.context_stack.pop();
+        let is_empty = match self.context_stack.pop() {
+            Some(CollectionContext::List { index: 1, .. }) => true,
+            Some(CollectionContext::List { .. }) => false,
+            _ => unreachable!("the list collection context must remain on the stack"),
+        };
         if !flat {
             self.pop_prefix();
         }
-        // An empty list is sent as a bare parameter, whether it is a structure
-        // member or a nested element, as the legacy `QueryListWriter` does.
-        if !wrote_elements && pushed {
+        // A list with no elements is sent as a bare parameter, whether it is a
+        // structure member or a nested element, as the legacy `QueryListWriter`
+        // does. A list whose elements wrote no parameters is not empty, so like
+        // `QueryListWriter` it sends nothing.
+        if is_empty && pushed {
             self.output.push('&');
             self.output.push_str(&self.prefix);
             self.output.push('=');
@@ -1133,6 +1137,128 @@ mod cross_validation {
              &Outer.member.1.member.2=b\
              &Outer.member.2="
         );
+    }
+
+    #[test]
+    fn list_of_structs_with_no_members_set_matches_legacy() {
+        static ITEM_NAME: Schema<'static> =
+            Schema::new_member(shape_id!("test", "Item$Name"), ShapeType::String, "Name", 0);
+        static ITEM: Schema<'static> = Schema::new_struct(
+            shape_id!("test", "Item"),
+            ShapeType::Structure,
+            &[&ITEM_NAME],
+        );
+        static ITEMS_MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Items$member"),
+            ShapeType::Structure,
+            "member",
+            0,
+        );
+        static ITEMS: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Input$Items"),
+            ShapeType::List,
+            "Items",
+            0,
+        )
+        .with_list_member(&ITEMS_MEMBER);
+
+        struct Item(Option<&'static str>);
+        impl SerializableStruct for Item {
+            fn schema(&self) -> &Schema<'_> {
+                &ITEM
+            }
+
+            fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                if let Some(name) = self.0 {
+                    s.write_string(&ITEM_NAME, name)?;
+                }
+                Ok(())
+            }
+        }
+
+        let mut ser = QueryShapeSerializer::new("Op", "1.0");
+        ser.write_list(&ITEMS, &|list| {
+            list.write_struct(&ITEM, &Item(None))?;
+            list.write_struct(&ITEM, &Item(None))
+        })
+        .unwrap();
+
+        let mut expected = String::new();
+        let mut writer = QueryWriter::new(&mut expected, "Op", "1.0");
+        let mut list = writer.prefix("Items").start_list(false, None);
+        let _ = list.entry();
+        let _ = list.entry();
+        list.finish();
+        writer.finish();
+
+        let actual = String::from_utf8(ser.finish()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual, "Action=Op&Version=1.0");
+    }
+
+    #[test]
+    fn nested_list_of_structs_with_no_members_set_matches_legacy() {
+        static ITEM_NAME: Schema<'static> =
+            Schema::new_member(shape_id!("test", "Item$Name"), ShapeType::String, "Name", 0);
+        static ITEM: Schema<'static> = Schema::new_struct(
+            shape_id!("test", "Item"),
+            ShapeType::Structure,
+            &[&ITEM_NAME],
+        );
+        static ITEM_MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Inner$member"),
+            ShapeType::Structure,
+            "member",
+            0,
+        );
+        static INNER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Outer$member"),
+            ShapeType::List,
+            "member",
+            0,
+        )
+        .with_list_member(&ITEM_MEMBER);
+        static OUTER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Input$Outer"),
+            ShapeType::List,
+            "Outer",
+            0,
+        )
+        .with_list_member(&INNER);
+
+        struct Item;
+        impl SerializableStruct for Item {
+            fn schema(&self) -> &Schema<'_> {
+                &ITEM
+            }
+
+            fn serialize_members(&self, _: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                Ok(())
+            }
+        }
+
+        let mut ser = QueryShapeSerializer::new("Op", "1.0");
+        ser.write_list(&OUTER, &|outer| {
+            outer.write_list(&INNER, &|inner| {
+                inner.write_struct(&ITEM, &Item)?;
+                inner.write_struct(&ITEM, &Item)
+            })
+        })
+        .unwrap();
+
+        let mut expected = String::new();
+        let mut writer = QueryWriter::new(&mut expected, "Op", "1.0");
+        let mut outer = writer.prefix("Outer").start_list(false, None);
+        let mut inner = outer.entry().start_list(false, None);
+        let _ = inner.entry();
+        let _ = inner.entry();
+        inner.finish();
+        outer.finish();
+        writer.finish();
+
+        let actual = String::from_utf8(ser.finish()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual, "Action=Op&Version=1.0");
     }
 }
 
