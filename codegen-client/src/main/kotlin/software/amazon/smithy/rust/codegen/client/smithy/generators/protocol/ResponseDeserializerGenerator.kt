@@ -533,18 +533,24 @@ class ResponseDeserializerGenerator(
         // builder. The `parseHttpErrorMetadata` free-function call and the
         // protocol-specific `errorBodyContents` shim that the legacy schema
         // path used are eliminated.
+        //
+        // A metadata parsing failure is still a service response. Preserve the
+        // legacy path's public error classification by wrapping it in the
+        // operation error's `Unhandled` variant rather than returning a
+        // response error. This matters for `SdkError` matching, metrics, and
+        // retry classification.
         rustTemplate(
             """
             let protocol = _cfg.load::<#{SharedClientProtocol}>()
                 .expect("a SharedClientProtocol is required");
             ##[allow(unused_mut)]
             let mut generic_builder = protocol.parse_error_metadata(response, _cfg)
-                .map_err(|e| #{OrchestratorError}::other(#{BoxError}::from(e)))?;
+                .map_err(|e| #{OrchestratorError}::operation(#{Error}::erase(#{error_symbol}::unhandled(e))))?;
             #{PopulateErrorMetadataExtras}
             let generic = generic_builder.build();
             """,
             *codegenScope,
-            "BoxError" to RuntimeType.boxError(runtimeConfig),
+            "error_symbol" to errorSymbol,
             "PopulateErrorMetadataExtras" to
                 writable {
                     writeCustomizations(
@@ -559,12 +565,11 @@ class ResponseDeserializerGenerator(
                 """
                 let error_code = match generic.code() {
                     #{Some}(code) => code,
-                    #{None} => return #{Err}(#{OrchestratorError}::other(#{BoxError}::from(#{error_symbol}::unhandled(generic)))),
+                    #{None} => return #{Err}(#{OrchestratorError}::operation(#{Error}::erase(#{error_symbol}::unhandled(generic)))),
                 };
                 let _error_message = generic.message().map(|msg| msg.to_owned());
                 """,
                 *codegenScope,
-                "BoxError" to RuntimeType.boxError(runtimeConfig),
                 "error_symbol" to errorSymbol,
             )
             rustTemplate("let err = match error_code {")
