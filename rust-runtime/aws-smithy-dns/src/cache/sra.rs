@@ -12,29 +12,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) struct SraConfig {
-    address_types: super::NameResolutionAddressTypes,
-    resolution_ttl: Duration,
-    refresh_delay: Duration,
-    clock: super::ClockFn,
-}
-
-impl SraConfig {
-    pub(crate) fn new(
-        address_types: super::NameResolutionAddressTypes,
-        resolution_ttl: Duration,
-        refresh_delay: Duration,
-        clock: super::ClockFn,
-    ) -> Self {
-        SraConfig {
-            address_types,
-            resolution_ttl,
-            refresh_delay,
-            clock,
-        }
-    }
-}
-
 /// Tracks the cached state of IP addresses of a specific type.  Addresses are classified as
 /// healthy (can be used) or unhealthy (temporarily not allowed to be used).  Healthy addresses
 /// are distributed in a round-robin "generational" fashion.  When an address is first seen, it
@@ -212,12 +189,12 @@ struct HostEntry {
     pending_resolution: bool,
 
     /// reference to the resolver's configuration as we need its fields internally
-    config: Arc<SraConfig>,
+    config: Arc<ResolverConfig>,
 }
 
 impl HostEntry {
     /// Create a new HostEntry instance
-    fn new(config: Arc<SraConfig>) -> HostEntry {
+    fn new(config: Arc<ResolverConfig>) -> HostEntry {
         HostEntry {
             pending_requests: VecDeque::new(),
             ipv4_addresses: GenerationalAddressSet::new(),
@@ -245,8 +222,8 @@ impl HostEntry {
 
     fn should_cache_address(&self, address: &IpAddr) -> bool {
         match &address {
-            IpAddr::V4(_) => self.config.address_types != NameResolutionAddressTypes::IpV6,
-            IpAddr::V6(_) => self.config.address_types != NameResolutionAddressTypes::IpV4,
+            IpAddr::V4(_) => self.config.address_types() != NameResolutionAddressTypes::IpV6,
+            IpAddr::V6(_) => self.config.address_types() != NameResolutionAddressTypes::IpV4,
         }
     }
 
@@ -257,7 +234,7 @@ impl HostEntry {
             return;
         }
 
-        let expiration_time_option = (self.config.clock)().checked_add(ttl);
+        let expiration_time_option = (self.config.clock())().checked_add(ttl);
         if self.addresses_by_ttl.contains(&address) {
             if let Some(expiration_time) = expiration_time_option {
                 // If we already know about this address, just extend its TTL, regardless of any other
@@ -294,7 +271,7 @@ impl HostEntry {
     /// Mark an address as unhealthy.  If the address is already unhealthy, extend the duration
     /// it will stay in that state.
     fn demote_address(&mut self, address: IpAddr, duration: Duration) {
-        let now = (self.config.clock)();
+        let now = (self.config.clock())();
         match address {
             IpAddr::V4(v4addr) => {
                 self.ipv4_addresses.demote_address(v4addr, duration, now);
@@ -307,7 +284,7 @@ impl HostEntry {
 
     /// Removes all addresses whose TTL have expired from the host entry
     fn purge_expired(&mut self) {
-        let now = (self.config.clock)();
+        let now = (self.config.clock())();
 
         while !self.addresses_by_ttl.is_empty() {
             let next_expiration = self.addresses_by_ttl.peek().unwrap().1 .0;
@@ -336,7 +313,7 @@ impl HostEntry {
                 }
             }
             AddressPenaltyCategory::Major => {
-                self.demote_address(address, self.config.resolution_ttl);
+                self.demote_address(address, self.config.resolution_ttl());
             }
             AddressPenaltyCategory::Custom(duration) => {
                 self.demote_address(address, *duration);
@@ -350,7 +327,7 @@ impl HostEntry {
     fn complete_request(&mut self, request: ResolveRequestInternal) {
         let mut addresses: Vec<IpAddr> = Vec::new();
 
-        let now = (self.config.clock)();
+        let now = (self.config.clock())();
         let v4_addr_option = self.ipv4_addresses.acquire_address(now);
         if let Some(v4_addr) = v4_addr_option {
             addresses.push(IpAddr::V4(v4_addr));
@@ -377,14 +354,14 @@ impl HostEntry {
         request: ResolveRequestInternal,
         context: &OperationHandlerContext,
     ) {
-        let now = (self.config.clock)();
+        let now = (self.config.clock())();
         // if it's our first request or enough time has passed since the last one
         let mut should_spawn_resolve: bool = self.last_resolution_timepoint.is_none();
         if let Some(last_resolution_timepoint) = self.last_resolution_timepoint {
             let refresh_delay = request
                 .request()
                 .refresh_delay()
-                .unwrap_or(self.config.refresh_delay);
+                .unwrap_or(self.config.refresh_delay());
             if now.saturating_duration_since(last_resolution_timepoint) >= refresh_delay
                 && !self.pending_resolution
             {
@@ -420,7 +397,10 @@ impl HostEntry {
             Ok(addresses) => {
                 // lazily purge expired addresses only after a successful resolve.
                 self.purge_expired();
-                let ttl = result.request().ttl().unwrap_or(self.config.resolution_ttl);
+                let ttl = result
+                    .request()
+                    .ttl()
+                    .unwrap_or(self.config.resolution_ttl());
                 for address in addresses {
                     self.on_address_resolved(*address, ttl);
                 }
@@ -455,14 +435,14 @@ impl HostEntry {
 pub(crate) struct SraCachingResolverState {
     hosts: HashMap<String, HostEntry>,
 
-    sra_config: Arc<SraConfig>,
+    config: Arc<ResolverConfig>,
 }
 
 impl SraCachingResolverState {
-    pub(crate) fn new(sra_config: SraConfig) -> Self {
+    pub(crate) fn new(config: Arc<ResolverConfig>) -> Self {
         SraCachingResolverState {
             hosts: HashMap::new(),
-            sra_config: Arc::new(sra_config),
+            config,
         }
     }
 }
@@ -476,7 +456,7 @@ fn handle_resolve_request(
         let name = request.request().name();
         state
             .hosts
-            .insert(name.to_string(), HostEntry::new(state.sra_config.clone()));
+            .insert(name.to_string(), HostEntry::new(state.config.clone()));
     }
 
     let host_entry = state.hosts.get_mut(request.request().name()).unwrap();
@@ -871,7 +851,7 @@ mod testing {
 
     struct HostEntryTestContext {
         entry: HostEntry,
-        config: Arc<SraConfig>,
+        config: Arc<ResolverConfig>,
         operation_handler_context: OperationHandlerContext,
         mock_clock: MockClock,
         mock_results: MockResolveFunctionWrapper,
@@ -887,7 +867,7 @@ mod testing {
             let mock_resolution_function: ResolutionFunction =
                 Box::new(move |request| results_clone.resolve(request));
 
-            let arc_config = Arc::new(config.split().1);
+            let arc_config = Arc::new(config);
 
             Self {
                 entry: HostEntry::new(arc_config.clone()),
@@ -2082,7 +2062,7 @@ mod testing {
         let clock_wrapper = mock_clock.create_clock_wrapper();
 
         let config = ResolverConfig::builder()
-            .with_internal_resolver(panic_resolver)
+            .with_background_resolver(panic_resolver)
             .with_clock(clock_wrapper)
             .build();
 
@@ -2132,8 +2112,8 @@ mod testing {
         let clock_wrapper = mock_clock.create_clock_wrapper();
 
         let config = ResolverConfig::builder()
-            .with_internal_resolver(delayed_resolver)
-            .with_internal_resolution_timeout(Duration::from_secs(1))
+            .with_background_resolver(delayed_resolver)
+            .with_background_resolution_timeout(Duration::from_secs(1))
             .with_clock(clock_wrapper)
             .build();
         let sra_resolver = new_caching_resolver(config);

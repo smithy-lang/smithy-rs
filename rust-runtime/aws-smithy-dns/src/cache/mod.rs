@@ -5,18 +5,14 @@
 
 mod sra;
 
-use crate::cache::sra::*;
 use aws_smithy_runtime_api::client::dns::*;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
-/// Determines what kind of addresses resolution should return.  Happy eyeballs is implemented
-/// internally in hyper and so if we want to support it we need to return both ipv4 and ipv6
-/// addresses (if they exist).  This makes error correlation much harder (impossible really)
-/// because partial failures aren't detectable (for ex: fail to connect to ipv6 but succeed on
-/// ipv4 will not trigger any detectable way of penalizing the ipv6 address).
+/// Determines what kind of addresses resolution should return.   The default is to return both
+/// IPv4 and IPv6 addresses.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NameResolutionAddressTypes {
@@ -32,33 +28,23 @@ pub enum NameResolutionAddressTypes {
 }
 
 /// Default duration an address will stay in the cache.  Re-resolves that get the same address
-/// will extend this duration.
+/// will extend an addresses TTL by this duration.  Can be overridden by a setting in the resolver
+/// configuration.
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Refresh delay is the amount of time that needs to elapse between resolves on a given name.
-/// Unlike the CRT, we don't "ping" resolves at this interval, instead we lazily do them over time
-/// in response to lookup requests.
+/// The minimum amount of time that needs to elapse between resolves on a given name before
+/// a new background resolver can be dispatched.  Can be overridden by a setting in the resolver
+/// configuration.
 pub const DEFAULT_REFRESH_DELAY: Duration = Duration::from_secs(6);
-
-// There are two different sets of configuration values: one for the caching resolver framework and
-// one for the specific resolver implementation.  Since both of those systems are internal now,
-// we make the public configuration the union of the two sets, but split things internally
-// on creation.
-
-struct CachingConfig {
-    internal_resolver: Option<SharedDnsResolver>,
-    runtime: Option<tokio::runtime::Handle>,
-    internal_resolution_timeout: Option<Duration>,
-}
 
 // it's useful to be able to override the resolver's notion of elapsed time when testing
 type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// All configuration options for a caching DNS resolver
 pub struct ResolverConfig {
-    internal_resolver: Option<SharedDnsResolver>,
+    background_resolver: Option<SharedDnsResolver>,
     runtime: Option<tokio::runtime::Handle>,
-    internal_resolution_timeout: Option<Duration>,
+    background_resolution_timeout: Duration,
     address_types: NameResolutionAddressTypes,
     resolution_ttl: Duration,
     refresh_delay: Duration,
@@ -68,11 +54,11 @@ pub struct ResolverConfig {
 impl Debug for ResolverConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut formatter = f.debug_struct("SraResolverConfig");
-        formatter.field("internal_resolver", &self.internal_resolver);
+        formatter.field("background_resolver", &self.background_resolver);
         formatter.field("runtime", &self.runtime);
         formatter.field(
-            "internal_resolution_timeout",
-            &self.internal_resolution_timeout,
+            "background_resolution_timeout",
+            &self.background_resolution_timeout,
         );
         formatter.field("address_types", &self.address_types);
         formatter.field("resolution_ttl", &self.resolution_ttl);
@@ -84,9 +70,9 @@ impl Debug for ResolverConfig {
 impl Default for ResolverConfig {
     fn default() -> Self {
         Self {
-            internal_resolver: None,
+            background_resolver: None,
             runtime: None,
-            internal_resolution_timeout: None, // default to a value?
+            background_resolution_timeout: DEFAULT_CACHE_TTL,
             address_types: NameResolutionAddressTypes::default(),
             resolution_ttl: DEFAULT_CACHE_TTL,
             refresh_delay: DEFAULT_REFRESH_DELAY,
@@ -103,21 +89,32 @@ impl ResolverConfig {
             config: ResolverConfig::default(),
         }
     }
+    pub(crate) fn background_resolver(&self) -> Option<SharedDnsResolver> {
+        self.background_resolver.clone()
+    }
 
-    fn split(self) -> (CachingConfig, SraConfig) {
-        (
-            CachingConfig {
-                internal_resolver: self.internal_resolver,
-                runtime: self.runtime,
-                internal_resolution_timeout: self.internal_resolution_timeout,
-            },
-            SraConfig::new(
-                self.address_types,
-                self.resolution_ttl,
-                self.refresh_delay,
-                self.clock,
-            ),
-        )
+    pub(crate) fn runtime(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime.clone()
+    }
+
+    pub(crate) fn background_resolution_timeout(&self) -> Duration {
+        self.background_resolution_timeout
+    }
+
+    pub(crate) fn address_types(&self) -> NameResolutionAddressTypes {
+        self.address_types
+    }
+
+    pub(crate) fn resolution_ttl(&self) -> Duration {
+        self.resolution_ttl
+    }
+
+    pub(crate) fn refresh_delay(&self) -> Duration {
+        self.refresh_delay
+    }
+
+    pub(crate) fn clock(&self) -> &ClockFn {
+        &self.clock
     }
 }
 
@@ -128,29 +125,30 @@ pub struct ResolverConfigBuilder {
 }
 
 impl ResolverConfigBuilder {
-    /// Configures what will perform our internal name resolution when the situation requires
-    pub fn with_internal_resolver(mut self, resolver: SharedDnsResolver) -> Self {
-        self.config.internal_resolver = Some(resolver);
+    /// Configures the resolver that will perform name resolution in the background to populate the address cache.
+    /// If not specified, a get_addrinfo based resolver (the `TokioDnsResolver` in `aws-smithy-runtime`) will be used.
+    pub fn with_background_resolver(mut self, resolver: SharedDnsResolver) -> Self {
+        self.config.background_resolver = Some(resolver);
         self
     }
 
     /// Configures the runtime that will execute our recurrent async operation processing task as well as
-    /// name resolution lookups.  We may want to split this into two if we want resolution
-    /// lookups (which could be blocking/long-running) to be partitioned from the async operation processing task
-    /// If a runtime is not specified, one will be created for the resolver.
+    /// name resolution lookups.
+    /// If a runtime is not specified, a minimal runtime (one thread) will be created.
     pub fn with_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
         self.config.runtime = Some(runtime);
         self
     }
 
-    /// Configures a timeout for internal resolution attempts.  If the internal resolver
-    /// does not complete a resolve in this duration, then the attempt is failed.
-    pub fn with_internal_resolution_timeout(mut self, timeout: Duration) -> Self {
-        self.config.internal_resolution_timeout = Some(timeout);
+    /// Configures a timeout for background resolution attempts.  If the internal resolver
+    /// does not complete a resolve in this duration, then the attempt is failed.  If not
+    /// specified, then `DEFAULT_CACHE_TTL` is used as a timeout.
+    pub fn with_background_resolution_timeout(mut self, timeout: Duration) -> Self {
+        self.config.background_resolution_timeout = timeout;
         self
     }
 
-    /// Configures what kind of addresses resolution should return
+    /// Configures what kind of addresses resolution should return.
     /// Useful when you know a given address type will fail on the local network configuration.
     /// By default, both v4 and v6 addresses are resolved.
     pub fn with_address_types(mut self, address_types: NameResolutionAddressTypes) -> Self {
@@ -166,7 +164,7 @@ impl ResolverConfigBuilder {
         self
     }
 
-    /// Configures the per-name delay between invocations of the internal resolver.  If not specified,
+    /// Configures the per-name delay between invocations of the background resolver.  If not specified,
     /// defaults to `DEFAULT_REFRESH_DELAY`
     pub fn with_refresh_delay(mut self, refresh_delay: Duration) -> Self {
         self.config.refresh_delay = refresh_delay;
@@ -175,7 +173,7 @@ impl ResolverConfigBuilder {
 
     /// (Test-only) Clock function to use when computing time stamps
     #[cfg(test)]
-    pub fn with_clock(mut self, clock: ClockFn) -> Self {
+    pub(crate) fn with_clock(mut self, clock: ClockFn) -> Self {
         self.config.clock = clock.clone();
         self
     }
@@ -325,7 +323,7 @@ impl<T> ResolverProcess<T> {
         internal_resolver: SharedDnsResolver,
         sender: Arc<mpsc::UnboundedSender<ResolverOperation>>,
         receiver: mpsc::UnboundedReceiver<ResolverOperation>,
-        internal_resolution_timeout: Option<Duration>,
+        internal_resolution_timeout: Duration,
     ) -> Self {
         // build the resolver function that runs resolution as a background task on the tokio
         // runtime and then takes the result and sends it back to the resolver process via
@@ -346,18 +344,13 @@ impl<T> ResolverProcess<T> {
                         async move { internal_resolver.resolve_dns(&internal_name).await },
                     );
 
-                let low_level_result = if let Some(timeout) = internal_resolution_timeout {
+                let low_level_result=
                     // deref a doubly-nested result with mixed error types
-                    tokio::time::timeout(timeout, low_level_lookup)
+                    tokio::time::timeout(internal_resolution_timeout, low_level_lookup)
                         .await
                         .map_err(ResolveDnsError::new) // Elapsed error type
                         .and_then(|res| res.map_err(ResolveDnsError::new)) // JoinError error type
-                        .and_then(std::convert::identity)
-                } else {
-                    low_level_lookup
-                        .await
-                        .unwrap_or_else(|e| Err(ResolveDnsError::new(std::io::Error::other(e))))
-                };
+                        .and_then(std::convert::identity);
 
                 let caching_result = ResolverOperation::ResolveResult(
                     ResolveResultBuilder::new(request, low_level_result).build(),
@@ -442,7 +435,7 @@ impl ResolverImpl {
     /// Creates a new resolver implementation using the default constructor for the bookkeeping
     /// state
     fn new_default<T>(
-        config: CachingConfig,
+        config: Arc<ResolverConfig>,
         operation_handler: ResolverOperationHandlerFn<T>,
     ) -> Self
     where
@@ -453,7 +446,7 @@ impl ResolverImpl {
 
     /// Creates a new resolver implementation
     fn new<T>(
-        config: CachingConfig,
+        config: Arc<ResolverConfig>,
         state: T,
         operation_handler: ResolverOperationHandlerFn<T>,
     ) -> Self
@@ -472,19 +465,21 @@ impl ResolverImpl {
         };
 
         // Config resolver || basic getaddrinfo resolver
-        let internal_resolver = config.internal_resolver.unwrap_or(SharedDnsResolver::new(
-            aws_smithy_runtime::client::dns::TokioDnsResolver::new(),
-        ));
+        let background_resolver = config
+            .background_resolver()
+            .unwrap_or(SharedDnsResolver::new(
+                aws_smithy_runtime::client::dns::TokioDnsResolver::new(),
+            ));
         let mut resolver_process = ResolverProcess::<T>::new(
             state,
-            internal_resolver,
+            background_resolver,
             atx,
             rx,
-            config.internal_resolution_timeout,
+            config.background_resolution_timeout(),
         );
 
         // Config runtime || create a new runtime
-        if let Some(config_runtime) = config.runtime {
+        if let Some(config_runtime) = config.runtime() {
             config_runtime.spawn(async move {
                 resolver_process.run(operation_handler).await;
             });
@@ -539,50 +534,48 @@ impl ResolveDns for ResolverImpl {
 /// This resolver uses a shared cache to distribute addresses to resolution requests via a round-robin IP
 /// distribution scheme.  This resolver can be shared across a transfer manager's runtime
 /// threads, multiple SDK clients, etc...  In general, the cache is used to complete resolution
-/// requests quickly, while on-demand background resolves keep the cache fresh.
+/// requests quickly, while background resolves keep the cache fresh.
 ///
 /// ### Detailed Resolution Rules (on a per-name basis):
 /// 1. Start a background resolve if there is no background resolve in progress and either
 ///    1. this is the first request, or
 ///    1. enough time has passed since the last background resolve
-/// 1. If the cache has at least one  address, complete the request with the "least-used"
-/// address and return.
+/// 1. If the cache has at least one address, complete the request with the "least-used"
+///    address and return.
 /// 1. If there is not a background resolve in progress, fail the request and return.
 /// 1. Queue the request so that the pending background resolve result will complete it.
 ///
-///   When a background resolution completes successfully, the resolved addresses are applied to the
-///   cache, and any pending requests are completed with valid addresses.
+///  When a background resolution completes successfully, the resolved addresses are applied to the
+///  cache, and any pending requests are completed with valid addresses.
 ///
-///   When a background resolution completes unsuccessfully, all pending requests are completed with
-///   an error.
+///  When a background resolution completes unsuccessfully, all pending requests are completed with
+///  an error.
 ///
 /// ### Additional Behavior
 ///
-/// Addresses are removed (by TTL) on a lazy basis only after a background resolve completes
-/// successfully.  This means that in the event of an outage, the cache stays frozen and
-/// addresses continue to be served in spite of expiration, which is preferable to failing with
-/// an empty cache.
-///
-/// Unless configured otherwise (via `with_address_types`), the resolver will attempt to complete each request
-/// with both an ipv4 and ipv6 address, if available.  This allows clients to support the ["happy
-/// eyeballs" v1 RFC](https://www.rfc-editor.org/info/rfc6555/).
-///
-/// This resolver also supports a feedback mechanism where addresses can be marked as (temporarily
-/// or permanently) unhealthy due to external events.
-/// An unhealthy address will not be used to complete a resolution request unless there are no
-/// known healthy addresses.  An address can become unhealthy due to network or protocol errors.
-/// A socket timeout might cause an address to become
-/// unhealthy for a significant period of time (maybe that host is under extreme load).  An SNI
-/// failure might cause an address to become permanently banned (the host has moved out of a front
-/// end fleet and belongs to something else entirely).  Unhealthy addresses can be restored
-/// to a healthy status with the passage of enough time.  Address health/unhealth is an experimental,
-/// in-progress feature.
+/// * Addresses are removed (by TTL) on a lazy basis only after a background resolve completes
+///   successfully.  This means that in the event of an outage, the cache stays frozen and
+///   addresses continue to be served in spite of expiration, which is preferable to failing with
+///   an empty cache.
+/// * Unless configured otherwise (via `with_address_types`), the resolver will attempt to complete each request
+///   with both an ipv4 and ipv6 address, if available.  This allows clients to support the ["happy
+///   eyeballs" v1 RFC](https://www.rfc-editor.org/info/rfc6555/).
+/// * This resolver also supports a feedback mechanism where addresses can be marked as (temporarily
+///   or permanently) unhealthy due to external events.
+///   An unhealthy address will not be used to complete a resolution request unless there are no
+///   known healthy addresses.  An address can become unhealthy due to network or protocol errors.
+///   A socket timeout might cause an address to become
+///   unhealthy for a significant period of time (maybe that host is under extreme load).  An SNI
+///   failure might cause an address to become permanently banned (the host has moved out of a front
+///   end fleet and belongs to something else entirely).  Unhealthy addresses can be restored
+///   to a healthy status with the passage of enough time.  Address health/unhealth is an experimental,
+///   in-progress feature.
 pub fn new_caching_resolver(config: ResolverConfig) -> SharedDnsResolver {
-    let (caching_config, sra_config) = config.split();
+    let arc_config = Arc::new(config);
 
-    let state = sra::SraCachingResolverState::new(sra_config);
+    let state = sra::SraCachingResolverState::new(arc_config.clone());
     SharedDnsResolver::new(ResolverImpl::new(
-        caching_config,
+        arc_config,
         state,
         sra::handle_operation_sra,
     ))
@@ -616,9 +609,9 @@ pub(crate) mod testing {
         }
     }
 
-    fn new_caching_resolver_mock_lookup_success(config: CachingConfig) -> SharedDnsResolver {
+    fn new_caching_resolver_mock_lookup_success(config: ResolverConfig) -> SharedDnsResolver {
         SharedDnsResolver::new(ResolverImpl::new_default(
-            config,
+            Arc::new(config),
             handle_operation_mock_lookup_success,
         ))
     }
@@ -630,9 +623,7 @@ pub(crate) mod testing {
         let resolver = new_caching_resolver_mock_lookup_success(
             ResolverConfig::builder()
                 .with_runtime(handle.clone())
-                .build()
-                .split()
-                .0,
+                .build(),
         );
 
         let lookup_future = resolver.resolve(ResolveRequest::builder("hello.world.com").build());
@@ -665,9 +656,9 @@ pub(crate) mod testing {
         }
     }
 
-    fn new_caching_resolver_mock_lookup_failure(config: CachingConfig) -> SharedDnsResolver {
+    fn new_caching_resolver_mock_lookup_failure(config: ResolverConfig) -> SharedDnsResolver {
         SharedDnsResolver::new(ResolverImpl::new_default(
-            config,
+            Arc::new(config),
             handle_operation_mock_lookup_failure,
         ))
     }
@@ -679,9 +670,7 @@ pub(crate) mod testing {
         let resolver = new_caching_resolver_mock_lookup_failure(
             ResolverConfig::builder()
                 .with_runtime(handle.clone())
-                .build()
-                .split()
-                .0,
+                .build(),
         );
 
         let lookup_future = resolver.resolve(ResolveRequest::builder("hello.world.com").build());
@@ -715,7 +704,7 @@ pub(crate) mod testing {
     }
 
     fn new_caching_resolver_mock_host_event(
-        config: CachingConfig,
+        config: ResolverConfig,
     ) -> (
         SharedDnsResolver,
         std::pin::Pin<Box<dyn Future<Output = HostEvent>>>,
@@ -729,7 +718,7 @@ pub(crate) mod testing {
         };
 
         let resolver = SharedDnsResolver::new(ResolverImpl::new(
-            config,
+            Arc::new(config),
             resolver_state,
             handle_operation_mock_host_event,
         ));
@@ -745,9 +734,7 @@ pub(crate) mod testing {
         let (resolver, event_future) = new_caching_resolver_mock_host_event(
             ResolverConfig::builder()
                 .with_runtime(handle.clone())
-                .build()
-                .split()
-                .0,
+                .build(),
         );
 
         let address_penalty =
