@@ -248,13 +248,7 @@ pub(crate) struct SsoProviderConfig {
 fn resolved_token_error_is_non_recoverable(err: &TokenError) -> bool {
     err.source()
         .and_then(|source| source.downcast_ref::<SsoTokenProviderError>())
-        .is_some_and(|e| {
-            matches!(
-                e,
-                SsoTokenProviderError::ExpiredToken
-                    | SsoTokenProviderError::FailedToLoadToken { .. }
-            )
-        })
+        .is_some_and(|e| matches!(e, SsoTokenProviderError::FailedToLoadToken { .. }))
 }
 
 // Classifies a failure from the legacy `load_cached_token` path. A cached SSO token that is missing
@@ -295,7 +289,14 @@ async fn load_sso_credentials(
             .resolve_token(time_source.clone())
             .await
             .map_err(|err| {
-                if resolved_token_error_is_non_recoverable(&err) {
+                let expired = err
+                    .source()
+                    .and_then(|source| source.downcast_ref::<SsoTokenProviderError>())
+                    .is_some_and(|e| matches!(e, SsoTokenProviderError::ExpiredToken));
+                // Role credentials issued with the token can still be used until they expire.
+                if expired {
+                    CredentialsError::source_expired(err)
+                } else if resolved_token_error_is_non_recoverable(&err) {
                     CredentialsError::non_recoverable(err)
                 } else {
                     CredentialsError::provider_error(err)
@@ -313,10 +314,11 @@ async fn load_sso_credentials(
                 }
             })?
     };
-    // The token is still expired when it cannot be refreshed: it lacks the refresh metadata, or the
-    // refresh attempt failed. Signing in again is the only fix, so fail before calling SSO with it.
+    // The token stays expired when the provider cannot refresh it. The token can lack the refresh
+    // metadata, or the refresh attempt can fail. The provider returns an error and does not call
+    // `GetRoleCredentials` with the expired token.
     if token.expires_at <= time_source.now() {
-        return Err(CredentialsError::non_recoverable(
+        return Err(CredentialsError::source_expired(
             SsoTokenProviderError::ExpiredToken,
         ));
     }
@@ -377,36 +379,56 @@ mod test {
     use aws_sdk_sso::types::error::UnauthorizedException;
     use aws_smithy_types::error::ErrorMetadata;
 
-    // An expired SSO token whose refresh fails is non-recoverable, and the provider does not call
-    // `GetRoleCredentials` with it.
-    #[tokio::test]
-    async fn expired_token_with_failed_refresh_is_non_recoverable() {
+    // The cached SSO token expired at 1640437200 (2021-12-25T13:00:00Z). The test clock is 30
+    // minutes later, at 1640439000.
+    const EXPIRED_TOKEN: &str = r#"
+        { "startUrl": "https://d-123.awsapps.com/start",
+          "region": "us-west-2",
+          "accessToken": "cachedtoken",
+          "expiresAt": "2021-12-25T13:00:00Z",
+          "clientId": "clientid",
+          "clientSecret": "YSBzZWNyZXQ=",
+          "registrationExpiresAt": "2022-12-25T13:30:00Z",
+          "refreshToken": "cachedrefreshtoken" }
+        "#;
+    // Cache file for the session name `test`.
+    const SESSION_TOKEN_PATH: &str =
+        "/home/user/.aws/sso/cache/a94a8fe5ccb19ba61c4c0873d391e987982fbbd3.json";
+    // Cache file for the start URL, read when no session name is set.
+    const START_URL_TOKEN_PATH: &str =
+        "/home/user/.aws/sso/cache/2b829a45f04c9828cb45b7d092d8e4aa30818393.json";
+
+    fn test_time_source() -> SharedTimeSource {
         use aws_smithy_async::time::StaticTimeSource;
+        use std::time::{Duration, UNIX_EPOCH};
+        SharedTimeSource::new(StaticTimeSource::new(
+            UNIX_EPOCH + Duration::from_secs(1640439000),
+        ))
+    }
+
+    fn test_sso_provider_config(session_name: Option<&str>) -> SsoProviderConfig {
+        SsoProviderConfig {
+            account_id: "123456789012".into(),
+            role_name: "role".into(),
+            start_url: "https://d-123.awsapps.com/start".into(),
+            region: Region::new("us-west-2"),
+            session_name: session_name.map(Into::into),
+        }
+    }
+
+    // Loads role credentials with an expired SSO token through the session path. A token with a
+    // refresh token gets one failed refresh request. Returns the error and the number of HTTP
+    // requests sent.
+    async fn load_with_expired_token(token: &str) -> (CredentialsError, usize) {
         use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
         use aws_smithy_types::body::SdkBody;
         use aws_smithy_types::retry::RetryConfig;
-        use std::time::{Duration, UNIX_EPOCH};
 
-        // The cached token expired at 1640437200 (2021-12-25T13:00:00Z). The registration and
-        // refresh token are still usable, so the provider attempts a refresh.
-        let fs = Fs::from_slice(&[(
-            "/home/user/.aws/sso/cache/a94a8fe5ccb19ba61c4c0873d391e987982fbbd3.json",
-            r#"
-            { "startUrl": "https://d-123.awsapps.com/start",
-              "region": "us-west-2",
-              "accessToken": "cachedtoken",
-              "expiresAt": "2021-12-25T13:00:00Z",
-              "clientId": "clientid",
-              "clientSecret": "YSBzZWNyZXQ=",
-              "registrationExpiresAt": "2022-12-25T13:30:00Z",
-              "refreshToken": "cachedrefreshtoken" }
-            "#,
-        )]);
+        let fs = Fs::from_slice(&[(SESSION_TOKEN_PATH, token)]);
         let env = Env::from_slice(&[("HOME", "/home/user")]);
-        let time_source = SharedTimeSource::new(StaticTimeSource::new(
-            UNIX_EPOCH + Duration::from_secs(1640439000),
-        ));
-        // The only response fails the refresh. A `GetRoleCredentials` call would be a second request.
+        let time_source = test_time_source();
+        // The only response is a failed refresh. A `GetRoleCredentials` call would send a second
+        // request.
         let http_client = StaticReplayClient::new(vec![ReplayEvent::new(
             http::Request::builder()
                 .uri("https://oidc.us-west-2.amazonaws.com/token")
@@ -429,16 +451,9 @@ mod test {
             .region(Region::new("us-west-2"))
             .start_url("https://d-123.awsapps.com/start")
             .build_with(env.clone(), fs.clone());
-        let sso_provider_config = SsoProviderConfig {
-            account_id: "123456789012".into(),
-            role_name: "role".into(),
-            start_url: "https://d-123.awsapps.com/start".into(),
-            region: Region::new("us-west-2"),
-            session_name: Some("test".into()),
-        };
 
         let err = load_sso_credentials(
-            &sso_provider_config,
+            &test_sso_provider_config(Some("test")),
             &sdk_config,
             Some(&token_provider),
             &env,
@@ -447,24 +462,65 @@ mod test {
         )
         .await
         .expect_err("an expired token must fail");
-        assert!(err.is_non_recoverable(), "{err:?}");
-        assert_eq!(
-            http_client.actual_requests().count(),
-            1,
-            "only the failed refresh is sent"
+        (err, http_client.actual_requests().count())
+    }
+
+    // An expired SSO token with a failed refresh is a source-expired error. The provider does not
+    // call `GetRoleCredentials` with the token.
+    #[tokio::test]
+    async fn expired_token_with_failed_refresh_is_source_expired() {
+        let (err, requests) = load_with_expired_token(EXPIRED_TOKEN).await;
+        assert!(matches!(err, CredentialsError::SourceExpired(_)), "{err:?}");
+        assert_eq!(requests, 1, "only the failed refresh is sent");
+    }
+
+    // The provider cannot refresh an expired SSO token that has no refresh token.
+    #[tokio::test]
+    async fn expired_token_without_refresh_token_is_source_expired() {
+        let token = EXPIRED_TOKEN.replace(
+            r#",
+          "refreshToken": "cachedrefreshtoken""#,
+            "",
         );
+        assert!(!token.contains("refreshToken"));
+        let (err, requests) = load_with_expired_token(&token).await;
+        assert!(matches!(err, CredentialsError::SourceExpired(_)), "{err:?}");
+        assert_eq!(requests, 0, "no refresh is attempted");
+    }
+
+    // Builds a provider that reads the token for the start URL. That path never refreshes the
+    // token.
+    fn start_url_provider(
+        token: &str,
+        http_client: impl aws_smithy_runtime_api::client::http::HttpClient + 'static,
+    ) -> SsoCredentialsProvider {
+        let provider_config = ProviderConfig::empty()
+            .with_fs(Fs::from_slice(&[(START_URL_TOKEN_PATH, token)]))
+            .with_env(Env::from_slice(&[("HOME", "/home/user")]))
+            .with_http_client(http_client)
+            .with_time_source(test_time_source())
+            .with_region(Some(Region::new("us-west-2")));
+        SsoCredentialsProvider::new(&provider_config, test_sso_provider_config(None))
+    }
+
+    // On the start URL path, the provider cannot refresh an expired token.
+    #[tokio::test]
+    async fn expired_start_url_token_is_source_expired() {
+        let provider = start_url_provider(EXPIRED_TOKEN, crate::test_case::no_traffic_client());
+        let err = provider
+            .provide_credentials()
+            .await
+            .expect_err("an expired token must fail");
+        assert!(matches!(err, CredentialsError::SourceExpired(_)), "{err:?}");
     }
 
     #[test]
     fn sso_token_error_classification() {
-        for err in [
-            TokenError::provider_error(SsoTokenProviderError::ExpiredToken),
-            TokenError::provider_error(SsoTokenProviderError::FailedToLoadToken {
+        assert!(resolved_token_error_is_non_recoverable(
+            &TokenError::provider_error(SsoTokenProviderError::FailedToLoadToken {
                 source: "missing token file".into(),
-            }),
-        ] {
-            assert!(resolved_token_error_is_non_recoverable(&err));
-        }
+            })
+        ));
         for err in [
             TokenError::provider_error(SsoTokenProviderError::BadExpirationTimeFromSsoOidc),
             TokenError::provider_error("network error"),

@@ -288,8 +288,13 @@ impl StaticStabilityCache {
             }
             Err(err) => {
                 // A non-recoverable error raises immediately — before backoff and before
-                // serve-cached. The cache holds only a predicate, naming no error types.
-                if self.non_recoverable.as_ref().is_some_and(|p| p(&err)) {
+                // serve-cached. A source-expired error is non-recoverable unless the cache serves
+                // valid credentials. The cache reads its state after the source call, so an
+                // `invalidate` during the call applies.
+                let non_recoverable = self.non_recoverable.as_ref().is_some_and(|p| p(&err))
+                    || (aws_source_expired(&err)
+                        && !part.state.lock().unwrap().serves_valid(prev.as_ref(), now));
+                if non_recoverable {
                     // Cache the terminal error for a short, jittered window so repeat callers are
                     // served it without another source call; still raise it to this caller now.
                     let cached = CachedNonRecoverableError(Arc::from(err));
@@ -470,6 +475,12 @@ struct CachedState {
 }
 
 impl CachedState {
+    // Returns whether `prev`, the identity cached before a refresh, is eligible and has not
+    // expired. `invalidate` expires the cached identity, so a rejected identity is not valid.
+    fn serves_valid(&self, prev: Option<&Identity>, now: SystemTime) -> bool {
+        prev.is_some_and(eligible) && !expired(self.expiration, now)
+    }
+
     // Returns the identity that a caller waiting on the initial fetch can reuse, even if it is
     // already expired. `refresh` stores the identity's own expiration and `invalidate` replaces
     // it, so a mismatch means a service rejected the identity after the fetch.
@@ -586,6 +597,22 @@ impl Error for CachedNonRecoverableError {
 // `CredentialsError::NonRecoverable` anywhere in the source chain bypasses backoff and static
 // stability. Providers such as `ChainProvider` wrap the base-provider error, so walk the chain
 // rather than inspecting only the outermost error.
+// Returns whether a `CredentialsError::SourceExpired` is anywhere in the source chain. The error is
+// recoverable while the cache serves valid credentials, and non-recoverable otherwise.
+fn aws_source_expired(err: &BoxError) -> bool {
+    let mut source: Option<&(dyn Error + 'static)> = Some(&**err);
+    while let Some(e) = source {
+        if matches!(
+            e.downcast_ref::<CredentialsError>(),
+            Some(CredentialsError::SourceExpired(_))
+        ) {
+            return true;
+        }
+        source = e.source();
+    }
+    false
+}
+
 fn aws_non_recoverable(err: &BoxError) -> bool {
     let mut source: Option<&(dyn Error + 'static)> = Some(&**err);
     while let Some(e) = source {
@@ -1430,6 +1457,51 @@ mod tests {
                 next
             })
         }
+    }
+
+    fn source_expired() -> Result<Identity, BoxError> {
+        Err(CredentialsError::source_expired("the SSO token has expired").into())
+    }
+
+    fn raised_non_recoverable(r: &Result<Identity, BoxError>) -> bool {
+        r.as_ref()
+            .err()
+            .is_some_and(|e| e.downcast_ref::<CachedNonRecoverableError>().is_some())
+    }
+
+    // A source-expired error is recoverable while the cached credentials are valid. The cache
+    // serves them and applies the refresh backoff.
+    #[tokio::test]
+    async fn source_expired_serves_valid_cached_credentials() {
+        let h = Harness::new(vec![Ok(identity(1, 3600, true)), source_expired()]);
+        assert_eq!(id_of(&h.get().await.0.unwrap()), 1);
+
+        h.advance_to(3000).await; // advisory window
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
+        assert_eq!(id_of(&r.unwrap()), 1);
+
+        let (r, contacted) = h.get().await;
+        assert!(!contacted, "the refresh backoff applies");
+        assert_eq!(id_of(&r.unwrap()), 1);
+    }
+
+    // A source-expired error is non-recoverable when the cache has no credentials, when the cached
+    // credentials have expired, or after a service rejected them.
+    #[tokio::test]
+    async fn source_expired_without_valid_cached_credentials_is_non_recoverable() {
+        let h = Harness::new(vec![source_expired()]);
+        assert!(raised_non_recoverable(&h.get().await.0), "initial fetch");
+
+        let h = Harness::new(vec![Ok(identity(1, 3600, true)), source_expired()]);
+        h.get().await.0.unwrap();
+        h.advance_to(3700).await;
+        assert!(raised_non_recoverable(&h.get().await.0), "expired");
+
+        let h = Harness::new(vec![Ok(identity(1, 3600, true)), source_expired()]);
+        let served = h.get().await.0.unwrap();
+        h.cache.invalidate(&served);
+        assert!(raised_non_recoverable(&h.get().await.0), "invalidated");
     }
 
     // A caller waiting on the initial fetch must not reuse an identity that a service rejected
