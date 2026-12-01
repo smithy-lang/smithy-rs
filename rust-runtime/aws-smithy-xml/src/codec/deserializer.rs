@@ -327,9 +327,9 @@ impl<'a> XmlDeserializer<'a> {
 ///
 /// Robust to start-tag attributes (e.g. `<Error xmlns="...">`), nested
 /// same-name elements, comments, and CDATA, which a naive substring search
-/// would mishandle. Both the AWS REST XML error path (`name == "Error"`) and
-/// the awsQuery response path (`name.ends_with("Result") || name == "Error"`)
-/// build on this.
+/// would mishandle. The AWS REST XML error path (`name == "Error"`) builds on
+/// this; protocols that require an exact root/child pair use
+/// [`find_wrapped_depth2_element_slice_by`].
 pub fn find_depth2_element_slice_by(
     body: &[u8],
     predicate: impl Fn(&str) -> bool,
@@ -352,6 +352,35 @@ pub fn find_depth2_element_slice_by(
         }
     }
     None
+}
+
+/// Locate the first depth-2 XML element when its local name satisfies
+/// `child_predicate`, but only when the document root's local name satisfies
+/// `root_predicate`. Returns the byte slice covering the child
+/// (`<El>...</El>`, inclusive of tags).
+///
+/// Unlike [`find_depth2_element_slice_by`], this function never returns the
+/// root itself or scans past a different first child. It is intended for
+/// protocols whose wire format requires a specific root/child envelope pair.
+pub fn find_wrapped_depth2_element_slice_by(
+    body: &[u8],
+    root_predicate: impl Fn(&str) -> bool,
+    child_predicate: impl Fn(&str) -> bool,
+) -> Option<&[u8]> {
+    let mut doc = Document::try_from(body).ok()?;
+    let mut root = doc.root_element().ok()?;
+    if !root_predicate(root.start_el().local()) {
+        return None;
+    }
+    let tag = root.next_tag()?;
+    let local = tag.start_el().local();
+    if !child_predicate(local) {
+        return None;
+    }
+    // `local` is a `&str` borrowed from `body`, satisfying the
+    // pointer-containment invariant of `element_start`.
+    let start = XmlDeserializer::element_start(body, local);
+    Some(&body[start..tag.end_offset()])
 }
 
 impl ShapeDeserializer for XmlDeserializer<'_> {
@@ -2114,6 +2143,58 @@ mod tests {
     fn find_depth2_by_predicate_no_match() {
         let xml = b"<Resp><Metadata/></Resp>";
         assert_eq!(find_depth2_element_slice_by(xml, |n| n == "Error"), None);
+    }
+
+    #[test]
+    fn find_wrapped_depth2_requires_matching_root_and_child() {
+        let xml = b"<FooResponse><FooResult><A>1</A></FooResult></FooResponse>";
+        assert_eq!(
+            find_wrapped_depth2_element_slice_by(
+                xml,
+                |root| root == "FooResponse",
+                |child| child == "FooResult",
+            ),
+            Some(&b"<FooResult><A>1</A></FooResult>"[..])
+        );
+        assert_eq!(
+            find_wrapped_depth2_element_slice_by(
+                xml,
+                |root| root == "BarResponse",
+                |child| child == "FooResult",
+            ),
+            None
+        );
+        assert_eq!(
+            find_wrapped_depth2_element_slice_by(
+                xml,
+                |root| root == "FooResponse",
+                |child| child == "BarResult",
+            ),
+            None
+        );
+        let result_after_metadata =
+            b"<FooResponse><Metadata/><FooResult><A>1</A></FooResult></FooResponse>";
+        assert_eq!(
+            find_wrapped_depth2_element_slice_by(
+                result_after_metadata,
+                |root| root == "FooResponse",
+                |child| child == "FooResult",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn find_wrapped_depth2_does_not_return_the_root() {
+        let xml = b"<FooResult><A>1</A></FooResult>";
+        assert_eq!(
+            find_wrapped_depth2_element_slice_by(
+                xml,
+                |root| root == "FooResult",
+                |child| child == "FooResult",
+            ),
+            None
+        );
     }
 
     #[test]

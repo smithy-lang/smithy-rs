@@ -137,6 +137,10 @@ class ClientProtocolTestGenerator(
 
     private val rc = codegenContext.runtimeConfig
 
+    private val protocolTestHelpers = CargoDependency.smithyProtocolTestHelpersForHttpVersion(rc).toType()
+
+    override fun protocolTestHelper(name: String): RT = protocolTestHelpers.resolve(name)
+
     private val inputShape = operationShape.inputShape(codegenContext.model)
     private val outputShape = operationShape.outputShape(codegenContext.model)
 
@@ -296,7 +300,7 @@ class ClientProtocolTestGenerator(
             let config = op.config().expect("the operation has config");
             let de = config.load::<#{SharedResponseDeserializer}>().expect("the config must have a deserializer");
 
-            // Build a config bag with the protocol for schema-based deserialization
+            // Build a config bag with the settings required for schema-based deserialization
             ##[allow(unused_mut)]
             let mut test_cfg = #{ConfigBag}::base();
             #{inject_protocol}
@@ -311,9 +315,9 @@ class ClientProtocolTestGenerator(
             """,
             "ConfigBag" to RT.configBag(rc),
             "copy_from_slice" to RT.Bytes.resolve("copy_from_slice"),
-            "decode_body_data" to RT.protocolTest(rc, "decode_body_data"),
+            "decode_body_data" to protocolTestHelper("decode_body_data"),
             "DeserializeResponse" to RT.smithyRuntimeApiClient(rc).resolve("client::ser_de::DeserializeResponse"),
-            "MediaType" to RT.protocolTest(rc, "MediaType"),
+            "MediaType" to protocolTestHelper("MediaType"),
             "Operation" to codegenContext.symbolProvider.toSymbol(operationShape),
             "RuntimePlugin" to RT.runtimePlugin(rc),
             "SdkBody" to RT.sdkBody(rc),
@@ -368,7 +372,7 @@ class ClientProtocolTestGenerator(
             } else {
                 when (codegenContext.model.expectShape(member.target)) {
                     is DoubleShape, is FloatShape -> {
-                        addUseImports(RT.protocolTest(rc, "FloatEquals").toSymbol())
+                        addUseImports(protocolTestHelper("FloatEquals").toSymbol())
                         rust(
                             """
                             assert!(parsed.$memberName.float_equals(&expected_output.$memberName),
@@ -396,6 +400,7 @@ class ClientProtocolTestGenerator(
                 val smithySchema = RT.smithySchema(codegenContext.runtimeConfig)
                 val protocol = codegenContext.protocol
                 val serviceShapeName = codegenContext.serviceShape.id.name
+                val operationName = codegenContext.symbolProvider.toSymbol(operationShape).name
 
                 val smithyXml = CargoDependency.smithyXml(codegenContext.runtimeConfig).toType()
                 val (protocolType, constructor) =
@@ -428,12 +433,27 @@ class ClientProtocolTestGenerator(
                     {
                         let mut layer = #{Layer}::new("test_protocol");
                         layer.store_put(#{SharedClientProtocol}::new(#{ProtocolType}::$constructor));
+                        #{OperationMetadata}
                         test_cfg.push_shared_layer(layer.freeze());
                     }
                     """,
                     "Layer" to RT.smithyTypes(codegenContext.runtimeConfig).resolve("config_bag::Layer"),
                     "SharedClientProtocol" to smithySchema.resolve("protocol::SharedClientProtocol"),
                     "ProtocolType" to protocolType,
+                    "OperationMetadata" to
+                        writable {
+                            if (protocol == software.amazon.smithy.aws.traits.protocols.AwsQueryTrait.ID) {
+                                rustTemplate(
+                                    """
+                                    layer.store_put(#{Metadata}::new(
+                                        ${operationName.dq()},
+                                        ${serviceShapeName.dq()},
+                                    ));
+                                    """,
+                                    "Metadata" to RT.smithyRuntimeApiClient(rc).resolve("client::orchestrator::Metadata"),
+                                )
+                            }
+                        },
                 )
             }
         }
@@ -459,8 +479,8 @@ class ClientProtocolTestGenerator(
                     "#T(body, ${
                         rustWriter.escape(body).dq()
                     }, #T::from(${(mediaType ?: "unknown").dq()}))",
-                    RT.protocolTest(rc, "validate_body"),
-                    RT.protocolTest(rc, "MediaType"),
+                    protocolTestHelper("validate_body"),
+                    protocolTestHelper("MediaType"),
                 )
             }
         }

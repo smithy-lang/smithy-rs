@@ -56,8 +56,8 @@ impl Deref for Name {
 #[derive(Debug)]
 enum ElementName {
     /// The collection has no element schema, as for the member-less placeholder
-    /// codegen passes for a nested aggregate. Use the name inherited from the
-    /// enclosing collection.
+    /// codegen passes for a nested aggregate past a recursive boundary. Use the
+    /// name inherited from the enclosing collection.
     Inherit,
     /// The element schema has neither `@xmlName` nor a member name.
     Default,
@@ -102,8 +102,9 @@ struct CollectionNames {
     /// The map key name.
     key: ElementName,
     /// Names for a nested aggregate element that arrives with a member-less
-    /// placeholder schema (codegen passes `prelude::DOCUMENT` for nested
-    /// aggregates): its own element (or value) and key names. They are recovered
+    /// placeholder schema (codegen passes `prelude::DOCUMENT` for a nested
+    /// aggregate past a recursive boundary): its own element (or value) and key
+    /// names. They are recovered
     /// from this collection's element schema, mirroring the one-level recovery the
     /// XML serializer performs.
     nested_element: Option<Name>,
@@ -121,6 +122,10 @@ static COLLECTION_NAMES: SchemaExtensionKey<CollectionNames> = SchemaExtensionKe
 });
 
 enum CollectionContext {
+    /// Members of a structure or union are being written. Their parameter names
+    /// come from their member names, even when the structure is itself an
+    /// element of a list or map.
+    Struct,
     List {
         index: usize,
         /// See [`CollectionNames::nested_element`].
@@ -142,13 +147,15 @@ enum CollectionContext {
 
 /// Returns the path segment for the current collection element and advances the
 /// cursor: a 1-based index for lists, `<index>.<key|value_name>` for maps. Returns
-/// `None` when not inside a collection.
+/// `None` when the value being written is not a collection element: at the root,
+/// or a member of a structure.
 ///
 /// Takes the stack rather than the serializer so the segment, which borrows its
 /// name from the stack, can be written into the serializer's other fields.
 fn next_collection_segment(context_stack: &mut [CollectionContext]) -> Option<Segment<'_>> {
     let ctx = context_stack.last_mut()?;
     Some(match ctx {
+        CollectionContext::Struct => return None,
         CollectionContext::List { index, .. } => {
             let seg = Segment::Index(*index);
             *index += 1;
@@ -225,12 +232,13 @@ impl QueryShapeSerializer {
     }
 
     /// Names to hand a nested aggregate element/value that arrives with a
-    /// member-less placeholder schema (codegen passes `prelude::DOCUMENT` for
-    /// nested aggregates). The immediate parent collection resolves these from
-    /// its element/value schema while it still holds the schema borrow and
-    /// stashes them owned, so a nested `write_list`/`write_map` can recover its
-    /// `@xmlName`/member names one level down. This mirrors the one-level
-    /// recovery the XML serializer performs via its owned `list_item_name`.
+    /// member-less placeholder schema (codegen passes `prelude::DOCUMENT` for a
+    /// nested aggregate past a recursive boundary). The immediate parent
+    /// collection resolves these from its element/value schema while it still
+    /// holds the schema borrow and stashes them owned, so a nested
+    /// `write_list`/`write_map` can recover its `@xmlName`/member names one level
+    /// down. This mirrors the one-level recovery the XML serializer performs via
+    /// its owned `list_item_name`.
     ///
     /// Returns `(inherited_member_name, inherited_key_name)` from the current
     /// top-of-stack collection, but only at a map's value position
@@ -266,15 +274,35 @@ impl QueryShapeSerializer {
         self.prefix.truncate(prev_len);
     }
 
+    /// Pushes the parameter-name segment for an aggregate about to be written and
+    /// returns whether one was pushed.
+    ///
+    /// Position decides the segment, not the schema. An element of the enclosing
+    /// list or map takes the collection segment (`N` or `N.value`), whatever schema
+    /// codegen passes for it: a nested list or map arrives with its parent's
+    /// `member` or `value` member schema, which has a member name, or with
+    /// `prelude::DOCUMENT` past a recursive boundary. Otherwise a schema with a
+    /// member name is a structure member and takes that name, and anything else is
+    /// the root, which takes no segment.
+    fn push_value_prefix(&mut self, schema: &Schema<'_>) -> bool {
+        if let Some(seg) = next_collection_segment(&mut self.context_stack) {
+            push_prefix_segment(&mut self.prefix, &mut self.prefix_lengths, seg);
+            true
+        } else if schema.member_name().is_some() {
+            self.push_prefix(self.wire_name(schema));
+            true
+        } else {
+            false
+        }
+    }
+
     /// Appends `&<param>=<value>` to the output, where `<param>` is `prefix` joined
     /// with either the collection segment (for an anonymous element) or the scalar's
     /// own wire name.
     fn write_scalar(&mut self, schema: &Schema<'_>, value: &str) -> Result<(), SerdeError> {
-        let segment = if schema.member_name().is_none() {
-            next_collection_segment(&mut self.context_stack)
-        } else {
-            None
-        };
+        // An element of the enclosing collection is named by its position; see
+        // `push_value_prefix`.
+        let segment = next_collection_segment(&mut self.context_stack);
         self.output.push('&');
         // Writing to a String is infallible.
         match segment {
@@ -317,18 +345,11 @@ impl ShapeSerializer for QueryShapeSerializer {
         schema: &Schema<'_>,
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
-        let is_member = schema.member_name().is_some();
-        let pushed_index = if is_member {
-            self.push_prefix(self.wire_name(schema));
-            false
-        } else if let Some(seg) = next_collection_segment(&mut self.context_stack) {
-            push_prefix_segment(&mut self.prefix, &mut self.prefix_lengths, seg);
-            true
-        } else {
-            false
-        };
+        let pushed = self.push_value_prefix(schema);
+        self.context_stack.push(CollectionContext::Struct);
         value.serialize_members(self)?;
-        if is_member || pushed_index {
+        self.context_stack.pop();
+        if pushed {
             self.pop_prefix();
         }
         Ok(())
@@ -340,21 +361,12 @@ impl ShapeSerializer for QueryShapeSerializer {
         write_elements: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
         // Read any name inherited from the enclosing collection BEFORE
-        // `next_collection_segment` mutates its cursor (a nested list arrives with
-        // a member-less `prelude::DOCUMENT`; its real `@xmlName`/member name is
-        // recovered from the parent here).
+        // `next_collection_segment` mutates its cursor (past a recursive boundary a
+        // nested list arrives with a member-less `prelude::DOCUMENT`; its real
+        // `@xmlName`/member name is recovered from the parent here).
         let (inherited_member, _inherited_key) = self.inherited_child_names();
         let flat = schema.xml_flattened();
-        let is_member = schema.member_name().is_some();
-        let pushed_index = if is_member {
-            self.push_prefix(self.wire_name(schema));
-            false
-        } else if let Some(seg) = next_collection_segment(&mut self.context_stack) {
-            push_prefix_segment(&mut self.prefix, &mut self.prefix_lengths, seg);
-            true
-        } else {
-            false
-        };
+        let pushed = self.push_value_prefix(schema);
         let names = schema.extension(&COLLECTION_NAMES);
         if !flat {
             // This list's element name: its own member info, else the name
@@ -368,19 +380,25 @@ impl ShapeSerializer for QueryShapeSerializer {
             inherited_member_name: names.nested_element.clone(),
             inherited_key_name: names.nested_key.clone(),
         });
-        let output_len_before = self.output.len();
         write_elements(self)?;
-        let wrote_elements = self.output.len() > output_len_before;
-        self.context_stack.pop();
+        let is_empty = match self.context_stack.pop() {
+            Some(CollectionContext::List { index: 1, .. }) => true,
+            Some(CollectionContext::List { .. }) => false,
+            _ => unreachable!("the list collection context must remain on the stack"),
+        };
         if !flat {
             self.pop_prefix();
         }
-        if !wrote_elements && is_member {
+        // A list with no elements is sent as a bare parameter, whether it is a
+        // structure member or a nested element, as the legacy `QueryListWriter`
+        // does. A list whose elements wrote no parameters is not empty, so like
+        // `QueryListWriter` it sends nothing.
+        if is_empty && pushed {
             self.output.push('&');
             self.output.push_str(&self.prefix);
             self.output.push('=');
         }
-        if is_member || pushed_index {
+        if pushed {
             self.pop_prefix();
         }
         Ok(())
@@ -392,20 +410,11 @@ impl ShapeSerializer for QueryShapeSerializer {
         write_entries: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
         // Read inherited names BEFORE `next_collection_segment` mutates the
-        // enclosing collection's cursor (a nested map arrives member-less;
-        // recover its key/value names from the parent here).
+        // enclosing collection's cursor (past a recursive boundary a nested map
+        // arrives member-less; recover its key/value names from the parent here).
         let (inherited_member, inherited_key) = self.inherited_child_names();
         let flat = schema.xml_flattened();
-        let is_member = schema.member_name().is_some();
-        let pushed_index = if is_member {
-            self.push_prefix(self.wire_name(schema));
-            false
-        } else if let Some(seg) = next_collection_segment(&mut self.context_stack) {
-            push_prefix_segment(&mut self.prefix, &mut self.prefix_lengths, seg);
-            true
-        } else {
-            false
-        };
+        let pushed = self.push_value_prefix(schema);
         if !flat {
             self.push_prefix("entry");
         }
@@ -426,7 +435,7 @@ impl ShapeSerializer for QueryShapeSerializer {
         if !flat {
             self.pop_prefix();
         }
-        if is_member || pushed_index {
+        if pushed {
             self.pop_prefix();
         }
         Ok(())
@@ -1032,6 +1041,234 @@ mod cross_validation {
              &MapOfMaps.entry.1.value.entry.1.K=ik\
              &MapOfMaps.entry.1.value.entry.1.V=iv"
         );
+    }
+
+    /// A `map<string, list<string>>` as codegen writes it: the inner `write_list`
+    /// gets the map's `value` member schema, which has a member name. The list is
+    /// still a map value, so it takes the entry's index, and an empty one is sent
+    /// as a bare parameter. Covers the `QueryMapOfLists` protocol test.
+    #[test]
+    fn map_of_lists_with_value_member_schema_matches_legacy() {
+        static VALUE_MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "M$value$member"),
+            ShapeType::String,
+            "member",
+            0,
+        );
+        static VALUE: Schema<'static> =
+            Schema::new_member(shape_id!("test", "M$value"), ShapeType::List, "value", 1)
+                .with_list_member(&VALUE_MEMBER);
+        static KEY: Schema<'static> =
+            Schema::new_member(shape_id!("test", "M$key"), ShapeType::String, "key", 0);
+        static MAP: Schema<'static> =
+            Schema::new_member(shape_id!("test", "I"), ShapeType::Map, "MapOfLists", 0)
+                .with_map_members(&KEY, &VALUE);
+
+        let mut ser = QueryShapeSerializer::new("Op", "1.0");
+        ser.write_map(&MAP, &|s| {
+            s.write_string(&aws_smithy_schema::prelude::STRING, "foo")?;
+            s.write_list(&VALUE, &|l| {
+                l.write_string(&aws_smithy_schema::prelude::STRING, "A")?;
+                l.write_string(&aws_smithy_schema::prelude::STRING, "B")
+            })?;
+            s.write_string(&aws_smithy_schema::prelude::STRING, "bar")?;
+            s.write_list(&VALUE, &|_| Ok(()))
+        })
+        .unwrap();
+
+        let mut expected = String::new();
+        let mut writer = QueryWriter::new(&mut expected, "Op", "1.0");
+        let mut map = writer.prefix("MapOfLists").start_map(false, "key", "value");
+        let mut list = map.entry("foo").start_list(false, None);
+        list.entry().string("A");
+        list.entry().string("B");
+        list.finish();
+        map.entry("bar").start_list(false, None).finish();
+        map.finish();
+        writer.finish();
+
+        let actual = String::from_utf8(ser.finish()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual,
+            "Action=Op&Version=1.0\
+             &MapOfLists.entry.1.key=foo\
+             &MapOfLists.entry.1.value.member.1=A\
+             &MapOfLists.entry.1.value.member.2=B\
+             &MapOfLists.entry.2.key=bar\
+             &MapOfLists.entry.2.value="
+        );
+    }
+
+    /// A `list<list<string>>` as codegen writes it: the inner `write_list` gets the
+    /// outer list's `member` member schema.
+    #[test]
+    fn list_of_lists_with_member_schema_matches_legacy() {
+        static INNER_MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "L$member$member"),
+            ShapeType::String,
+            "member",
+            0,
+        );
+        static MEMBER: Schema<'static> =
+            Schema::new_member(shape_id!("test", "L$member"), ShapeType::List, "member", 0)
+                .with_list_member(&INNER_MEMBER);
+        static OUTER: Schema<'static> =
+            Schema::new_member(shape_id!("test", "I"), ShapeType::List, "Outer", 0)
+                .with_list_member(&MEMBER);
+
+        let mut ser = QueryShapeSerializer::new("Op", "1.0");
+        ser.write_list(&OUTER, &|s| {
+            s.write_list(&MEMBER, &|l| {
+                l.write_string(&aws_smithy_schema::prelude::STRING, "a")?;
+                l.write_string(&aws_smithy_schema::prelude::STRING, "b")
+            })?;
+            s.write_list(&MEMBER, &|_| Ok(()))
+        })
+        .unwrap();
+
+        let mut expected = String::new();
+        let mut writer = QueryWriter::new(&mut expected, "Op", "1.0");
+        let mut outer = writer.prefix("Outer").start_list(false, None);
+        let mut inner = outer.entry().start_list(false, None);
+        inner.entry().string("a");
+        inner.entry().string("b");
+        inner.finish();
+        outer.entry().start_list(false, None).finish();
+        outer.finish();
+        writer.finish();
+
+        let actual = String::from_utf8(ser.finish()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual,
+            "Action=Op&Version=1.0\
+             &Outer.member.1.member.1=a\
+             &Outer.member.1.member.2=b\
+             &Outer.member.2="
+        );
+    }
+
+    #[test]
+    fn list_of_structs_with_no_members_set_matches_legacy() {
+        static ITEM_NAME: Schema<'static> =
+            Schema::new_member(shape_id!("test", "Item$Name"), ShapeType::String, "Name", 0);
+        static ITEM: Schema<'static> = Schema::new_struct(
+            shape_id!("test", "Item"),
+            ShapeType::Structure,
+            &[&ITEM_NAME],
+        );
+        static ITEMS_MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Items$member"),
+            ShapeType::Structure,
+            "member",
+            0,
+        );
+        static ITEMS: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Input$Items"),
+            ShapeType::List,
+            "Items",
+            0,
+        )
+        .with_list_member(&ITEMS_MEMBER);
+
+        struct Item(Option<&'static str>);
+        impl SerializableStruct for Item {
+            fn schema(&self) -> &Schema<'_> {
+                &ITEM
+            }
+
+            fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                if let Some(name) = self.0 {
+                    s.write_string(&ITEM_NAME, name)?;
+                }
+                Ok(())
+            }
+        }
+
+        let mut ser = QueryShapeSerializer::new("Op", "1.0");
+        ser.write_list(&ITEMS, &|list| {
+            list.write_struct(&ITEM, &Item(None))?;
+            list.write_struct(&ITEM, &Item(None))
+        })
+        .unwrap();
+
+        let mut expected = String::new();
+        let mut writer = QueryWriter::new(&mut expected, "Op", "1.0");
+        let mut list = writer.prefix("Items").start_list(false, None);
+        let _ = list.entry();
+        let _ = list.entry();
+        list.finish();
+        writer.finish();
+
+        let actual = String::from_utf8(ser.finish()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual, "Action=Op&Version=1.0");
+    }
+
+    #[test]
+    fn nested_list_of_structs_with_no_members_set_matches_legacy() {
+        static ITEM_NAME: Schema<'static> =
+            Schema::new_member(shape_id!("test", "Item$Name"), ShapeType::String, "Name", 0);
+        static ITEM: Schema<'static> = Schema::new_struct(
+            shape_id!("test", "Item"),
+            ShapeType::Structure,
+            &[&ITEM_NAME],
+        );
+        static ITEM_MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Inner$member"),
+            ShapeType::Structure,
+            "member",
+            0,
+        );
+        static INNER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Outer$member"),
+            ShapeType::List,
+            "member",
+            0,
+        )
+        .with_list_member(&ITEM_MEMBER);
+        static OUTER: Schema<'static> = Schema::new_member(
+            shape_id!("test", "Input$Outer"),
+            ShapeType::List,
+            "Outer",
+            0,
+        )
+        .with_list_member(&INNER);
+
+        struct Item;
+        impl SerializableStruct for Item {
+            fn schema(&self) -> &Schema<'_> {
+                &ITEM
+            }
+
+            fn serialize_members(&self, _: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                Ok(())
+            }
+        }
+
+        let mut ser = QueryShapeSerializer::new("Op", "1.0");
+        ser.write_list(&OUTER, &|outer| {
+            outer.write_list(&INNER, &|inner| {
+                inner.write_struct(&ITEM, &Item)?;
+                inner.write_struct(&ITEM, &Item)
+            })
+        })
+        .unwrap();
+
+        let mut expected = String::new();
+        let mut writer = QueryWriter::new(&mut expected, "Op", "1.0");
+        let mut outer = writer.prefix("Outer").start_list(false, None);
+        let mut inner = outer.entry().start_list(false, None);
+        let _ = inner.entry();
+        let _ = inner.entry();
+        inner.finish();
+        outer.finish();
+        writer.finish();
+
+        let actual = String::from_utf8(ser.finish()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual, "Action=Op&Version=1.0");
     }
 }
 
