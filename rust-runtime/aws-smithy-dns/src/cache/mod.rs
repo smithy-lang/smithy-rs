@@ -3,6 +3,51 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+
+/*!
+Module that implements a DNS resolver that uses a shared cache to distribute addresses to resolution
+requests via a round-robin IP distribution scheme.  This resolver can be shared across a transfer
+manager's runtime threads, multiple SDK clients, etc...  In general, the cache is used to complete
+resolution requests quickly, while background resolves keep the cache fresh.
+
+### Detailed Resolution Rules (on a per-name basis):
+1. Start a background resolve if there is no background resolve in progress and either
+   1. this is the first request, or
+   1. enough time has passed since the last background resolve
+1. If the cache has at least one address, complete the request with the "least-used"
+   address and return.
+1. If there is not a background resolve in progress, fail the request and return.
+1. Queue the request so that the pending background resolve result will complete it.
+
+When a background resolution completes successfully, the resolved addresses are applied to the
+cache, and any pending requests are completed with valid addresses.
+
+When a background resolution completes unsuccessfully, all pending requests are completed with
+an error.
+
+### Additional Behavior
+
+* Addresses are removed (by TTL) on a lazy basis only after a background resolve completes
+  successfully.  This means that in the event of an outage, the cache stays frozen and
+  addresses continue to be served in spite of expiration, which is preferable to failing with
+  an empty cache.
+* Unless configured otherwise (via `with_address_types`), the resolver will attempt to complete each request
+  with both an ipv4 and ipv6 address, if available.  This allows clients to support the ["happy
+  eyeballs" v1 RFC](https://www.rfc-editor.org/info/rfc6555/).
+* This resolver also supports a feedback mechanism where addresses can be marked as (temporarily
+  or permanently) unhealthy due to external events.
+  An unhealthy address will not be used to complete a resolution request unless there are no
+  known healthy addresses.  An address can become unhealthy due to network or protocol errors.
+  A socket timeout might cause an address to become
+  unhealthy for a significant period of time (maybe that host is under extreme load).  An SNI
+  failure might cause an address to become permanently banned (the host has moved out of a front
+  end fleet and belongs to something else entirely).  Unhealthy addresses can be restored
+  to a healthy status with the passage of enough time.  Address health/unhealth is an experimental,
+  in-progress feature.
+
+ */
+
+
 mod sra;
 
 use aws_smithy_runtime_api::client::dns::*;
@@ -126,7 +171,7 @@ pub struct ResolverConfigBuilder {
 
 impl ResolverConfigBuilder {
     /// Configures the resolver that will perform name resolution in the background to populate the address cache.
-    /// If not specified, a get_addrinfo based resolver (the `TokioDnsResolver` in `aws-smithy-runtime`) will be used.
+    /// If not specified, a [get_addrinfo based resolver](aws_smithy_runtime::client::dns::TokioDnsResolver) will be used.
     pub fn with_background_resolver(mut self, resolver: SharedDnsResolver) -> Self {
         self.config.background_resolver = Some(resolver);
         self
@@ -134,7 +179,7 @@ impl ResolverConfigBuilder {
 
     /// Configures the runtime that will execute our recurrent async operation processing task as well as
     /// name resolution lookups.
-    /// If a runtime is not specified, a minimal runtime (one thread) will be created.
+    /// If a runtime is not specified, a minimal runtime will be created.
     pub fn with_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
         self.config.runtime = Some(runtime);
         self
@@ -142,7 +187,7 @@ impl ResolverConfigBuilder {
 
     /// Configures a timeout for background resolution attempts.  If the internal resolver
     /// does not complete a resolve in this duration, then the attempt is failed.  If not
-    /// specified, then `DEFAULT_CACHE_TTL` is used as a timeout.
+    /// specified, then [DEFAULT_CACHE_TTL] is used as a timeout.
     pub fn with_background_resolution_timeout(mut self, timeout: Duration) -> Self {
         self.config.background_resolution_timeout = timeout;
         self
@@ -158,20 +203,20 @@ impl ResolverConfigBuilder {
 
     /// Configures the time-to-live for each resolved address.  Re-resolves that hit the same
     /// address will extend the address's lifetime appropriately.  If not specified, defaults
-    /// to `DEFAULT_CACHE_TTL`
+    /// to [DEFAULT_CACHE_TTL]
     pub fn with_resolution_ttl(mut self, ttl: Duration) -> Self {
         self.config.resolution_ttl = ttl;
         self
     }
 
     /// Configures the per-name delay between invocations of the background resolver.  If not specified,
-    /// defaults to `DEFAULT_REFRESH_DELAY`
+    /// defaults to [DEFAULT_REFRESH_DELAY]
     pub fn with_refresh_delay(mut self, refresh_delay: Duration) -> Self {
         self.config.refresh_delay = refresh_delay;
         self
     }
 
-    /// (Test-only) Clock function to use when computing time stamps
+    /// Configures the clock function to use when computing time stamps
     #[cfg(test)]
     pub(crate) fn with_clock(mut self, clock: ClockFn) -> Self {
         self.config.clock = clock.clone();
@@ -536,40 +581,7 @@ impl ResolveDns for ResolverImpl {
 /// threads, multiple SDK clients, etc...  In general, the cache is used to complete resolution
 /// requests quickly, while background resolves keep the cache fresh.
 ///
-/// ### Detailed Resolution Rules (on a per-name basis):
-/// 1. Start a background resolve if there is no background resolve in progress and either
-///    1. this is the first request, or
-///    1. enough time has passed since the last background resolve
-/// 1. If the cache has at least one address, complete the request with the "least-used"
-///    address and return.
-/// 1. If there is not a background resolve in progress, fail the request and return.
-/// 1. Queue the request so that the pending background resolve result will complete it.
-///
-///  When a background resolution completes successfully, the resolved addresses are applied to the
-///  cache, and any pending requests are completed with valid addresses.
-///
-///  When a background resolution completes unsuccessfully, all pending requests are completed with
-///  an error.
-///
-/// ### Additional Behavior
-///
-/// * Addresses are removed (by TTL) on a lazy basis only after a background resolve completes
-///   successfully.  This means that in the event of an outage, the cache stays frozen and
-///   addresses continue to be served in spite of expiration, which is preferable to failing with
-///   an empty cache.
-/// * Unless configured otherwise (via `with_address_types`), the resolver will attempt to complete each request
-///   with both an ipv4 and ipv6 address, if available.  This allows clients to support the ["happy
-///   eyeballs" v1 RFC](https://www.rfc-editor.org/info/rfc6555/).
-/// * This resolver also supports a feedback mechanism where addresses can be marked as (temporarily
-///   or permanently) unhealthy due to external events.
-///   An unhealthy address will not be used to complete a resolution request unless there are no
-///   known healthy addresses.  An address can become unhealthy due to network or protocol errors.
-///   A socket timeout might cause an address to become
-///   unhealthy for a significant period of time (maybe that host is under extreme load).  An SNI
-///   failure might cause an address to become permanently banned (the host has moved out of a front
-///   end fleet and belongs to something else entirely).  Unhealthy addresses can be restored
-///   to a healthy status with the passage of enough time.  Address health/unhealth is an experimental,
-///   in-progress feature.
+/// See [Cache module documentation](crate::cache) for behavioral details.
 pub fn new_caching_resolver(config: ResolverConfig) -> SharedDnsResolver {
     let arc_config = Arc::new(config);
 
