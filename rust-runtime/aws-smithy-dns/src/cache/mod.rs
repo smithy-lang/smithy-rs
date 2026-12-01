@@ -82,6 +82,10 @@ pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(60);
 /// configuration.
 pub const DEFAULT_REFRESH_DELAY: Duration = Duration::from_secs(6);
 
+/// The maximum amount of time a background resolution is allowed to run before the caching
+/// resolver fails the attempt.
+pub const DEFAULT_BACKGROUND_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(10);
+
 // it's useful to be able to override the resolver's notion of elapsed time when testing
 type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 
@@ -117,7 +121,7 @@ impl Default for ResolverConfig {
         Self {
             background_resolver: None,
             runtime: None,
-            background_resolution_timeout: DEFAULT_CACHE_TTL,
+            background_resolution_timeout: DEFAULT_BACKGROUND_RESOLUTION_TIMEOUT,
             address_types: NameResolutionAddressTypes::default(),
             resolution_ttl: DEFAULT_CACHE_TTL,
             refresh_delay: DEFAULT_REFRESH_DELAY,
@@ -187,7 +191,7 @@ impl ResolverConfigBuilder {
 
     /// Configures a timeout for background resolution attempts.  If the internal resolver
     /// does not complete a resolve in this duration, then the attempt is failed.  If not
-    /// specified, then [DEFAULT_CACHE_TTL] is used as a timeout.
+    /// specified, then [DEFAULT_BACKGROUND_RESOLUTION_TIMEOUT] is used as a timeout.
     pub fn with_background_resolution_timeout(mut self, timeout: Duration) -> Self {
         self.config.background_resolution_timeout = timeout;
         self
@@ -382,7 +386,7 @@ impl<T> ResolverProcess<T> {
             let internal_channel = operation_channel.clone();
             handle.spawn(async move {
                 // internal_resolver is user_supplied and has unknown behavior.  By wrapping this
-                // in a spawn (rather than awaiting it directly), we can catch panics and keep them
+                // in a spawn API (rather than awaiting it directly), we can catch panics and keep them
                 // from propagating
                 let low_level_lookup =
                     tokio::spawn(
@@ -464,7 +468,7 @@ fn spawn_resolution_runtime<T>(
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
-            .worker_threads(2)
+            .worker_threads(1)
             .thread_name("caching-resolver-fallback-rt")
             .build()
             .unwrap();
