@@ -18,7 +18,7 @@
 pub mod invalidation;
 
 use aws_credential_types::provider::error::CredentialsError;
-use aws_credential_types::StaticStabilityEligible;
+use aws_credential_types::{Credentials, StaticStabilityEligible};
 use aws_smithy_async::future::timeout::Timeout;
 use aws_smithy_async::rt::sleep::AsyncSleep;
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -225,13 +225,26 @@ impl StaticStabilityCache {
         // the (validated) runtime time source rather than a pre-await value.
         let now = runtime_components.time_source().expect("validated").now();
 
-        // An `Ok` response already expired by `now` is treated as a failed refresh (retain + back
-        // off), not cached as fresh. On the initial fetch of an eligible identity the cache holds
-        // nothing to fall back on, so the cache stores and returns the expired credentials. Their
-        // expiration is past, so the next resolution takes the mandatory refresh path.
+        // The cache treats an `Ok` response that has expired by `now` as a failed refresh. It keeps
+        // the cached credentials and applies the refresh backoff.
+        let rejected = part.state.lock().unwrap().rejected.clone();
         let refreshed = resolved.and_then(|id| {
-            if expired(id.expiration(), now) && (prev.is_some() || !eligible(&id)) {
+            let in_scope = eligible(&id);
+            // On the initial fetch of an eligible identity, the cache has no other credentials to
+            // serve. The cache stores and returns the expired credentials, and the next resolution
+            // refreshes them through the mandatory refresh path.
+            let keep_expired = prev.is_none() && in_scope;
+            let returned_expired = expired(id.expiration(), now) && !keep_expired;
+            // After an invalidation, a source such as IMDS can keep returning the credentials the
+            // service rejected until they rotate. The cache treats that response as a failed
+            // refresh and applies the refresh backoff.
+            let returned_rejected =
+                in_scope && rejected.as_ref().is_some_and(|r| same_stable_id(r, &id));
+
+            if returned_expired {
                 Err("credential source returned already-expired credentials".into())
+            } else if returned_rejected {
+                Err("credential source returned the credentials a service rejected".into())
             } else {
                 Ok(id)
             }
@@ -270,6 +283,7 @@ impl StaticStabilityCache {
                 st.next_refresh_allowed_at = None; // clear backoff
                 st.cached_error = None; // a success clears any cached terminal error
                 st.cached_error_expires_at = None;
+                st.rejected = None;
                 Ok(id)
             }
             Err(err) => {
@@ -402,6 +416,7 @@ impl ResolveCachedIdentity for StaticStabilityCache {
                 st.expiration = Some(SystemTime::UNIX_EPOCH);
                 st.advisory_at = Some(SystemTime::UNIX_EPOCH);
                 st.mandatory_at = Some(SystemTime::UNIX_EPOCH);
+                st.rejected = Some(rejected.clone());
                 drop(st);
                 // A token-backed provider such as Login returns its cached token until that token
                 // nears expiry. The hook tells it which identity was rejected, so its next call
@@ -449,6 +464,9 @@ struct CachedState {
     // Short-lived, jittered cache of a non-recoverable error, re-raised to repeat callers.
     cached_error: Option<CachedNonRecoverableError>,
     cached_error_expires_at: Option<SystemTime>,
+    // Holds the cached identity that a service rejected. A refresh that returns an identity with
+    // the same stable identifier is a failed refresh. A successful refresh clears this field.
+    rejected: Option<Identity>,
 }
 
 impl CachedState {
@@ -497,6 +515,15 @@ fn classify(st: &CachedState, now: SystemTime) -> Decision {
 
 fn eligible(id: &Identity) -> bool {
     id.property::<StaticStabilityEligible>().is_some()
+}
+
+// Returns true when two identities share a stable identifier. For AWS credentials that is the
+// access key ID. Other identity types have no stable identifier, so they never match.
+fn same_stable_id(a: &Identity, b: &Identity) -> bool {
+    match (a.data::<Credentials>(), b.data::<Credentials>()) {
+        (Some(a), Some(b)) => a.access_key_id() == b.access_key_id(),
+        _ => false,
+    }
 }
 
 fn expired(expiration: Option<SystemTime>, now: SystemTime) -> bool {
@@ -732,6 +759,8 @@ mod tests {
             queue.push(Ok(identity(1, SEED_LIFE, true)));
         }
         let mut next_id = 1u32;
+        // Holds the id of the last fresh response. A `sameCredentials` step returns that id again.
+        let mut last_fresh_id = 1u32;
         let mut step_ids: Vec<Option<u32>> = Vec::new();
         let mut clk = start;
         for step in &s.steps {
@@ -746,8 +775,15 @@ mod tests {
                     Some("freshCredentials") => {
                         next_id += 1;
                         step_id = Some(next_id);
+                        last_fresh_id = next_id;
                         let life = lifetime_seconds.unwrap_or(SEED_LIFE);
                         queue.push(Ok(identity(next_id, clk + life, true)));
+                    }
+                    Some("sameCredentials") => {
+                        // Returns a new identity that has the cached access key ID and has not
+                        // expired.
+                        let life = lifetime_seconds.unwrap_or(SEED_LIFE);
+                        queue.push(Ok(identity(last_fresh_id, clk + life, true)));
                     }
                     Some("staleCredentials") => {
                         next_id += 1;
@@ -876,15 +912,10 @@ mod tests {
     #[tokio::test]
     async fn test_suite() {
         let scenarios: Vec<Scenario> = serde_json::from_str(SUITE).expect("valid suite json");
-        assert_eq!(scenarios.len(), 25, "expected the full modeled suite");
+        assert_eq!(scenarios.len(), 26, "expected the full modeled suite");
         for s in &scenarios {
             run_scenario(s).await;
         }
-    }
-
-    #[derive(Debug, Clone, PartialEq)]
-    struct TestCreds {
-        id: u32,
     }
 
     fn epoch(secs: u64) -> SystemTime {
@@ -894,17 +925,24 @@ mod tests {
     // Build an identity with a distinguishing id, an absolute expiration, and (optionally) the
     // static-stability eligibility marker.
     fn identity(id: u32, expiry_secs: u64, eligible: bool) -> Identity {
-        let mut b = Identity::builder()
-            .data(TestCreds { id })
-            .expiration(epoch(expiry_secs));
+        identity_expiring_at(id, Some(epoch(expiry_secs)), eligible)
+    }
+
+    // The access key ID is `AKID-<id>`, so two identities with the same id share a key.
+    fn identity_expiring_at(id: u32, expiry: Option<SystemTime>, eligible: bool) -> Identity {
+        let mut creds = Credentials::new(format!("AKID-{id}"), "secret", None, expiry, "test");
         if eligible {
-            b = b.property(StaticStabilityEligible::default());
+            creds.set_property(StaticStabilityEligible::default());
         }
-        b.build().unwrap()
+        Identity::from(creds)
     }
 
     fn id_of(identity: &Identity) -> u32 {
-        identity.data::<TestCreds>().unwrap().id
+        identity
+            .data::<Credentials>()
+            .and_then(|creds| creds.access_key_id().strip_prefix("AKID-"))
+            .and_then(|id| id.parse().ok())
+            .expect("a test identity")
     }
 
     // Mock credential source: returns queued results in order and counts how many times it is
@@ -1203,11 +1241,7 @@ mod tests {
     // indefinitely, never refreshed on a timer. Only invalidation forces a refresh.
     #[tokio::test]
     async fn no_expiry_served_indefinitely() {
-        let no_expiry = Identity::builder()
-            .data(TestCreds { id: 1 })
-            .property(StaticStabilityEligible::default())
-            .build()
-            .unwrap();
+        let no_expiry = identity_expiring_at(1, None, true);
         assert_eq!(no_expiry.expiration(), None);
         // Seed a single response: a timer-driven refresh would exhaust it and flip `contacted`.
         let h = Harness::new(vec![Ok(no_expiry)]);
@@ -1228,11 +1262,7 @@ mod tests {
     // invalidation is the only refresh trigger for creds without an expiration.
     #[tokio::test]
     async fn no_expiry_refreshes_on_invalidation() {
-        let no_expiry = Identity::builder()
-            .data(TestCreds { id: 1 })
-            .property(StaticStabilityEligible::default())
-            .build()
-            .unwrap();
+        let no_expiry = identity_expiring_at(1, None, true);
         let h = Harness::new(vec![Ok(no_expiry), Ok(identity(2, 3600, true))]);
 
         let served = h.get().await.0.unwrap();
@@ -1250,12 +1280,51 @@ mod tests {
         assert!(contacted);
     }
 
+    // Custom and process providers keep their existing behavior. The cache accepts a refresh that
+    // returns the rejected access key ID.
+    #[tokio::test]
+    async fn ineligible_refresh_returning_rejected_key_is_accepted() {
+        let h = Harness::new(vec![
+            Ok(identity(1, 3600, false)),
+            Ok(identity(1, 3600, false)),
+        ]);
+        let served = h.get().await.0.unwrap();
+        h.cache.invalidate(&served);
+
+        let (r, contacted) = h.get().await;
+        let refreshed = r.expect("the refresh is accepted");
+        assert!(contacted);
+        assert!(!refreshed.ptr_eq(&served), "the new response is cached");
+    }
+
+    // After an invalidation, a refresh with a different access key ID succeeds and clears the
+    // rejected identity. The cache then accepts a later refresh with the old key.
+    #[tokio::test]
+    async fn refresh_with_new_key_clears_rejected_identity() {
+        let h = Harness::new(vec![
+            Ok(identity(1, 3600, true)),
+            Ok(identity(2, 3600, true)),
+            Ok(identity(1, 7200, true)),
+        ]);
+        let served = h.get().await.0.unwrap();
+        h.cache.invalidate(&served);
+
+        let (r, contacted) = h.get().await;
+        assert_eq!(id_of(&r.unwrap()), 2);
+        assert!(contacted);
+
+        // AKID-2 expires, and the routine refresh returns AKID-1. Nothing is rejected now, so the
+        // cache accepts it.
+        h.advance_to(3700).await;
+        let (r, contacted) = h.get().await;
+        assert_eq!(id_of(&r.unwrap()), 1, "AKID-1 is no longer rejected");
+        assert!(contacted);
+    }
+
     // Invalidating the cached credentials calls their hook with the rejected access key ID. A
     // stale rejection, for credentials the cache no longer holds, calls no hook.
     #[tokio::test]
     async fn invalidate_notifies_the_hook_of_the_cached_credentials() {
-        use aws_credential_types::Credentials;
-
         let notified = Arc::new(Mutex::new(Vec::<String>::new()));
         let creds = |akid: &str| {
             let notified = notified.clone();
