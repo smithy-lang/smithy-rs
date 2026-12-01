@@ -7,12 +7,14 @@ new_feature: false
 bug_fix: true
 ---
 
-Fixed five bugs in the schema-based awsQuery protocol in `aws-smithy-query`,
+Fixed six bugs in the schema-based awsQuery protocol in `aws-smithy-query`,
 which no released client used:
 
 - `AwsQueryProtocol` now reads the error code and message from the
   `<ErrorResponse><Error>` envelope. Previously every error response was
   unhandled.
+- A malformed error response remains an unhandled service error, matching the
+  legacy parser, rather than being returned as a response error.
 - `AwsQueryProtocol` now rejects malformed or operation-mismatched success
   envelopes instead of reading unrelated XML as a successful output.
 - An output with no members no longer fails when the response body is empty.
