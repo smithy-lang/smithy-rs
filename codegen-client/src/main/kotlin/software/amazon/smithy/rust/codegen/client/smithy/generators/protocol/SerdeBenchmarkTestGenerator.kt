@@ -70,6 +70,10 @@ class SerdeBenchmarkTestGenerator(
     private val inputShape = operationShape.inputShape(codegenContext.model)
     private val instantiator = ClientInstantiator(codegenContext, withinTest = true)
 
+    private val protocolTestHelpers = CargoDependency.smithyProtocolTestHelpersForHttpVersion(rc).toType()
+
+    override fun protocolTestHelper(name: String): RT = protocolTestHelpers.resolve(name)
+
     private val defaultBodyMediaType: String =
         if (codegenContext.protocol.toString() == "smithy.protocols#rpcv2Cbor") "application/cbor" else "unknown"
 
@@ -170,8 +174,8 @@ class SerdeBenchmarkTestGenerator(
             "Response" to RT.smithyRuntimeApi(rc).resolve("http::Response"),
             "HttpResponseBuilder" to RT.HttpResponseBuilder1x,
             "ConfigBag" to RT.smithyTypes(rc).resolve("config_bag::ConfigBag"),
-            "decode_body_data" to RT.protocolTest(rc, "decode_body_data"),
-            "MediaType" to RT.protocolTest(rc, "MediaType"),
+            "decode_body_data" to protocolTestHelper("decode_body_data"),
+            "MediaType" to protocolTestHelper("MediaType"),
             "inject_protocol_de" to protocolConfigBagSetup("cfg", namespaceMode),
         )
         testCase.headers.forEach { (key, value) ->
@@ -314,8 +318,8 @@ class SerdeBenchmarkTestGenerator(
             "HttpResponseBuilder" to RT.HttpResponseBuilder1x,
             "ConfigBag" to RT.smithyTypes(rc).resolve("config_bag::ConfigBag"),
             "copy_from_slice" to RT.Bytes.resolve("copy_from_slice"),
-            "decode_body_data" to RT.protocolTest(rc, "decode_body_data"),
-            "MediaType" to RT.protocolTest(rc, "MediaType"),
+            "decode_body_data" to protocolTestHelper("decode_body_data"),
+            "MediaType" to protocolTestHelper("MediaType"),
             "inject_protocol_de" to protocolConfigBagSetup("cfg", namespaceMode),
         )
         testCase.headers.forEach { (key, value) ->
