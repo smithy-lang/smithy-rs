@@ -119,6 +119,8 @@ pub mod identity {
 #[allow(dead_code)]
 const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(any(feature = "sso", feature = "credentials-login"))]
+mod cache_file_permissions;
 mod http_credential_provider;
 mod json_credentials;
 #[cfg(test)]
