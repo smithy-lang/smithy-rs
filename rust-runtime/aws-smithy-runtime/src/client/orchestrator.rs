@@ -607,7 +607,9 @@ async fn try_attempt(
     // stale flag can't affect the next attempt. `invalidate` is a trait-default no-op for caches
     // that don't override it.
     if cfg.load::<InvalidateResolvedIdentity>().is_some() {
-        runtime_components.identity_cache().invalidate(&identity);
+        runtime_components
+            .identity_cache()
+            .invalidate(&identity, runtime_components, cfg);
         cfg.interceptor_state()
             .unset::<InvalidateResolvedIdentity>();
     }

@@ -410,7 +410,12 @@ impl ResolveCachedIdentity for StaticStabilityCache {
         })
     }
 
-    fn invalidate(&self, rejected: &Identity) {
+    fn invalidate(
+        &self,
+        rejected: &Identity,
+        runtime_components: &RuntimeComponents,
+        _cfg: &ConfigBag,
+    ) {
         for part in self.snapshot_partitions() {
             let mut st = part.state.lock().unwrap();
             if st.cached.as_ref().is_some_and(|c| c.ptr_eq(rejected)) {
@@ -422,6 +427,14 @@ impl ResolveCachedIdentity for StaticStabilityCache {
                 st.advisory_at = Some(SystemTime::UNIX_EPOCH);
                 st.mandatory_at = Some(SystemTime::UNIX_EPOCH);
                 st.rejected = Some(rejected.clone());
+                // A backoff that the cache set while the credentials had lifetime left can last up
+                // to 10 minutes. After the rejection, the credentials have no lifetime left. The
+                // cache shortens a backoff with more than 90 seconds left to 60 to 90 seconds.
+                let now = runtime_components.time_source().expect("validated").now();
+                let cap = now + Duration::from_secs(BACKOFF_UPPER_MIN_SECS);
+                if st.next_refresh_allowed_at.is_some_and(|t| t > cap) {
+                    st.next_refresh_allowed_at = Some(now + jittered_backoff(Duration::ZERO));
+                }
                 drop(st);
                 // A token-backed provider such as Login returns its cached token until that token
                 // nears expiry. The hook tells it which identity was rejected, so its next call
@@ -871,9 +884,13 @@ mod tests {
                     // ptr_eq translation: a matching access key id invalidates the served instance;
                     // a stale id invalidates a different allocation (a no-op).
                     if s.given.access_key_id.as_deref() == Some(rejected_access_key_id.as_str()) {
-                        cache.invalidate(served.as_ref().expect("a served identity"));
+                        cache.invalidate(
+                            served.as_ref().expect("a served identity"),
+                            &components,
+                            &cfg,
+                        );
                     } else {
-                        cache.invalidate(&identity(999, SEED_LIFE, true));
+                        cache.invalidate(&identity(999, SEED_LIFE, true), &components, &cfg);
                     }
                 }
                 Step::GetCredentials {
@@ -1296,7 +1313,7 @@ mod tests {
         assert_eq!(id_of(&served), 1);
 
         // Without invalidation it would never refresh; invalidating the served identity forces it.
-        h.cache.invalidate(&served);
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
 
         let (r, contacted) = h.get().await;
         assert_eq!(
@@ -1305,6 +1322,93 @@ mod tests {
             "invalidation forces a refresh even for a no-expiration identity"
         );
         assert!(contacted);
+    }
+
+    // Builds a cache whose refresh fails 3000 seconds into a credential that lasts 3600 seconds.
+    // The failed refresh sets a backoff of `backoff_secs`. Returns the cache, the resolver, the
+    // runtime components, the clock, the source call counter and the served credentials.
+    async fn cache_in_backoff(
+        backoff_secs: u64,
+    ) -> (
+        StaticStabilityCache,
+        SharedIdentityResolver,
+        RuntimeComponents,
+        TickAdvanceTime,
+        Arc<AtomicUsize>,
+        Identity,
+    ) {
+        let (time, sleep) = tick_advance_time_and_sleep();
+        let components = RuntimeComponentsBuilder::for_tests()
+            .with_time_source(Some(time.clone()))
+            .with_sleep_impl(Some(sleep))
+            .build()
+            .unwrap();
+        let contacts = Arc::new(AtomicUsize::new(0));
+        let resolver = SharedIdentityResolver::new(MockSource {
+            results: Mutex::new(vec![
+                Ok(identity(1, 3600, true)),
+                Err("transient".into()),
+                Ok(identity(2, 7200, true)),
+            ]),
+            contacts: contacts.clone(),
+        });
+        let cache = StaticStabilityCache::new(None)
+            .with_overrides(Some(Duration::from_secs(backoff_secs)), None);
+        let cfg = ConfigBag::base();
+        let served = cache
+            .resolve_cached_identity(resolver.clone(), &components, &cfg)
+            .await
+            .unwrap();
+        time.tick(Duration::from_secs(3000)).await; // advisory window
+        let (r, contacted) = source_get(&cache, &resolver, &components, &cfg, &contacts).await;
+        assert!(contacted && r.is_ok(), "failed refresh serves cached");
+        assert!(cache.rate_limited(time.now()));
+        (cache, resolver, components, time, contacts, served)
+    }
+
+    // An invalidation during a backoff with 500 seconds left shortens the backoff to 60 to 90
+    // seconds.
+    #[tokio::test]
+    async fn invalidate_shortens_a_long_backoff() {
+        let (cache, resolver, components, time, contacts, served) = cache_in_backoff(500).await;
+        let cfg = ConfigBag::base();
+        cache.invalidate(&served, &components, &cfg);
+
+        time.tick(Duration::from_secs(59)).await;
+        let (_, contacted) = source_get(&cache, &resolver, &components, &cfg, &contacts).await;
+        assert!(!contacted, "the shortened backoff still applies");
+
+        time.tick(Duration::from_secs(32)).await; // 91 seconds after the invalidation
+        let (r, contacted) = source_get(&cache, &resolver, &components, &cfg, &contacts).await;
+        assert!(contacted, "the shortened backoff has ended");
+        assert_eq!(id_of(&r.unwrap()), 2);
+    }
+
+    // An invalidation keeps a backoff that has 90 seconds or less left.
+    #[tokio::test]
+    async fn invalidate_keeps_a_short_backoff() {
+        let (cache, resolver, components, time, contacts, served) = cache_in_backoff(75).await;
+        let cfg = ConfigBag::base();
+        cache.invalidate(&served, &components, &cfg);
+
+        time.tick(Duration::from_secs(74)).await;
+        let (_, contacted) = source_get(&cache, &resolver, &components, &cfg, &contacts).await;
+        assert!(!contacted, "the 75-second backoff is unchanged");
+    }
+
+    // An invalidation with no active backoff does not add a backoff.
+    #[tokio::test]
+    async fn invalidate_adds_no_backoff() {
+        let h = Harness::new(vec![
+            Ok(identity(1, 3600, true)),
+            Ok(identity(2, 7200, true)),
+        ]);
+        let served = h.get().await.0.unwrap();
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
+
+        let (r, contacted) = h.get().await;
+        assert!(contacted, "the refresh runs at once");
+        assert_eq!(id_of(&r.unwrap()), 2);
     }
 
     // Custom and process providers keep their existing behavior. The cache accepts a refresh that
@@ -1316,7 +1420,7 @@ mod tests {
             Ok(identity(1, 3600, false)),
         ]);
         let served = h.get().await.0.unwrap();
-        h.cache.invalidate(&served);
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
 
         let (r, contacted) = h.get().await;
         let refreshed = r.expect("the refresh is accepted");
@@ -1334,7 +1438,7 @@ mod tests {
             Ok(identity(1, 7200, true)),
         ]);
         let served = h.get().await.0.unwrap();
-        h.cache.invalidate(&served);
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
 
         let (r, contacted) = h.get().await;
         assert_eq!(id_of(&r.unwrap()), 2);
@@ -1370,10 +1474,11 @@ mod tests {
         let h = Harness::new(vec![Ok(creds("ABCD"))]);
         let served = h.get().await.0.unwrap();
 
-        h.cache.invalidate(&creds("EFGH"));
+        h.cache
+            .invalidate(&creds("EFGH"), &h.components, &h.config_bag);
         assert!(notified.lock().unwrap().is_empty(), "stale rejection");
 
-        h.cache.invalidate(&served);
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
         assert_eq!(*notified.lock().unwrap(), ["ABCD"]);
     }
     // matching slot by identity (ptr_eq) and collapse only it, leaving the other untouched.
@@ -1413,7 +1518,7 @@ mod tests {
         assert_eq!(id_of(&served_b), 2);
 
         // Reject the identity living in the second source's partition.
-        cache.invalidate(&served_b);
+        cache.invalidate(&served_b, &components, &cfg);
 
         // That partition refreshes on the next resolve (mandatory path; source contacted).
         let (b2, contacted_b) =
@@ -1500,7 +1605,7 @@ mod tests {
 
         let h = Harness::new(vec![Ok(identity(1, 3600, true)), source_expired()]);
         let served = h.get().await.0.unwrap();
-        h.cache.invalidate(&served);
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
         assert!(raised_non_recoverable(&h.get().await.0), "invalidated");
     }
 
@@ -1546,7 +1651,7 @@ mod tests {
         gate.notify_one();
         let served = first.await.unwrap();
         assert_eq!(id_of(&served), 1);
-        cache.invalidate(&served);
+        cache.invalidate(&served, &components, &cfg);
 
         // Let a second source call, if any, complete immediately.
         gate.notify_one();
