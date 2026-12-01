@@ -356,19 +356,23 @@ async fn load_sso_credentials(
     let secret_key = credentials
         .secret_access_key
         .ok_or_else(|| CredentialsError::unhandled("no secret key in response"))?;
-    let expiration = DateTime::from_millis(credentials.expiration)
-        .try_into()
-        .map_err(|err| {
+    // The SSO model sets `expiration` to 0 by default. By design, the provider treats 0 as a
+    // missing expiration. Without this, the identity cache would see credentials that expired in
+    // 1970 and refresh them on every call.
+    let expiration = match credentials.expiration {
+        0 => None,
+        millis => Some(DateTime::from_millis(millis).try_into().map_err(|err| {
             CredentialsError::unhandled(format!(
                 "expiration could not be converted into a system time: {err}",
             ))
-        })?;
+        })?),
+    };
     let mut builder = Credentials::builder()
         .access_key_id(akid)
         .secret_access_key(secret_key)
         .account_id(&sso_provider_config.account_id)
-        .expiry(expiration)
         .provider_name("SSO");
+    builder.set_expiry(expiration);
     builder.set_session_token(credentials.session_token);
     Ok(builder.build())
 }
@@ -512,6 +516,31 @@ mod test {
             .await
             .expect_err("an expired token must fail");
         assert!(matches!(err, CredentialsError::SourceExpired(_)), "{err:?}");
+    }
+
+    // The SSO model's default expiration of 0 means the role credentials have no expiration.
+    #[tokio::test]
+    async fn zero_expiration_is_missing() {
+        use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
+        use aws_smithy_types::body::SdkBody;
+
+        let valid_token = EXPIRED_TOKEN.replace("2021-12-25T13:00:00Z", "2021-12-25T18:00:00Z");
+        let http_client = StaticReplayClient::new(vec![ReplayEvent::new(
+            http::Request::builder()
+                .uri("https://portal.sso.us-west-2.amazonaws.com/federation/credentials")
+                .body(SdkBody::empty())
+                .unwrap(),
+            http::Response::builder()
+                .status(200)
+                .body(SdkBody::from(
+                    r#"{"roleCredentials":{"accessKeyId":"ABCD","secretAccessKey":"secret","sessionToken":"token","expiration":0}}"#,
+                ))
+                .unwrap(),
+        )]);
+        let provider = start_url_provider(&valid_token, http_client);
+
+        let creds = provider.provide_credentials().await.expect("valid creds");
+        assert_eq!(creds.expiry(), None);
     }
 
     #[test]

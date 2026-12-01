@@ -225,33 +225,18 @@ impl StaticStabilityCache {
         // the (validated) runtime time source rather than a pre-await value.
         let now = runtime_components.time_source().expect("validated").now();
 
-        // The cache treats an `Ok` response that has expired by `now` as a failed refresh. It keeps
-        // the cached credentials and applies the refresh backoff.
+        // A response that `refresh_failure` rejects is a failed refresh. The cache keeps the cached
+        // credentials and applies the refresh backoff.
         //
-        // The cache reads the rejected identity after the source call returns. If `invalidate`
-        // records a rejection during the call, the rejection applies to this refresh.
-        let rejected = part.state.lock().unwrap().rejected.clone();
-        let refreshed = resolved.and_then(|id| {
-            let in_scope = eligible(&id);
-            // On the initial fetch of an eligible identity, the cache has no other credentials to
-            // serve. The cache stores and returns the expired credentials, and the next resolution
-            // refreshes them through the mandatory refresh path.
-            let keep_expired = prev.is_none() && in_scope;
-            let returned_expired = expired(id.expiration(), now) && !keep_expired;
-            // After an invalidation, a source such as IMDS can keep returning the credentials the
-            // service rejected until they rotate. The cache treats that response as a failed
-            // refresh and applies the refresh backoff.
-            let returned_rejected =
-                in_scope && rejected.as_ref().is_some_and(|r| same_stable_id(r, &id));
-
-            if returned_expired {
-                Err("credential source returned already-expired credentials".into())
-            } else if returned_rejected {
-                Err("credential source returned the credentials a service rejected".into())
-            } else {
-                Ok(id)
-            }
-        });
+        // The cache reads the state after the source call returns. If `invalidate` records a
+        // rejection during the call, the rejection applies to this refresh.
+        let refreshed =
+            resolved.and_then(
+                |id| match part.state.lock().unwrap().refresh_failure(&id, now) {
+                    Some(reason) => Err(reason.into()),
+                    None => Ok(id),
+                },
+            );
 
         match refreshed {
             Ok(id) => {
@@ -495,6 +480,44 @@ impl CachedState {
     // expired. `invalidate` expires the cached identity, so a rejected identity is not valid.
     fn serves_valid(&self, prev: Option<&Identity>, now: SystemTime) -> bool {
         prev.is_some_and(eligible) && !expired(self.expiration, now)
+    }
+
+    // Returns the reason that a refresh response is a failed refresh, or `None` when the cache
+    // accepts the response.
+    fn refresh_failure(&self, id: &Identity, now: SystemTime) -> Option<&'static str> {
+        const EXPIRED: &str = "credential source returned already-expired credentials";
+        let returned_expired = expired(id.expiration(), now);
+
+        // Custom and process providers keep their existing behavior. Only an expired response
+        // fails.
+        if !eligible(id) {
+            return returned_expired.then_some(EXPIRED);
+        }
+        // On the initial fetch, the cache has no other credentials to serve. The cache stores the
+        // response, even an expired one, and the next resolution refreshes expired credentials
+        // through the mandatory refresh path.
+        let Some(cached) = &self.cached else {
+            return None;
+        };
+        if returned_expired {
+            return Some(EXPIRED);
+        }
+        // After an invalidation, a source such as IMDS can keep returning the credentials that
+        // the service rejected until they rotate.
+        if self
+            .rejected
+            .as_ref()
+            .is_some_and(|r| same_stable_id(r, id))
+        {
+            return Some("credential source returned the credentials a service rejected");
+        }
+        // The refresh windows and the refresh backoff come from the expiration. Credentials
+        // obtained without an expiration keep that behavior for their whole lifetime. A response
+        // that drops the expiration of cached credentials that had one is a failed refresh.
+        if id.expiration().is_none() && cached.expiration().is_some() {
+            return Some("credential source returned credentials without an expiration");
+        }
+        None
     }
 
     // Returns the identity that a caller waiting on the initial fetch can reuse, even if it is
@@ -1411,6 +1434,64 @@ mod tests {
 
         let (r, contacted) = h.get().await;
         assert!(contacted, "the refresh runs at once");
+        assert_eq!(id_of(&r.unwrap()), 2);
+    }
+
+    // A refresh that drops the expiration of cached credentials that had one is a failed refresh.
+    // The cache keeps the cached credentials and applies the refresh backoff.
+    #[tokio::test]
+    async fn refresh_without_expiration_fails_when_cached_has_one() {
+        let h = Harness::new(vec![
+            Ok(identity(1, 3600, true)),
+            Ok(identity_expiring_at(2, None, true)),
+            Ok(identity(3, 7200, true)),
+        ]);
+        assert_eq!(id_of(&h.get().await.0.unwrap()), 1);
+
+        h.advance_to(3700).await; // expired, so the next call refreshes
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
+        assert_eq!(id_of(&r.unwrap()), 1, "the cached credentials are kept");
+
+        h.advance_to(3700 + 59).await;
+        let (_, contacted) = h.get().await;
+        assert!(!contacted, "the refresh backoff applies");
+
+        h.advance_to(3700 + 91).await;
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
+        assert_eq!(id_of(&r.unwrap()), 3);
+    }
+
+    // Credentials obtained without an expiration keep that behavior for their whole lifetime. A
+    // refresh after an invalidation that also has no expiration succeeds.
+    #[tokio::test]
+    async fn refresh_without_expiration_succeeds_when_cached_has_none() {
+        let h = Harness::new(vec![
+            Ok(identity_expiring_at(1, None, true)),
+            Ok(identity_expiring_at(2, None, true)),
+        ]);
+        let served = h.get().await.0.unwrap();
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
+
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
+        assert_eq!(id_of(&r.unwrap()), 2);
+    }
+
+    // Custom and process providers keep their existing behavior. A refresh without an expiration
+    // succeeds.
+    #[tokio::test]
+    async fn ineligible_refresh_without_expiration_is_accepted() {
+        let h = Harness::new(vec![
+            Ok(identity(1, 3600, false)),
+            Ok(identity_expiring_at(2, None, false)),
+        ]);
+        assert_eq!(id_of(&h.get().await.0.unwrap()), 1);
+
+        h.advance_to(3700).await;
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
         assert_eq!(id_of(&r.unwrap()), 2);
     }
 
