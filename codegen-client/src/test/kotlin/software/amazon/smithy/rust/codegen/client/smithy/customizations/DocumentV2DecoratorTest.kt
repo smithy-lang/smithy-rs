@@ -15,6 +15,8 @@ import software.amazon.smithy.rust.codegen.client.testutil.clientIntegrationTest
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency
 import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
+import software.amazon.smithy.rust.codegen.core.testutil.ClientAdditionalSettings
+import software.amazon.smithy.rust.codegen.core.testutil.IntegrationTestParams
 import software.amazon.smithy.rust.codegen.core.testutil.asSmithyModel
 import software.amazon.smithy.rust.codegen.core.testutil.integrationTest
 import software.amazon.smithy.rust.codegen.core.testutil.testModule
@@ -25,8 +27,8 @@ import kotlin.io.path.readText
 
 class DocumentV2DecoratorTest {
     /**
-     * The `Foo` model. In [SCHEMA_SERDE_NAMESPACE], which `SchemaSerdeAllowlist` lists, the client uses schema serde
-     * only. Other namespaces use the `protocol_serde` serializers.
+     * The `Foo` model. [SCHEMA_SERDE_NAMESPACE] is listed in `SchemaSerdeAllowlist`, so the client uses schema serde
+     * only, whichever protocols the allowlist enables, unless the `disableSchemaSerde` setting turns it off.
      */
     private fun model(namespace: String) =
         """
@@ -740,11 +742,24 @@ class DocumentV2DecoratorTest {
 
     @Test
     fun `clients without schema serde get no companions`() {
+        // `SchemaSerdeAllowlist` enables awsJson1_0 for every namespace, so only the `disableSchemaSerde` setting
+        // can turn schema serde off.
         val crateDir =
-            clientIntegrationTest(model("com.example")) { codegenContext, _ ->
+            clientIntegrationTest(
+                model(SCHEMA_SERDE_NAMESPACE),
+                params =
+                    IntegrationTestParams(
+                        cargoCommand = "cargo test --features behavior-version-latest",
+                        additionalSettings =
+                            ClientAdditionalSettings.builder()
+                                .disableSchemaSerde()
+                                .build()
+                                .toObjectNode(),
+                    ),
+            ) { codegenContext, _ ->
                 check(!SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)) {
-                    "this test must generate a client without schema serde; check that com.example isn't in " +
-                        "SchemaSerdeAllowlist"
+                    "this test must generate a client without schema serde; check that `disableSchemaSerde` still " +
+                        "turns it off"
                 }
             }
 
