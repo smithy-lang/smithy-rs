@@ -410,6 +410,21 @@ data class CargoDependency(
         fun smithyProtocolTestHelpers(runtimeConfig: RuntimeConfig) =
             runtimeConfig.smithyRuntimeCrate("smithy-protocol-test", scope = DependencyScope.Dev)
 
+        /**
+         * [smithyProtocolTestHelpers] with the HTTP helpers matching [RuntimeConfig.httpVersion].
+         *
+         * The crate defaults to `http-02x`, so an http 1.x build turns defaults off; otherwise this
+         * dev-dependency pulls http 0.2.x into the generated crate's tree.
+         */
+        fun smithyProtocolTestHelpersForHttpVersion(runtimeConfig: RuntimeConfig) =
+            when (runtimeConfig.httpVersion) {
+                HttpVersion.Http1x ->
+                    smithyProtocolTestHelpers(runtimeConfig)
+                        .copy(defaultFeatures = false, features = setOf("http-1x"))
+
+                HttpVersion.Http0x -> smithyProtocolTestHelpers(runtimeConfig)
+            }
+
         fun smithyQuery(runtimeConfig: RuntimeConfig) = runtimeConfig.smithyRuntimeCrate("smithy-query")
 
         fun smithyRuntime(runtimeConfig: RuntimeConfig) =

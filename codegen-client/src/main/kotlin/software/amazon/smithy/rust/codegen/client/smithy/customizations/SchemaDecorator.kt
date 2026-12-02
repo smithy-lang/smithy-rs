@@ -37,7 +37,7 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
  *
  * The allowlist supports two dimensions:
  * - Protocol trait IDs: all services using a given protocol are allowed
- * - Service shape IDs: specific services are allowed regardless of protocol
+ * - Service namespaces: all services in these namespaces are allowed regardless of protocol
  *
  * During phased rollout, protocols/services can be added incrementally.
  * Once all protocols are listed, the allowlist can be removed entirely.
@@ -46,7 +46,13 @@ object SchemaSerdeAllowlist {
     /**
      * Protocols for which schema-based serde is the sole path (no fallback).
      */
-    private val allowedProtocols: Set<ShapeId> = emptySet()
+    private val allowedProtocols: Set<ShapeId> =
+        setOf(
+            AwsJson1_0Trait.ID,
+            AwsJson1_1Trait.ID,
+            RestJson1Trait.ID,
+            Rpcv2CborTrait.ID,
+        )
 
     /**
      * Service namespaces allowed regardless of protocol.
@@ -54,128 +60,13 @@ object SchemaSerdeAllowlist {
      * Keyed on namespace because AWS service shape names encode the API version and get bumped
      * in place (`AWSDnsV20130401` -> `AWSDnsV20130527`). One service per AWS model file.
      *
-     * We should uncomment the test namespaces as we enable protocols
+     * Test namespaces remain listed explicitly until their protocols are fully enabled.
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(
-            // awsJson1_1 phased rollout
-            "com.amazonaws.ssm",
-            "com.amazonaws.servicediscovery",
-            "com.amazonaws.globalaccelerator",
-            "com.amazonaws.appstream",
-            "com.amazonaws.route53domains",
-            "com.amazonaws.comprehend",
-            "com.amazonaws.iotsecuretunneling",
-            "com.amazonaws.licensemanager",
-            "com.amazonaws.configservice",
-            "com.amazonaws.pi",
-            "com.amazonaws.codedeploy",
-            "com.amazonaws.codecommit",
-            "com.amazonaws.marketplacemetering",
-            "com.amazonaws.translate",
-            "com.amazonaws.transcribe",
-            "com.amazonaws.organizations",
-            "com.amazonaws.cognitoidentity",
-            "com.amazonaws.datasync",
-            "com.amazonaws.sagemaker",
-            "com.amazonaws.athena",
-            "com.amazonaws.storagegateway",
-            "com.amazonaws.codepipeline",
-            "com.amazonaws.ecrpublic",
-            "com.amazonaws.lightsail",
-            "com.amazonaws.fsx",
-            "com.amazonaws.codebuild",
-            "com.amazonaws.firehose",
-            "com.amazonaws.workspaces",
-            "com.amazonaws.acmpca",
-            "com.amazonaws.transfer",
-            "com.amazonaws.cloudhsmv2",
-            "com.amazonaws.acm",
-            "com.amazonaws.kinesis",
-            "com.amazonaws.route53resolver",
-            "com.amazonaws.ecs",
-            "com.amazonaws.cognitoidentityprovider",
-            "com.amazonaws.ecr",
-            "com.amazonaws.kms",
-            "com.amazonaws.cloudwatchlogs",
-            "com.amazonaws.secretsmanager",
-            // Phase 6
-            "com.amazonaws.cloudtrail",
-            "com.amazonaws.resourcegroupstaggingapi",
-            // awsJson1_0 phased rollout
-            "com.amazonaws.swf",
-            "com.amazonaws.opensearchserverless",
-            "com.amazonaws.proton",
-            "com.amazonaws.cloudcontrol",
-            "com.amazonaws.paymentcryptography",
-            // Phase 4
-            "com.amazonaws.sfn",
-            "com.amazonaws.apprunner",
-            // rpcv2Cbor phased rollout
-            "com.amazonaws.marketplaceentitlementservice",
-            // Phase 2
-            "com.amazonaws.cloudwatch",
-            // restJson1 phased rollout
-            "com.amazonaws.wisdom",
-            "com.amazonaws.cleanrooms",
-            "com.amazonaws.glacier",
-            "com.amazonaws.mediapackage",
-            "com.amazonaws.networkmanager",
-            "com.amazonaws.neptunegraph",
-            "com.amazonaws.securitylake",
-            "com.amazonaws.marketplacecatalog",
-            "com.amazonaws.iot",
-            "com.amazonaws.outposts",
-            "com.amazonaws.managedblockchainquery",
-            "com.amazonaws.mediaconnect",
-            "com.amazonaws.vpclattice",
-            "com.amazonaws.grafana",
-            "com.amazonaws.lexruntimev2",
-            "com.amazonaws.ivs",
-            "com.amazonaws.amp",
-            "com.amazonaws.schemas",
-            "com.amazonaws.connectcases",
-            "com.amazonaws.medialive",
-            "com.amazonaws.ram",
-            "com.amazonaws.accessanalyzer",
-            "com.amazonaws.signer",
-            "com.amazonaws.lexmodelsv2",
-            "com.amazonaws.imagebuilder",
-            "com.amazonaws.emrcontainers",
-            "com.amazonaws.mediaconvert",
-            "com.amazonaws.quicksight",
-            "com.amazonaws.pipes",
-            "com.amazonaws.drs",
-            "com.amazonaws.guardduty",
-            "com.amazonaws.inspector2",
-            "com.amazonaws.pinpoint",
-            "com.amazonaws.appsync",
-            "com.amazonaws.groundstation",
-            "com.amazonaws.resourcegroups",
-            "com.amazonaws.bedrockagent",
-            "com.amazonaws.transcribestreaming",
-            "com.amazonaws.bedrockagentruntime",
-            "com.amazonaws.ssooidc",
-            "com.amazonaws.connect",
-            "com.amazonaws.mq",
-            "com.amazonaws.amplify",
-            "com.amazonaws.fis",
-            "com.amazonaws.bedrock",
-            "com.amazonaws.appconfig",
-            // Phase 4
-            "com.amazonaws.securityhub",
-            "com.amazonaws.account",
-            "com.amazonaws.batch",
-            "com.amazonaws.iotdataplane",
-            "com.amazonaws.appmesh",
-            "com.amazonaws.elasticsearchservice",
-            "com.amazonaws.greengrass",
-            "com.amazonaws.bedrockruntime",
-            "com.amazonaws.dsql",
-            "com.amazonaws.backup",
-            "com.amazonaws.codeguruprofiler",
-            "com.amazonaws.kafka",
-            "com.amazonaws.apigateway",
+            // awsQuery phased rollout
+            // Phase 1
+            "com.amazonaws.cloudsearch",
             // restXml phased rollout
             // Phase 1
             "com.amazonaws.cloudfront",
@@ -185,28 +76,15 @@ object SchemaSerdeAllowlist {
             // Dedicated fixture namespace for the example client with runtime protocol selection.
             "smithy.rust.codegen.test.multiprotocol",
             // Test model namespaces, listed explicitly until protocols are fully enabled.
-            // restJson1
-            "aws.protocoltests.restjson",
-            "com.amazonaws.ebs",
-            "com.amazonaws.simple",
-            "com.amazonaws.bignumbers",
-            // awsJson1_0 / awsJson1_1
-            "aws.protocoltests.json10",
+            // awsQuery
+            "aws.protocoltests.query",
             // restXml
             "aws.protocoltests.restxml",
             "aws.protocoltests.restxml.xmlns",
             "aws.protocoltests.restxmlunwrapped",
-            // rpcv2Cbor
-            "smithy.protocoltests.rpcv2Cbor",
-            "aws.protocoltests.rpcv2cbor",
-            // naming obstacle courses (protocol-independent codegen coverage)
-            // "crate",
-            // "casing",
-            // "naming_obs_structs",
-            // Namespaces holding services on more than one protocol — uncommenting enables all
-            // of them, not just the one being rolled out:
-            "aws.protocoltests.misc",
-            "com.aws.example",
+            // Holds awsJson1_1 and awsJson1_0 services, which their protocol entries cover, and
+            // the restXml service `RequiredValueXml` in
+            // `codegen-client-test/model/error-correction-nullability-test.smithy`.
             "aws.protocoltests.json",
         )
 

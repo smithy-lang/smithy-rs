@@ -45,6 +45,20 @@ object AwsRuntimeType {
             ),
         )
 
+    /**
+     * The `PresigningMarker` the checksum interceptors look for in the config bag.
+     *
+     * Deliberately separate from [presigning]: that file's deprecated `*_http_02x_request` methods
+     * are `#[cfg]`-gated on the `http-02x` feature, which `AwsPresigningDecorator` declares only
+     * for services with presignable operations. Resolving the marker through this file keeps a
+     * service that merely has checksum operations off that feature, and off the optional `http`
+     * 0.2.x dependency it turns on.
+     */
+    internal val presigningMarkerDependency =
+        InlineAwsDependency.forRustFile("presigning_marker", visibility = Visibility.PUBCRATE)
+
+    fun presigningMarker(): RuntimeType = RuntimeType.forInlineDependency(presigningMarkerDependency)
+
     fun presigningInterceptor(runtimeConfig: RuntimeConfig): RuntimeType =
         RuntimeType.forInlineDependency(
             InlineAwsDependency.forRustFile(
@@ -53,6 +67,7 @@ object AwsRuntimeType {
                 AwsCargoDependency.awsSigv4(runtimeConfig),
                 CargoDependency.smithyRuntimeApiClient(runtimeConfig),
                 InlineDependency.serializationSettings(runtimeConfig),
+                presigningMarkerDependency,
             ),
         )
 
