@@ -710,6 +710,143 @@ mod tests {
         assert_eq!(2, *attempts.lock().unwrap());
     }
 
+    // Returns a client for `service` of the endpoints test model, and a count of its attempts.
+    // `config` is layered over the test config. Each attempt gets a 503 response with no error
+    // code.
+    fn unavailable_client(
+        service: &str,
+        config: crate::config::Builder,
+    ) -> (DynamicClient, Arc<Mutex<u32>>) {
+        failing_client(service, config, 503, "{}")
+    }
+
+    // Returns a client for `service` in the endpoints test model, with `config` layered over the
+    // test config, and the number of requests it sends. Each request gets `status` and `body`.
+    fn failing_client(
+        service: &str,
+        config: crate::config::Builder,
+        status: u16,
+        body: &'static str,
+    ) -> (DynamicClient, Arc<Mutex<u32>>) {
+        let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
+        let attempts = Arc::new(Mutex::new(0));
+        let counter = attempts.clone();
+        let http_client = infallible_client_fn(move |_| {
+            *counter.lock().unwrap() += 1;
+            http_1x::Response::builder()
+                .status(status)
+                .body(SdkBody::from(body))
+                .unwrap()
+        });
+        let client = DynamicClient::builder()
+            .model_file(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/endpoints.json"),
+            )
+            .service(aws_smithy_lang::ShapeId::new(service).unwrap())
+            .config(
+                Config::builder()
+                    .behavior_version(BehaviorVersion::latest())
+                    .http_client(http_client)
+                    .sleep_impl(sleep),
+            )
+            .config(config)
+            .build()
+            .unwrap();
+        (client, attempts)
+    }
+
+    #[tokio::test]
+    async fn a_server_error_with_no_error_code_is_retried() {
+        let config = Config::builder().retry_config(RetryConfig::standard().with_max_attempts(2));
+        let (client, attempts) = unavailable_client("smithy.example#Gauges", config);
+        client.call("GetGauge").send().await.unwrap_err();
+        assert_eq!(2, *attempts.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_service_that_is_not_an_aws_service_is_not_retried_by_default() {
+        let (client, attempts) = unavailable_client("smithy.example#Gauges", Config::builder());
+        client.call("GetGauge").send().await.unwrap_err();
+        assert_eq!(1, *attempts.lock().unwrap());
+    }
+
+    #[cfg(feature = "aws")]
+    #[tokio::test]
+    async fn an_aws_service_is_retried_by_default_as_in_aws_sdk_clients() {
+        let (client, attempts) =
+            unavailable_client("smithy.example#CustomEndpoint", Config::builder());
+        client.call("GetGauge").send().await.unwrap_err();
+        assert_eq!(3, *attempts.lock().unwrap());
+    }
+
+    // Returns the number of requests a call to `service` sends, when each request gets a 400
+    // response with the AWS throttling code `ThrottlingException`.
+    async fn throttled_attempts(service: &str) -> u32 {
+        let config = Config::builder().retry_config(RetryConfig::standard());
+        let body = r#"{"__type":"ThrottlingException"}"#;
+        let (client, attempts) = failing_client(service, config, 400, body);
+        client.call("GetGauge").send().await.unwrap_err();
+        let attempts = *attempts.lock().unwrap();
+        attempts
+    }
+
+    #[cfg(feature = "aws")]
+    #[tokio::test]
+    async fn an_aws_service_retries_an_aws_throttling_code() {
+        assert_eq!(3, throttled_attempts("smithy.example#CustomEndpoint").await);
+    }
+
+    #[tokio::test]
+    async fn a_service_that_is_not_an_aws_service_does_not_retry_an_aws_throttling_code() {
+        assert_eq!(1, throttled_attempts("smithy.example#Gauges").await);
+    }
+
+    // `InterceptorNames` is an interceptor that records the names of the interceptors of each
+    // call.
+    #[derive(Debug, Default)]
+    struct InterceptorNames {
+        seen: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Intercept for InterceptorNames {
+        fn name(&self) -> &'static str {
+            "InterceptorNames"
+        }
+
+        fn read_before_serialization(
+            &self,
+            _context: &BeforeSerializationInterceptorContextRef<'_>,
+            runtime_components: &RuntimeComponents,
+            _cfg: &mut ConfigBag,
+        ) -> Result<(), BoxError> {
+            let mut seen = self.seen.lock().unwrap();
+            seen.extend(runtime_components.interceptors().map(|i| i.name()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_config_interceptor_runs_after_the_service_interceptors() {
+        let names = InterceptorNames::default();
+        let seen = names.seen.clone();
+        let client = client_with(Config::builder().interceptor(names));
+        client.call("CreateSprocket").send().await.unwrap();
+        let seen = seen.lock().unwrap();
+        let position = |name| seen.iter().position(|seen| *seen == name).unwrap();
+        assert!(
+            position("ConnectionPoisoningInterceptor") < position("InterceptorNames"),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn adaptive_retries_retry_a_server_error() {
+        let config = Config::builder().retry_config(RetryConfig::adaptive().with_max_attempts(2));
+        let (client, attempts) = unavailable_client("smithy.example#Gauges", config);
+        client.call("GetGauge").send().await.unwrap_err();
+        assert_eq!(2, *attempts.lock().unwrap());
+    }
+
     // `SeeInput` is an interceptor that records the input it sees before execution: the `id`
     // member and the shape ID of the input schema.
     #[derive(Debug, Default)]

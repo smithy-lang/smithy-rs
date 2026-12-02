@@ -64,13 +64,17 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
             SharedIdentityResolver::new(NoAuthIdentityResolver::new()),
         );
     // An AWS service marks throttling and transient errors by error code, such as
-    // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client.
+    // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client. A
+    // generated client for another service does not.
     #[cfg(feature = "aws")]
-    let components =
+    let mut components = components;
+    #[cfg(feature = "aws")]
+    if modeled_sdk_id(&client.service_view()).is_some() {
         components
-            .with_retry_classifier(aws_runtime::retries::classifiers::AwsErrorCodeClassifier::<
+            .push_retry_classifier(aws_runtime::retries::classifiers::AwsErrorCodeClassifier::<
                 DynamicOperationError,
             >::new());
+    }
     StaticRuntimePlugin::new()
         .with_config(layer.freeze())
         .with_runtime_components(components)
