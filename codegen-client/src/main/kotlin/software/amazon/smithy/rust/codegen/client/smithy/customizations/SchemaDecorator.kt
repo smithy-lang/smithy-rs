@@ -45,13 +45,24 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
 object SchemaSerdeAllowlist {
     /**
      * Protocols for which schema-based serde is the sole path (no fallback).
+     *
+     * rpcv2Cbor is deliberately not listed. Its services are enabled one namespace at a time in
+     * [allowedServiceNamespaces] instead. Downstream codegen decorators that add Coral inheritance
+     * support implement it, for rpcv2Cbor clients, only as customizations of the legacy CBOR
+     * serializers and parsers: `__type` discriminators on inheritance unions, and polymorphic
+     * operation inputs and outputs. Schema serde doesn't call those customizations, so enabling
+     * the whole protocol produced clients that compiled but used the wrong wire format.
+     *
+     * Before adding `Rpcv2CborTrait.ID` here, those decorators must override
+     * `ClientCodegenDecorator.requiresLegacySerde` so that models with inheritance or polymorphic
+     * operations stay on the legacy path, and that change must be released to them. Then the
+     * rpcv2Cbor namespaces below can be removed.
      */
     private val allowedProtocols: Set<ShapeId> =
         setOf(
             AwsJson1_0Trait.ID,
             AwsJson1_1Trait.ID,
             RestJson1Trait.ID,
-            Rpcv2CborTrait.ID,
         )
 
     /**
@@ -64,6 +75,14 @@ object SchemaSerdeAllowlist {
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(
+            // rpcv2Cbor phased rollout. See `allowedProtocols` for what has to happen before the
+            // whole protocol can be enabled.
+            "com.amazonaws.marketplaceentitlementservice",
+            "com.amazonaws.cloudwatch",
+            // Phase 3
+            "com.amazonaws.appstream",
+            "com.amazonaws.pi",
+            "com.amazonaws.translate",
             // awsQuery phased rollout
             // Phase 1
             "com.amazonaws.cloudsearch",
@@ -76,6 +95,9 @@ object SchemaSerdeAllowlist {
             // Dedicated fixture namespace for the example client with runtime protocol selection.
             "smithy.rust.codegen.test.multiprotocol",
             // Test model namespaces, listed explicitly until protocols are fully enabled.
+            // rpcv2Cbor
+            "smithy.protocoltests.rpcv2Cbor",
+            "aws.protocoltests.rpcv2cbor",
             // awsQuery
             "aws.protocoltests.query",
             // restXml
