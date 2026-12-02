@@ -376,10 +376,14 @@ impl ResolveCachedIdentity for StaticStabilityCache {
                 // the wait, even when it is already expired. The source then sees one call.
                 Decision::Initial => {
                     let _permit = part.refresh_gate.lock().await;
-                    if let Some(id) = part.state.lock().unwrap().cached.clone() {
+                    if let Some(id) = part.state.lock().unwrap().initial_fetch_result() {
                         return Ok(id);
                     }
-                    // No rate-limiting during initial-fetch.
+                    // A service rejected the fetched identity while this task waited. Take the
+                    // mandatory path, so a refresh backoff still applies.
+                    if let Some(id) = part.recheck(now) {
+                        return Ok(id);
+                    }
                     self.refresh(&part, &resolver, runtime_components, config_bag)
                         .await
                 }
@@ -445,6 +449,19 @@ struct CachedState {
     // Short-lived, jittered cache of a non-recoverable error, re-raised to repeat callers.
     cached_error: Option<CachedNonRecoverableError>,
     cached_error_expires_at: Option<SystemTime>,
+}
+
+impl CachedState {
+    // Returns the identity that a caller waiting on the initial fetch can reuse, even if it is
+    // already expired. `refresh` stores the identity's own expiration and `invalidate` replaces
+    // it, so a mismatch means a service rejected the identity after the fetch.
+    fn initial_fetch_result(&self) -> Option<Identity> {
+        let id = self.cached.as_ref()?;
+        if self.expiration != id.expiration() {
+            return None;
+        }
+        Some(id.clone())
+    }
 }
 
 enum Decision {
@@ -1344,6 +1361,61 @@ mod tests {
                 next
             })
         }
+    }
+
+    // A caller waiting on the initial fetch must not reuse an identity that a service rejected
+    // while the caller waited on the refresh gate. It refreshes instead.
+    #[tokio::test]
+    async fn initial_waiter_does_not_reuse_credentials_invalidated_while_waiting() {
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        fn poll_once<F: Future>(f: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+            f.poll(&mut Context::from_waker(Waker::noop()))
+        }
+
+        let (time, sleep) = tick_advance_time_and_sleep();
+        let components = RuntimeComponentsBuilder::for_tests()
+            .with_time_source(Some(time.clone()))
+            .with_sleep_impl(Some(sleep))
+            .build()
+            .unwrap();
+        let cfg = ConfigBag::base();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let contacts = Arc::new(AtomicUsize::new(0));
+        let resolver = SharedIdentityResolver::new(GatedSource {
+            gate: gate.clone(),
+            contacts: contacts.clone(),
+            results: Mutex::new(vec![
+                Ok(identity(1, 3600, true)),
+                Ok(identity(2, 3600, true)),
+            ]),
+        });
+        let cache = StaticStabilityCache::builder().build();
+
+        // The first caller takes the gate and blocks in the source.
+        let mut first = pin!(cache.resolve_cached_identity(resolver.clone(), &components, &cfg));
+        assert!(poll_once(first.as_mut()).is_pending());
+        // A second caller finds nothing cached and waits on the gate.
+        let mut waiter = pin!(cache.resolve_cached_identity(resolver.clone(), &components, &cfg));
+        assert!(poll_once(waiter.as_mut()).is_pending());
+
+        // The initial fetch completes, and a service rejects its identity before the waiter runs.
+        gate.notify_one();
+        let served = first.await.unwrap();
+        assert_eq!(id_of(&served), 1);
+        cache.invalidate(&served);
+
+        // Let a second source call, if any, complete immediately.
+        gate.notify_one();
+        let got = waiter.await.unwrap();
+        assert_eq!(
+            id_of(&got),
+            2,
+            "the waiter must refresh instead of returning the invalidated identity"
+        );
+        assert_eq!(contacts.load(Ordering::SeqCst), 2);
     }
 
     // Within the advisory window, only ONE caller refreshes; the others return cached
