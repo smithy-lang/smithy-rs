@@ -86,7 +86,8 @@ mod tests {
             let warnings = lines
                 .iter()
                 .filter(|line| {
-                    line.contains("ignoring invalid `AWS_RESTRICT_FILE_PERMISSIONS` value")
+                    line.contains(" WARN ")
+                        && line.contains("ignoring invalid `AWS_RESTRICT_FILE_PERMISSIONS` value")
                 })
                 .count();
             match warnings == invalid.len() {
@@ -94,5 +95,6 @@ mod tests {
                 false => Err(format!("{warnings} warnings for {} values", invalid.len())),
             }
         });
+        assert!(logs_contain("value=OPEN"), "the warning names the value");
     }
 }

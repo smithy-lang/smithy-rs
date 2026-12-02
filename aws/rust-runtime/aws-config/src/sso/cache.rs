@@ -649,6 +649,33 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_cached_token_does_not_create_a_missing_cache_directory() {
+        let home = tempfile::tempdir().expect("create temp dir");
+        // Only the last directory is missing
+        let sso_dir = home.path().join(".aws/sso");
+        std::fs::create_dir_all(&sso_dir).expect("create sso dir");
+        let home = home.path().to_str().expect("utf-8 path");
+
+        let env = Env::from_slice(&[("HOME", home)]);
+        let err = super::save_cached_token(&env, &Fs::real(), "missing", &minimal_token())
+            .await
+            .expect_err("the cache directory doesn't exist");
+
+        assert!(
+            matches!(&err, CachedSsoTokenError::IoError { what: "write", source, .. }
+                if source.kind() == std::io::ErrorKind::NotFound),
+            "incorrect error: {err:?}"
+        );
+        // Saving doesn't create directories. If that changes, a new directory needs mode `0o700`
+        let entries: Vec<_> = std::fs::read_dir(&sso_dir)
+            .expect("read sso dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert!(entries.is_empty(), "created {entries:?}");
+    }
+
     #[tokio::test]
     async fn round_trip_token() {
         let expires_at = SystemTime::UNIX_EPOCH + Duration::from_secs(50_000_000);
