@@ -286,13 +286,33 @@ fn is_valid_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod test {
-    use super::{AuthTokenGenerator, Config};
+    use super::{AuthToken, AuthTokenGenerator, Config};
     use aws_credential_types::provider::SharedCredentialsProvider;
     use aws_credential_types::Credentials;
     use aws_smithy_async::test_util::ManualTimeSource;
     use aws_types::region::Region;
     use aws_types::SdkConfig;
     use std::time::{Duration, UNIX_EPOCH};
+
+    // Fixed credentials and time, and no region.
+    fn sdk_config() -> SdkConfig {
+        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724716800));
+        SdkConfig::builder()
+            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
+                "akid", "secret", None, None, "test",
+            )))
+            .time_source(time_source)
+            .build()
+    }
+
+    // The decoded value of the query parameter `name` in `token`.
+    fn param(token: &AuthToken, name: &str) -> String {
+        let (_, query) = token.as_str().split_once('?').unwrap();
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_else(|| panic!("no `{name}` in {token}"))
+    }
 
     #[tokio::test]
     async fn signing_works() {
@@ -341,15 +361,94 @@ mod test {
         assert_eq!(signed_url.as_str(), "peccy.dsql.us-east-1.on.aws/?Action=DbConnectAdmin&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240827%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20240827T000000Z&X-Amz-Expires=450&X-Amz-SignedHeaders=host&X-Amz-Signature=267cf8d04d84444f7a62d5bdb40c44bfc6cb13dd6c64fa7f772df6bbaa90fff1");
     }
 
+    #[tokio::test]
+    async fn signing_works_with_a_port() {
+        // The port is part of the host that gets signed.
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname("peccy.dsql.us-east-1.on.aws:5432")
+                .region(Region::new("us-east-1"))
+                .expires_in(450)
+                .build()
+                .unwrap(),
+        );
+
+        let signed_url = signer.db_connect_auth_token(&sdk_config()).await.unwrap();
+        assert_eq!(signed_url.as_str(), "peccy.dsql.us-east-1.on.aws:5432/?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240827%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20240827T000000Z&X-Amz-Expires=450&X-Amz-SignedHeaders=host&X-Amz-Signature=dde3e1fd6f2a9e5b8ef519d5b691e78a16b1c2d7d3b0216fccf52dcc830b1a3a");
+    }
+
+    #[tokio::test]
+    async fn config_settings_win_over_sdk_config() {
+        let sdk_config = sdk_config()
+            .into_builder()
+            .region(Region::new("us-east-1"))
+            .build();
+        let credentials = Credentials::new("config-akid", "secret", None, None, "test");
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .credentials(credentials)
+                .hostname("peccy.dsql.us-west-2.on.aws")
+                .region(Region::new("us-west-2"))
+                .build()
+                .unwrap(),
+        );
+
+        let token = signer.db_connect_auth_token(&sdk_config).await.unwrap();
+        assert_eq!(
+            param(&token, "X-Amz-Credential"),
+            "config-akid/20240827/us-west-2/dsql/aws4_request"
+        );
+    }
+
+    #[tokio::test]
+    async fn unset_settings_come_from_sdk_config_or_defaults() {
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname("peccy.dsql.us-west-2.on.aws")
+                .build()
+                .unwrap(),
+        );
+        // There is no default region.
+        assert!(signer.db_connect_auth_token(&sdk_config()).await.is_err());
+
+        let sdk_config = sdk_config()
+            .into_builder()
+            .region(Region::new("us-west-2"))
+            .build();
+        let token = signer.db_connect_auth_token(&sdk_config).await.unwrap();
+        assert_eq!(
+            param(&token, "X-Amz-Credential"),
+            "akid/20240827/us-west-2/dsql/aws4_request"
+        );
+        assert_eq!(param(&token, "X-Amz-Expires"), "900");
+    }
+
+    #[tokio::test]
+    async fn display_is_the_token() {
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname("peccy.dsql.us-east-1.on.aws")
+                .region(Region::new("us-east-1"))
+                .build()
+                .unwrap(),
+        );
+
+        let token = signer.db_connect_auth_token(&sdk_config()).await.unwrap();
+        // The token is used as a password, so `to_string()` must give it unchanged.
+        assert_eq!(token.to_string(), token.as_str());
+    }
+
     #[test]
     fn hostname_must_be_a_host_with_an_optional_port() {
         for hostname in [
             "peccy.dsql.us-east-1.on.aws",
             "PECCY.dsql.us-east-1.on.aws.",
             "peccy.dsql.us-east-1.on.aws:5432",
+            "peccy.dsql.us-east-1.on.aws:65535",
             "127.0.0.1",
             "[::1]",
             "[::1]:5432",
+            "xn--bcher-kva.example",
         ] {
             let config = Config::builder().hostname(hostname).build();
             assert!(config.is_ok(), "`{hostname}` should be accepted");
@@ -362,9 +461,14 @@ mod test {
             "peccy.dsql.us-east-1.on.aws/?a=b",
             "peccy.dsql.us-east-1.on.aws#fragment",
             "peccy.dsql.us-east-1.on.aws:",
+            "peccy.dsql.us-east-1.on.aws:+5432",
+            "peccy.dsql.us-east-1.on.aws:65536",
             "peccy.dsql.us-east-1.on.aws:99999",
             "peccy dsql.us-east-1.on.aws",
+            "peccy%2Edsql.us-east-1.on.aws",
             "[not-an-ip]",
+            "[fe80::1%en0]",
+            "::1",
             "1.2.3.4.5",
             "256.0.0.1",
             "peccy.123",
@@ -374,15 +478,19 @@ mod test {
         }
     }
 
+    #[test]
+    fn only_host_name_characters_are_accepted() {
+        for c in (0..=127u8).map(char::from).chain(['é']) {
+            let hostname = format!("peccy{c}dsql.us-east-1.on.aws");
+            let accepted = c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+            let config = Config::builder().hostname(&hostname).build();
+            assert_eq!(config.is_ok(), accepted, "{hostname:?}");
+        }
+    }
+
     #[tokio::test]
     async fn unusable_hostname_is_an_error() {
-        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724716800));
-        let sdk_config = SdkConfig::builder()
-            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
-                "akid", "secret", None, None, "test",
-            )))
-            .time_source(time_source)
-            .build();
+        let sdk_config = sdk_config();
         let config = |hostname: &str| Config {
             credentials: None,
             hostname: hostname.to_string(),

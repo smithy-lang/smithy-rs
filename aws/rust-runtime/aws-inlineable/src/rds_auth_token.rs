@@ -335,13 +335,33 @@ fn encode_query_value(value: &str) -> String {
 
 #[cfg(test)]
 mod test {
-    use super::{AuthTokenGenerator, Config};
+    use super::{encode_query_value, AuthToken, AuthTokenGenerator, Config};
     use aws_credential_types::provider::SharedCredentialsProvider;
     use aws_credential_types::Credentials;
     use aws_smithy_async::test_util::ManualTimeSource;
     use aws_types::region::Region;
     use aws_types::SdkConfig;
     use std::time::{Duration, UNIX_EPOCH};
+
+    // Fixed credentials and time, and no region.
+    fn sdk_config() -> SdkConfig {
+        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724709600));
+        SdkConfig::builder()
+            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
+                "akid", "secret", None, None, "test",
+            )))
+            .time_source(time_source)
+            .build()
+    }
+
+    // The decoded value of the query parameter `name` in `token`.
+    fn param(token: &AuthToken, name: &str) -> String {
+        let (_, query) = token.as_str().split_once('?').unwrap();
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_else(|| panic!("no `{name}` in {token}"))
+    }
 
     #[tokio::test]
     async fn signing_works() {
@@ -368,13 +388,6 @@ mod test {
 
     #[tokio::test]
     async fn signing_works_with_encoded_username() {
-        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724709600));
-        let sdk_config = SdkConfig::builder()
-            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
-                "akid", "secret", None, None, "test",
-            )))
-            .time_source(time_source)
-            .build();
         let signer = AuthTokenGenerator::new(
             Config::builder()
                 .hostname("prod-instance.us-east-1.rds.amazonaws.com")
@@ -385,19 +398,12 @@ mod test {
                 .unwrap(),
         );
 
-        let signed_url = signer.auth_token(&sdk_config).await.unwrap();
+        let signed_url = signer.auth_token(&sdk_config()).await.unwrap();
         assert_eq!(signed_url.as_str(), "prod-instance.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=jane.doe~1%40example.com&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240826%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20240826T220000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=3e2137be167fc67421bd390ea91e3a3b78d87ce065570df861f06f79dea66ed0");
     }
 
     #[tokio::test]
     async fn username_is_one_query_value() {
-        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724709600));
-        let sdk_config = SdkConfig::builder()
-            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
-                "akid", "secret", None, None, "test",
-            )))
-            .time_source(time_source)
-            .build();
         // Characters that have a meaning in a query string are still part of the username.
         let username = "a&b=c+d%e f~";
         let signer = AuthTokenGenerator::new(
@@ -410,7 +416,7 @@ mod test {
                 .unwrap(),
         );
 
-        let signed_url = signer.auth_token(&sdk_config).await.unwrap();
+        let signed_url = signer.auth_token(&sdk_config()).await.unwrap();
         let (_, query) = signed_url.as_str().split_once('?').unwrap();
         let params: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
@@ -430,6 +436,120 @@ mod test {
         );
     }
 
+    #[tokio::test]
+    async fn config_settings_win_over_sdk_config() {
+        let sdk_config = sdk_config()
+            .into_builder()
+            .region(Region::new("us-east-1"))
+            .build();
+        let credentials = Credentials::new("config-akid", "secret", None, None, "test");
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .credentials(credentials)
+                .hostname("prod-instance.us-west-2.rds.amazonaws.com")
+                .port(3306)
+                .region(Region::new("us-west-2"))
+                .username("peccy")
+                .build()
+                .unwrap(),
+        );
+
+        let token = signer.auth_token(&sdk_config).await.unwrap();
+        assert_eq!(
+            param(&token, "X-Amz-Credential"),
+            "config-akid/20240826/us-west-2/rds-db/aws4_request"
+        );
+    }
+
+    #[tokio::test]
+    async fn unset_settings_come_from_sdk_config_or_defaults() {
+        let sdk_config = sdk_config()
+            .into_builder()
+            .region(Region::new("us-west-2"))
+            .build();
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname("prod-instance.us-west-2.rds.amazonaws.com")
+                .port(3306)
+                .username("peccy")
+                .build()
+                .unwrap(),
+        );
+
+        let token = signer.auth_token(&sdk_config).await.unwrap();
+        assert_eq!(
+            param(&token, "X-Amz-Credential"),
+            "akid/20240826/us-west-2/rds-db/aws4_request"
+        );
+        assert_eq!(param(&token, "X-Amz-Expires"), "900");
+    }
+
+    #[tokio::test]
+    async fn expires_in_is_at_most_900_seconds() {
+        for (expires_in, want) in [
+            (1, "1"),
+            (450, "450"),
+            (900, "900"),
+            (901, "900"),
+            (u64::MAX, "900"),
+        ] {
+            let signer = AuthTokenGenerator::new(
+                Config::builder()
+                    .hostname("prod-instance.us-east-1.rds.amazonaws.com")
+                    .port(3306)
+                    .region(Region::new("us-east-1"))
+                    .username("peccy")
+                    .expires_in(expires_in)
+                    .build()
+                    .unwrap(),
+            );
+            let token = signer.auth_token(&sdk_config()).await.unwrap();
+            assert_eq!(param(&token, "X-Amz-Expires"), want, "{expires_in}");
+        }
+    }
+
+    #[tokio::test]
+    async fn display_is_the_token() {
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname("prod-instance.us-east-1.rds.amazonaws.com")
+                .port(3306)
+                .region(Region::new("us-east-1"))
+                .username("peccy")
+                .build()
+                .unwrap(),
+        );
+
+        let token = signer.auth_token(&sdk_config()).await.unwrap();
+        // The token is used as a password, so `to_string()` must give it unchanged.
+        assert_eq!(token.to_string(), token.as_str());
+    }
+
+    #[test]
+    fn only_unreserved_characters_are_left_as_is() {
+        let unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+        assert_eq!(encode_query_value(unreserved), unreserved);
+        // Every other character becomes `%XX` for each of its UTF-8 bytes, with uppercase hex
+        // digits. `characters` holds every character up to U+FFFF and one for each lead byte
+        // of a four-byte sequence, so it contains every byte value that UTF-8 uses.
+        assert_eq!(encode_query_value("é€😀"), "%C3%A9%E2%82%AC%F0%9F%98%80");
+        let characters: String = ('\0'..='\u{FFFF}')
+            .chain("\u{10000}\u{40000}\u{80000}\u{C0000}\u{100000}".chars())
+            .collect();
+        for c in characters.chars().filter(|c| !unreserved.contains(*c)) {
+            let value = c.to_string();
+            let encoded: String = value.bytes().map(|byte| format!("%{byte:02X}")).collect();
+            assert_eq!(encode_query_value(&value), encoded, "{value:?}");
+        }
+
+        let query = format!("DBUser={}", encode_query_value(&characters));
+        let decoded: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        // Not `assert_eq!`, which would print every character on failure.
+        assert!(decoded == [("DBUser".to_string(), characters)]);
+    }
+
     #[test]
     fn hostname_must_be_a_host() {
         let build = |hostname: &str| {
@@ -444,6 +564,7 @@ mod test {
             "PROD-instance.us-east-1.rds.amazonaws.com.",
             "127.0.0.1",
             "[::1]",
+            "xn--bcher-kva.example",
         ] {
             assert!(build(hostname).is_ok(), "`{hostname}` should be accepted");
         }
@@ -456,12 +577,29 @@ mod test {
             "prod-instance.us-east-1.rds.amazonaws.com/?a=b",
             "prod-instance.us-east-1.rds.amazonaws.com#fragment",
             "prod instance.us-east-1.rds.amazonaws.com",
+            "prod-instance%2Eus-east-1.rds.amazonaws.com",
             "[not-an-ip]",
+            "[fe80::1%en0]",
+            "::1",
             "1.2.3.4.5",
             "256.0.0.1",
             "prod-instance.123",
         ] {
             assert!(build(hostname).is_err(), "`{hostname}` should be rejected");
+        }
+    }
+
+    #[test]
+    fn only_host_name_characters_are_accepted() {
+        for c in (0..=127u8).map(char::from).chain(['é']) {
+            let hostname = format!("prod{c}instance.us-east-1.rds.amazonaws.com");
+            let accepted = c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+            let config = Config::builder()
+                .hostname(&hostname)
+                .port(3306)
+                .username("peccy")
+                .build();
+            assert_eq!(config.is_ok(), accepted, "{hostname:?}");
         }
     }
 
@@ -478,15 +616,23 @@ mod test {
         assert!(build(65536).is_err());
     }
 
+    #[test]
+    fn hostname_port_and_username_are_required() {
+        let hostname = "prod-instance.us-east-1.rds.amazonaws.com";
+        let no_hostname = Config::builder().port(3306).username("peccy").build();
+        assert!(no_hostname.is_err());
+        let no_port = Config::builder()
+            .hostname(hostname)
+            .username("peccy")
+            .build();
+        assert!(no_port.is_err());
+        let no_username = Config::builder().hostname(hostname).port(3306).build();
+        assert!(no_username.is_err());
+    }
+
     #[tokio::test]
     async fn unusable_config_is_an_error() {
-        let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724709600));
-        let sdk_config = SdkConfig::builder()
-            .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
-                "akid", "secret", None, None, "test",
-            )))
-            .time_source(time_source)
-            .build();
+        let sdk_config = sdk_config();
         let hostname = "prod-instance.us-east-1.rds.amazonaws.com";
         let config = |hostname: &str, port: u64| Config {
             credentials: None,
