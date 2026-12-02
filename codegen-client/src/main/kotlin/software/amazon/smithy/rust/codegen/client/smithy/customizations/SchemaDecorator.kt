@@ -91,16 +91,23 @@ object SchemaSerdeAllowlist {
     /**
      * Returns true if schema-based serde should be used exclusively (no fallback).
      *
-     * The `disableSchemaSerde` codegen setting overrides the allowlist in one direction only: a
-     * service can opt *out* of schema serde in its `smithy-build.json` even when its protocol is
-     * allowlisted, but it cannot opt in. See `ClientCodegenConfig.disableSchemaSerde`.
+     * Two things can override the allowlist, both in one direction only: they can turn schema
+     * serde *off* for a client whose protocol or namespace is allowlisted, but never turn it on.
+     * - The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`. See
+     *   `ClientCodegenConfig.disableSchemaSerde`.
+     * - A decorator whose `ClientCodegenDecorator.requiresLegacySerde` returns true, because it
+     *   customizes the legacy serializers or parsers and has no schema-serde equivalent.
+     *
+     * The setting and the allowlist are checked first, so decorators are only asked when their
+     * answer can change the result.
      */
     fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean =
         !codegenContext.settings.codegenConfig.disableSchemaSerde &&
             (
                 codegenContext.protocol in allowedProtocols ||
                     codegenContext.serviceShape.id.namespace in allowedServiceNamespaces
-            )
+            ) &&
+            !codegenContext.rootDecorator.requiresLegacySerde(codegenContext)
 
     /**
      * Returns true if schema-based serde is enabled for [protocol].
@@ -111,7 +118,8 @@ object SchemaSerdeAllowlist {
      * skipped otherwise, rather than being hard-disabled.
      *
      * This reports the allowlist state only; it does not account for the per-service
-     * `disableSchemaSerde` codegen setting, which needs a full codegen context to evaluate.
+     * `disableSchemaSerde` codegen setting or for decorators that override
+     * `ClientCodegenDecorator.requiresLegacySerde`, which need a full codegen context to evaluate.
      */
     fun isProtocolEnabled(protocol: ShapeId): Boolean = protocol in allowedProtocols
 }
