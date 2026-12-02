@@ -214,6 +214,48 @@ internal class StaticStabilityDecoratorTest {
                             "invalidation must force credential re-resolution on the retry",
                         );
                     }
+
+                    // Before v2026_12_08, an invalid credential error is returned without a retry.
+                    // The test uses v2026_11_17 because AWS SDK clients turn off retries by default
+                    // before v2026_01_12, and an older version would pass without the gate.
+                    ##[allow(deprecated)]
+                    ##[::tokio::test]
+                    async fn older_behavior_version_does_not_retry_invalid_credential_errors() {
+                        for code in ["ExpiredToken", "ExpiredTokenException"] {
+                            let now = UNIX_EPOCH + Duration::from_secs(1000);
+                            let http_client = #{StaticReplayClient}::new(vec![
+                                #{ReplayEvent}::new(
+                                    #{Request}::builder().body(#{SdkBody}::from("")).unwrap(),
+                                    #{Response}::builder()
+                                        .status(403)
+                                        .header("x-amzn-errortype", code)
+                                        .body(#{SdkBody}::from("{}"))
+                                        .unwrap(),
+                                ),
+                                #{ReplayEvent}::new(
+                                    #{Request}::builder().body(#{SdkBody}::from("")).unwrap(),
+                                    #{Response}::builder().status(200).body(#{SdkBody}::from("{}")).unwrap(),
+                                ),
+                            ]);
+
+                            let config = $moduleName::Config::builder()
+                                .behavior_version(#{BehaviorVersion}::v2026_11_17())
+                                .http_client(http_client.clone())
+                                .time_source(#{StaticTimeSource}::new(now))
+                                .sleep_impl(#{SharedAsyncSleep}::new(#{TokioSleep}::new()))
+                                .credentials_provider(CountingProvider { calls: Arc::new(Mutex::new(0usize)), now })
+                                .region(#{Region}::new("us-west-2"))
+                                .build();
+                            let client = $moduleName::Client::from_conf(config);
+
+                            client
+                                .some_operation()
+                                .send()
+                                .await
+                                .expect_err("the rejection should be returned");
+                            assert_eq!(http_client.actual_requests().count(), 1, "{code} should not be retried");
+                        }
+                    }
                     """,
                     *codegenScope,
                 )

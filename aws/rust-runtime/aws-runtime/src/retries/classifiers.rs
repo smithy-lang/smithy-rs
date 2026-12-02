@@ -48,9 +48,10 @@ pub const TRANSIENT_ERRORS: &[&str] = &["RequestTimeout", "RequestTimeoutExcepti
 
 // AWS error codes that mean the credentials signing the request are no longer valid.
 //
-// When a service rejects a request with one of the codes in this list, the SDK retries it. The
-// identity cache invalidates the rejected credentials at the end of that attempt, so the retry
-// resolves identity again and carries refreshed credentials.
+// When a service rejects a request with one of the codes in this list, the identity cache
+// invalidates the rejected credentials at the end of that attempt. `AwsErrorCodeClassifier`
+// retries a code only when it is passed to `invalid_credential_errors`. The retry resolves
+// identity again and carries refreshed credentials.
 pub(crate) const INVALID_CREDENTIAL_ERRORS: &[&str] = &["ExpiredToken", "ExpiredTokenException"];
 
 /// A retry classifier for determining if the response sent by an AWS service requires a retry.
@@ -67,7 +68,7 @@ impl<E> Default for AwsErrorCodeClassifier<E> {
         Self {
             throttling_errors: THROTTLING_ERRORS.into(),
             transient_errors: TRANSIENT_ERRORS.into(),
-            invalid_credential_errors: INVALID_CREDENTIAL_ERRORS.into(),
+            invalid_credential_errors: Cow::Borrowed(&[]),
             _inner: PhantomData,
         }
     }
@@ -106,9 +107,7 @@ impl<E> AwsErrorCodeClassifierBuilder<E> {
         AwsErrorCodeClassifier {
             throttling_errors: self.throttling_errors.unwrap_or(THROTTLING_ERRORS.into()),
             transient_errors: self.transient_errors.unwrap_or(TRANSIENT_ERRORS.into()),
-            invalid_credential_errors: self
-                .invalid_credential_errors
-                .unwrap_or(INVALID_CREDENTIAL_ERRORS.into()),
+            invalid_credential_errors: self.invalid_credential_errors.unwrap_or(Cow::Borrowed(&[])),
             _inner: self._inner,
         }
     }
@@ -240,7 +239,7 @@ where
 
 #[cfg(test)]
 mod test {
-    use crate::retries::classifiers::AwsErrorCodeClassifier;
+    use crate::retries::classifiers::{AwsErrorCodeClassifier, INVALID_CREDENTIAL_ERRORS};
     use aws_smithy_runtime_api::client::interceptors::context::InterceptorContext;
     use aws_smithy_runtime_api::client::interceptors::context::{Error, Input};
     use aws_smithy_runtime_api::client::orchestrator::OrchestratorError;
@@ -515,7 +514,9 @@ mod test {
 
     #[test]
     fn classify_invalid_credential_errors() {
-        let policy = AwsErrorCodeClassifier::<ErrorMetadata>::new();
+        let policy = AwsErrorCodeClassifier::<ErrorMetadata>::builder()
+            .invalid_credential_errors(INVALID_CREDENTIAL_ERRORS)
+            .build();
         for code in ["ExpiredToken", "ExpiredTokenException"] {
             assert_eq!(
                 policy.classify_retry(&ctx_with(None, Some(code))),
@@ -534,8 +535,22 @@ mod test {
     }
 
     #[test]
-    fn codes_outside_the_list_are_not_retried() {
+    fn invalid_credential_errors_are_not_retried_by_default() {
         let policy = AwsErrorCodeClassifier::<ErrorMetadata>::new();
+        for code in INVALID_CREDENTIAL_ERRORS {
+            assert_eq!(
+                policy.classify_retry(&ctx_with(None, Some(code))),
+                RetryAction::NoActionIndicated,
+                "{code} should not be retried"
+            );
+        }
+    }
+
+    #[test]
+    fn codes_outside_the_list_are_not_retried() {
+        let policy = AwsErrorCodeClassifier::<ErrorMetadata>::builder()
+            .invalid_credential_errors(INVALID_CREDENTIAL_ERRORS)
+            .build();
         for code in ["InvalidToken", "AccessDenied", "InvalidTokenException"] {
             assert_eq!(
                 policy.classify_retry(&ctx_with(None, Some(code))),
@@ -547,7 +562,9 @@ mod test {
 
     #[test]
     fn invalid_credential_error_carries_retry_after() {
-        let policy = AwsErrorCodeClassifier::<ErrorMetadata>::new();
+        let policy = AwsErrorCodeClassifier::<ErrorMetadata>::builder()
+            .invalid_credential_errors(INVALID_CREDENTIAL_ERRORS)
+            .build();
         assert_eq!(
             policy.classify_retry(&ctx_with(Some("2000"), Some("ExpiredToken"))),
             RetryAction::retryable_error_with_explicit_delay(
