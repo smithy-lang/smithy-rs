@@ -80,61 +80,61 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
         self
     }
 
-    /// Disable the default `outstanding_requests` metric
+    /// Disable the default `smithy_server_outstanding_requests` metric
     pub fn disable_default_outstanding_requests_metric(mut self) -> Self {
         self.default_metrics_config.disable_outstanding_requests = true;
         self
     }
 
-    /// Disable the default `request_id` metric
+    /// Disable the default `smithy_server_request_id` metric
     pub fn disable_default_request_id_metric(mut self) -> Self {
         self.default_metrics_config.disable_request_id = true;
         self
     }
 
-    /// Disable the default `operation` metric
+    /// Disable the default `smithy_server_operation` metric
     pub fn disable_default_operation_metric(mut self) -> Self {
         self.default_metrics_config.disable_operation = true;
         self
     }
 
-    /// Disable the default `service` metric
+    /// Disable the default `smithy_server_service` metric
     pub fn disable_default_service_metric(mut self) -> Self {
         self.default_metrics_config.disable_service = true;
         self
     }
 
-    /// Disable the default `service_version` metric
+    /// Disable the default `smithy_server_service_version` metric
     pub fn disable_default_service_version_metric(mut self) -> Self {
         self.default_metrics_config.disable_service_version = true;
         self
     }
 
-    /// Disable the default `http_status_code` metric
+    /// Disable the default `smithy_server_http_status_code` metric
     pub fn disable_default_http_status_code_metric(mut self) -> Self {
         self.default_metrics_config.disable_http_status_code = true;
         self
     }
 
-    /// Disable the default `success` metric
+    /// Disable the default `smithy_server_success` metric
     pub fn disable_default_success_metric(mut self) -> Self {
         self.default_metrics_config.disable_success = true;
         self
     }
 
-    /// Disable the default `client_error` metric
+    /// Disable the default `smithy_server_client_error` metric
     pub fn disable_default_client_error_metric(mut self) -> Self {
         self.default_metrics_config.disable_client_error = true;
         self
     }
 
-    /// Disable the default `server_error` metric
+    /// Disable the default `smithy_server_server_error` metric
     pub fn disable_default_server_error_metric(mut self) -> Self {
         self.default_metrics_config.disable_server_error = true;
         self
     }
 
-    /// Disable the default `operation_time` metric
+    /// Disable the default `smithy_server_operation_time` metric
     pub fn disable_default_operation_time_metric(mut self) -> Self {
         self.default_metrics_config.disable_operation_time = true;
         self

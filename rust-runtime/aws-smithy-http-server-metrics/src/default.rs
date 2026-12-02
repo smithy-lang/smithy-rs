@@ -25,7 +25,7 @@ use aws_smithy_http_server::metrics::{Fault, RequestMetrics};
 /// or `emf::dimension_sets`, wrap it with [`custom_metrics!`](crate::custom_metrics).
 #[metrics]
 pub struct SmithyMetrics {
-    #[metrics(flatten)]
+    #[metrics(flatten, prefix = "smithy_server_")]
     pub(crate) default_metrics: DefaultMetrics,
     #[metrics(flatten)]
     pub(crate) metrics_pool: MetricsPool,

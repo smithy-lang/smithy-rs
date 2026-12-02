@@ -33,13 +33,17 @@ impl ServiceShape for TestService {
     type Operations = ();
 }
 
-const DEFAULT_METRIC_VALUES: [&str; 3] = ["service", "service_version", "http_status_code"];
+const DEFAULT_METRIC_VALUES: [&str; 3] = [
+    "smithy_server_service",
+    "smithy_server_service_version",
+    "smithy_server_http_status_code",
+];
 const DEFAULT_METRIC_METRICS: [&str; 5] = [
-    "outstanding_requests",
-    "success",
-    "client_error",
-    "server_error",
-    "operation_time",
+    "smithy_server_outstanding_requests",
+    "smithy_server_success",
+    "smithy_server_client_error",
+    "smithy_server_server_error",
+    "smithy_server_operation_time",
 ];
 
 /// The handler: runs `record` on the request, then responds with `status`.
@@ -166,21 +170,25 @@ fn only(entries: Vec<TestEntry>) -> TestEntry {
 #[tokio::test]
 async fn publishes_standard_metrics() {
     let entry = only(entries_for(true, http::StatusCode::OK, MetricsLayer::new_with_sink).await);
-    assert_eq!(entry.values["service"], "TestService");
-    assert_eq!(entry.values["service_version"], "2026-11-19");
-    assert_eq!(entry.values["http_status_code"], "200");
+    assert_eq!(entry.values["smithy_server_service"], "TestService");
+    assert!(
+        !entry.values.contains_key("service"),
+        "default metrics are only published with their prefix"
+    );
+    assert_eq!(entry.values["smithy_server_service_version"], "2026-11-19");
+    assert_eq!(entry.values["smithy_server_http_status_code"], "200");
     assert_eq!(
-        entry.metrics["outstanding_requests"], 1,
+        entry.metrics["smithy_server_outstanding_requests"], 1,
         "this request is counted"
     );
-    assert_eq!(entry.metrics["success"], true);
-    assert_eq!(entry.metrics["client_error"], false);
-    assert_eq!(entry.metrics["server_error"], false);
+    assert_eq!(entry.metrics["smithy_server_success"], true);
+    assert_eq!(entry.metrics["smithy_server_client_error"], false);
+    assert_eq!(entry.metrics["smithy_server_server_error"], false);
     // The request was not routed to an operation, so no operation ran, and no request ID was
     // assigned.
-    assert!(!entry.values.contains_key("operation"));
-    assert!(!entry.metrics.contains_key("operation_time"));
-    assert!(!entry.values.contains_key("request_id"));
+    assert!(!entry.values.contains_key("smithy_server_operation"));
+    assert!(!entry.metrics.contains_key("smithy_server_operation_time"));
+    assert!(!entry.values.contains_key("smithy_server_request_id"));
 }
 
 #[tokio::test]
@@ -193,10 +201,10 @@ async fn classifies_failures() {
         )
         .await,
     );
-    assert_eq!(entry.values["http_status_code"], "503");
-    assert_eq!(entry.metrics["success"], false);
-    assert_eq!(entry.metrics["client_error"], false);
-    assert_eq!(entry.metrics["server_error"], true);
+    assert_eq!(entry.values["smithy_server_http_status_code"], "503");
+    assert_eq!(entry.metrics["smithy_server_success"], false);
+    assert_eq!(entry.metrics["smithy_server_client_error"], false);
+    assert_eq!(entry.metrics["smithy_server_server_error"], true);
 }
 
 fn assert_no_default_metrics(entry: &TestEntry) {
@@ -240,10 +248,10 @@ async fn individual_default_metrics_can_be_disabled() {
         })
         .await,
     );
-    assert!(!entry.values.contains_key("service_version"));
-    assert!(!entry.metrics.contains_key("operation_time"));
+    assert!(!entry.values.contains_key("smithy_server_service_version"));
+    assert!(!entry.metrics.contains_key("smithy_server_operation_time"));
     assert_eq!(
-        entry.values["service"], "TestService",
+        entry.values["smithy_server_service"], "TestService",
         "other metrics are still published"
     );
 }
@@ -271,7 +279,7 @@ async fn publishes_operation_metrics() {
     let entry = only(entries_for_handler(true, handler, MetricsLayer::new_with_sink).await);
     assert_eq!(entry.values["pokemon_name"], "pikachu");
     assert_eq!(
-        entry.values["service"], "TestService",
+        entry.values["smithy_server_service"], "TestService",
         "default metrics are still published"
     );
 }
@@ -296,8 +304,8 @@ async fn custom_metrics_entry_applies_its_attributes() {
         })
         .await,
     );
-    assert_eq!(entry.values["Service"], "TestService");
-    assert_eq!(entry.values["HttpStatusCode"], "200");
-    assert_eq!(entry.metrics["OutstandingRequests"], 1);
+    assert_eq!(entry.values["SmithyServerService"], "TestService");
+    assert_eq!(entry.values["SmithyServerHttpStatusCode"], "200");
+    assert_eq!(entry.metrics["SmithyServerOutstandingRequests"], 1);
     assert_eq!(entry.values["PokemonName"], "pikachu");
 }

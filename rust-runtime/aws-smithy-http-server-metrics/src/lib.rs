@@ -53,9 +53,9 @@
 //!         vec![
 //!             vec![],
 //!             vec![
-//!                 "service".to_string(),
-//!                 "service_version".to_string(),
-//!                 "operation".to_string(),
+//!                 "smithy_server_service".to_string(),
+//!                 "smithy_server_service_version".to_string(),
+//!                 "smithy_server_operation".to_string(),
 //!             ],
 //!         ],
 //!     )
@@ -130,7 +130,8 @@
 //! [`with_prefix`](metrique_util::MetricsPoolHandle::with_prefix) or
 //! [`with_exact_prefix`](metrique_util::MetricsPoolHandle::with_exact_prefix)). For how the pool
 //! resolves field-name collisions among its contributors, see the
-//! [`MetricsPool`](metrique_util::MetricsPool) crate-level documentation.
+//! [`MetricsPool`](metrique_util::MetricsPool) crate-level documentation. Names starting with the
+//! `smithy_server_` prefix are reserved for [default metrics](#default-metrics).
 //!
 //! For a complete example, see the [pokemon-service
 //! example](https://github.com/smithy-lang/smithy-rs/tree/main/examples/pokemon-service), which
@@ -162,23 +163,30 @@
 //!
 //! When standard metrics are enabled, each entry contains the following default metrics, unless
 //! they have been disabled in the [`MetricsLayerBuilder`] configuration.
+//! Their names are inflected according to the entry's `rename_all`: with `rename_all =
+//! "PascalCase"`, for example, `smithy_server_operation_time` is published as
+//! `SmithyServerOperationTime`.
+//!
+//! The `smithy_server_` prefix, in any inflection, is reserved for default metrics, including ones
+//! added in future versions. Don't use it for the names of your own metrics.
 //!
 //! | Metric | Description |
 //! |--------|-------------|
-//! | `service` | Name of the service |
-//! | `service_version` | Version of the service, if the model specifies one |
-//! | `operation` | Name of the operation the request was routed to; absent if it was not routed to an operation |
-//! | `request_id` | ID assigned to the request by `ServerRequestIdProviderLayer`; absent if none was assigned |
-//! | `outstanding_requests` | Number of requests to the service in progress when this request started, including this one |
-//! | `http_status_code` | HTTP status code of the response |
-//! | `success` | Whether the request succeeded |
-//! | `client_error` | Whether the request failed because of the client |
-//! | `server_error` | Whether the request failed because of the server |
-//! | `operation_time` | Time spent executing the operation's handler and any model plugins; absent if they did not execute |
+//! | `smithy_server_service` | Name of the service |
+//! | `smithy_server_service_version` | Version of the service, if the model specifies one |
+//! | `smithy_server_operation` | Name of the operation the request was routed to; absent if it was not routed to an operation |
+//! | `smithy_server_request_id` | ID assigned to the request by `ServerRequestIdProviderLayer`; absent if none was assigned |
+//! | `smithy_server_outstanding_requests` | Number of requests to the service in progress when this request started, including this one |
+//! | `smithy_server_http_status_code` | HTTP status code of the response |
+//! | `smithy_server_success` | Whether the request succeeded |
+//! | `smithy_server_client_error` | Whether the request failed because of the client |
+//! | `smithy_server_server_error` | Whether the request failed because of the server |
+//! | `smithy_server_operation_time` | Time spent executing the operation's handler and any model plugins; absent if they did not execute |
 //!
-//! `http_status_code`, `success`, `client_error` and `server_error` are absent if the service
-//! produced no response. Requests are classified as successes, client errors or server errors as
-//! described by [`Outcome`](aws_smithy_http_server::metrics::Outcome).
+//! `smithy_server_http_status_code`, `smithy_server_success`, `smithy_server_client_error` and
+//! `smithy_server_server_error` are absent if the service produced no response. Requests are
+//! classified as successes, client errors or server errors as described by
+//! [`Outcome`](aws_smithy_http_server::metrics::Outcome).
 //!
 //! # Platform support
 //!
