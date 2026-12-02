@@ -183,6 +183,7 @@ impl From<LoginTokenError> for CredentialsError {
         let non_recoverable = matches!(
             &val,
             LoginTokenError::MissingField(_)
+                | LoginTokenError::JsonError(_)
                 | LoginTokenError::RefreshFailed {
                     non_recoverable: true,
                     ..
@@ -232,12 +233,12 @@ mod test {
                 non_recoverable: true,
                 source: "access denied".into(),
             },
+            LoginTokenError::JsonError("malformed".into()),
         ] {
             assert!(is_non_recoverable(err));
         }
         for err in [
             LoginTokenError::ExpiredToken,
-            LoginTokenError::JsonError("malformed".into()),
             LoginTokenError::RefreshFailed {
                 message: None,
                 non_recoverable: false,
