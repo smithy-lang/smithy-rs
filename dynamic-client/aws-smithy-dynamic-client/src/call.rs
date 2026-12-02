@@ -439,6 +439,100 @@ mod tests {
         assert_eq!(vec!["Some(10s) Some(5s) Some(30s)"], recorded(&seen));
     }
 
+    // Returns a client for the Sprockets test model, and its HTTP client. The HTTP client never
+    // responds. `config` is layered over the test config, whose sleep returns at once.
+    fn never_client(
+        config: crate::config::Builder,
+    ) -> (
+        DynamicClient,
+        aws_smithy_http_client::test_util::NeverClient,
+    ) {
+        let never = aws_smithy_http_client::test_util::NeverClient::new();
+        let client = client_with(Config::builder().http_client(never.clone()).merge(config));
+        (client, never)
+    }
+
+    #[tokio::test]
+    async fn an_operation_timeout_stops_the_call() {
+        use aws_smithy_types::timeout::TimeoutConfig;
+        use std::time::Duration;
+        let timeouts = TimeoutConfig::builder()
+            .operation_timeout(Duration::from_secs(1))
+            .build();
+        let (client, _) = never_client(Config::builder().timeout_config(timeouts));
+        let error = client
+            .call("GetSprocket")
+            .input(sprocket("1"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SdkError::TimeoutError(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn an_attempt_timeout_stops_each_attempt_and_the_call_is_retried() {
+        use aws_smithy_types::timeout::TimeoutConfig;
+        use std::time::Duration;
+        let timeouts = TimeoutConfig::builder()
+            .operation_attempt_timeout(Duration::from_secs(1))
+            .build();
+        let (client, never) = never_client(
+            Config::builder()
+                .timeout_config(timeouts)
+                .retry_config(RetryConfig::standard().with_max_attempts(2)),
+        );
+        let error = client
+            .call("GetSprocket")
+            .input(sprocket("1"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SdkError::TimeoutError(_)), "{error:?}");
+        assert_eq!(2, never.num_calls());
+    }
+
+    #[tokio::test]
+    async fn a_per_call_disabled_timeout_config_turns_off_the_client_timeout() {
+        use aws_smithy_types::timeout::TimeoutConfig;
+        use std::time::Duration;
+        let timeouts = TimeoutConfig::builder()
+            .operation_timeout(Duration::from_secs(1))
+            .build();
+        let (client, _) = never_client(Config::builder().timeout_config(timeouts));
+        let call = client
+            .call("GetSprocket")
+            .input(sprocket("1"))
+            .config_override(Config::builder().timeout_config(TimeoutConfig::disabled()))
+            .send();
+        // With no timeout, the call waits on the HTTP client, which never responds.
+        let waited = tokio::time::timeout(Duration::from_millis(100), call).await;
+        assert!(waited.is_err(), "the call ended: {waited:?}");
+    }
+
+    #[tokio::test]
+    async fn an_operation_timeout_keeps_the_default_connect_timeout() {
+        use aws_smithy_types::timeout::{MergeTimeoutConfig, TimeoutConfig};
+        use std::time::Duration;
+        let (record, seen) = Record::new(|cfg| {
+            let timeouts = cfg.load::<MergeTimeoutConfig>();
+            format!(
+                "{:?} {:?}",
+                timeouts.connect_timeout(),
+                timeouts.operation_timeout()
+            )
+        });
+        let timeouts = TimeoutConfig::builder()
+            .operation_timeout(Duration::from_secs(30))
+            .build();
+        let client = client_with(
+            Config::builder()
+                .timeout_config(timeouts)
+                .interceptor(record),
+        );
+        client.call("CreateSprocket").send().await.unwrap();
+        assert_eq!(vec!["Some(3.1s) Some(30s)"], recorded(&seen));
+    }
+
     #[derive(Clone, Debug)]
     struct Tag(&'static str);
 
