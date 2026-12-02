@@ -1698,6 +1698,7 @@ dependencies = [
  "aws-smithy-types",
  "http 0.2.12",
  "hyper-rustls 0.24.2",
+ "libc",
  "rustc_version",
  "tempfile",
  "tokio",
