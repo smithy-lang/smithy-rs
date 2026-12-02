@@ -39,11 +39,11 @@ impl ServiceIdentity {
     }
 }
 
-/// Invokes `callbacks` in order, each with a clone of `metrics`.
+/// Invokes `callbacks` in reverse order of registration, each with a clone of `metrics`.
 ///
 /// A panicking callback is logged and does not prevent the remaining callbacks from running.
 fn run_callbacks(callbacks: Vec<FinishCallback>, metrics: Option<RequestMetrics>) {
-    for callback in callbacks {
+    for callback in callbacks.into_iter().rev() {
         let metrics = metrics.clone();
         if catch_unwind(AssertUnwindSafe(|| callback(metrics))).is_err() {
             tracing::error!("an `on_finish` callback panicked");
@@ -216,7 +216,8 @@ impl MetricsState {
             .push(callback);
     }
 
-    /// Produces the final metrics and invokes the registered callbacks in order of registration.
+    /// Produces the final metrics and invokes the registered callbacks in reverse order of
+    /// registration.
     ///
     /// A panicking callback is logged and does not prevent the remaining callbacks from running.
     fn finish(&self) {

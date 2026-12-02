@@ -13,8 +13,13 @@ pub trait RequestExt: sealed::Sealed {
     /// been fully sent or sending it has failed.
     ///
     /// The callback receives the standard server metrics collected for the request, or `None` if
-    /// standard metrics are disabled or the request never reached the Smithy service. Callbacks are
-    /// invoked in the order they were registered.
+    /// standard metrics are disabled or the request never reached the Smithy service.
+    ///
+    /// Callbacks are invoked in reverse order of registration: the last callback registered runs
+    /// first. Because a component can only register a callback while it holds the request,
+    /// components further from the service (outer layers) register earlier than components closer
+    /// to it (inner layers and plugins), so inner callbacks run before outer ones. An outer layer's
+    /// callback can therefore rely on the callbacks of the components inside it having already run.
     ///
     /// This method may be called from a [Layer] or [Plugin] configured via the service's server
     /// SDK, or from a [Layer] applied around the service. A callback registered before the request
@@ -89,7 +94,7 @@ mod tests {
         }
         assert!(calls.lock().unwrap().is_empty(), "the request holds the callbacks");
         drop(req);
-        assert_eq!(*calls.lock().unwrap(), [(0, false), (1, false)]);
+        assert_eq!(*calls.lock().unwrap(), [(1, false), (0, false)]);
     }
 
     #[test]

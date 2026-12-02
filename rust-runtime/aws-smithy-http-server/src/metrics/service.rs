@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn callbacks_run_in_order_once_body_is_fully_sent() {
+    async fn callbacks_run_in_reverse_order_once_body_is_fully_sent() {
         let log = Log::default();
         let svc = MetricsService::new::<TestService>(service(&log, 3, ok), true);
         let response = svc.oneshot(http::Request::new(())).await.unwrap();
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(logged(&log), [], "the body has not been fully sent yet");
 
         assert!(body.frame().await.is_none());
-        assert_eq!(logged(&log), [(0, true), (1, true), (2, true)]);
+        assert_eq!(logged(&log), [(2, true), (1, true), (0, true)]);
 
         drop(body);
         assert_eq!(logged(&log).len(), 3, "callbacks run only once");
@@ -208,7 +208,7 @@ mod tests {
         let svc = MetricsService::new::<TestService>(service(&log, 2, ok), false);
         let response = svc.oneshot(http::Request::new(())).await.unwrap();
         response.into_body().collect().await.unwrap();
-        assert_eq!(logged(&log), [(0, false), (1, false)]);
+        assert_eq!(logged(&log), [(1, false), (0, false)]);
     }
 
     #[tokio::test]
@@ -276,9 +276,11 @@ mod tests {
         let inner = {
             let log = log.clone();
             service_fn(move |mut req: http::Request<()>| {
-                req.on_finish(|_| panic!("callback panicked"));
+                // Callbacks run in reverse order of registration, so the panicking callback runs
+                // first.
                 let log = log.clone();
                 req.on_finish(move |_| log.lock().unwrap().push((1, true)));
+                req.on_finish(|_| panic!("callback panicked"));
                 async { ok() }
             })
         };
@@ -640,8 +642,8 @@ mod tests {
         response.into_body().collect().await.unwrap();
         assert_eq!(
             logged(&log),
-            [(99, true), (0, true)],
-            "callbacks registered earlier run first, with the request's metrics"
+            [(0, true), (99, true)],
+            "callbacks registered earlier run last, with the request's metrics"
         );
     }
 
@@ -668,14 +670,14 @@ mod tests {
         serve_copy(&log, 0, first).await;
         assert_eq!(
             logged(&log),
-            [(99, true), (0, true)],
+            [(0, true), (99, true)],
             "the early callback receives the first copy's metrics"
         );
         log.lock().unwrap().clear();
         serve_copy(&log, 1, second).await;
         assert_eq!(
             logged(&log),
-            [(0, true), (1, true)],
+            [(1, true), (0, true)],
             "the second copy gets a new state, without the early callback"
         );
     }
