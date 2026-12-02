@@ -437,7 +437,7 @@ operation Op { input := for Local { $id }, output := for Remote { $remoteId } }
 }
 
 #[test]
-fn documentation_and_assignment_sugar() {
+fn documentation_and_value_assignments() {
     let model = idl("namespace ex
 /// Line one
 ///
@@ -480,7 +480,7 @@ structure S {
     );
     assert!(json.contains(r#""smithy.api#default":"""#), "{json}");
 
-    // Assignment sugar conflicts with an explicit, different trait.
+    // A value assignment conflicts with an explicit, different trait.
     let err = idl_err("namespace ex\nstructure S {\n    @default(2)\n    n: Integer = 1\n}\n");
     assert_eq!(codes(&err), [DiagnosticCode::TraitConflict]);
 }

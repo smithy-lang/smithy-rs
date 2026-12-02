@@ -157,7 +157,7 @@
                 "ex#R$x@smithy.api#default": "b.smithy"
             }
         },
-        "elided_default_sugar_location": {
+        "elided_value_assignment_location": {
             "accepted": true,
             "errors": [],
             "locations": {
@@ -166,7 +166,7 @@
                 "ex#S$x@smithy.api#default": "b.smithy"
             }
         },
-        "elided_default_sugar_location_applied": {
+        "elided_value_assignment_location_applied": {
             "accepted": true,
             "errors": [],
             "locations": {
@@ -175,7 +175,7 @@
                 "ex#S$x@smithy.api#default": "c.smithy"
             }
         },
-        "elided_default_sugar_location_declared_later": {
+        "elided_value_assignment_location_declared_later": {
             "accepted": true,
             "errors": [],
             "locations": {

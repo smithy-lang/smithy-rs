@@ -50,9 +50,9 @@ pub(super) struct ElidedMembers {
 pub(super) struct ElidedDeclaration {
     /// Where the member is declared.
     pub(super) location: SourceLocation,
-    /// The trait its `= value` sugar applies, if any, which belongs to this definition. Traits
-    /// applied to the member replace it, as they replace the sugar of a declared member.
-    pub(super) sugar: TraitMap,
+    /// The trait its `= value` assignment applies, if any, which belongs to this definition.
+    /// Traits applied to the member replace it, as they replace a declared member's.
+    pub(super) value_assignment: TraitMap,
 }
 
 /// A later definition of a shape with mixins.
@@ -81,19 +81,19 @@ pub(super) struct Outcome {
 /// A later definition of a shape with mixins, resolved so it can be compared with the kept one.
 pub(super) struct ResolvedDuplicate {
     pub(super) shape: Shape,
-    /// The `(member, trait)` pairs that the definition's `$name` sugar applies (see
-    /// [`ElidedDeclaration::sugar`]). Like the sugar of a declared member, they belong to the
+    /// The `(member, trait)` pairs that the definition's `$name` value assignments apply (see
+    /// [`ElidedDeclaration::value_assignment`]). Like a declared member's, they belong to the
     /// definition, so an equal later definition provides their values and locations.
-    pub(super) sugar_traits: Vec<(ShapeId, ShapeId)>,
-    /// The `(member, trait)` pairs that the kept definition's `$name` sugar applies and that no
-    /// held trait replaces. This definition is equal to the kept one, so its values for them are
-    /// its own, which an equal later definition provides.
-    pub(super) kept_sugar_traits: Vec<(ShapeId, ShapeId)>,
+    pub(super) value_assignment_traits: Vec<(ShapeId, ShapeId)>,
+    /// The `(member, trait)` pairs that the kept definition's `$name` value assignments apply and
+    /// that no held trait replaces. This definition is equal to the kept one, so its values for
+    /// them are its own, which an equal later definition provides.
+    pub(super) kept_value_assignment_traits: Vec<(ShapeId, ShapeId)>,
 }
 
-/// The `(member, trait)` pairs that the `$name` sugar of `elided` (the members of one
-/// definition of `id`) applies and that no held trait replaces.
-fn surviving_sugar(
+/// The `(member, trait)` pairs that the `$name` value assignments of `elided` (the members of
+/// one definition of `id`) apply and that no held trait replaces.
+fn surviving_value_assignments(
     id: &ShapeId,
     elided: &IndexMap<String, ElidedDeclaration>,
     held: &IndexMap<ShapeId, TraitMap>,
@@ -102,7 +102,7 @@ fn surviving_sugar(
     for (name, declaration) in elided {
         let member = member_id(id, name);
         let held = held.get(&member);
-        for trait_id in declaration.sugar.keys() {
+        for trait_id in declaration.value_assignment.keys() {
             if !held.is_some_and(|held| held.contains_key(trait_id)) {
                 pairs.push((member.clone(), trait_id.clone()));
             }
@@ -168,20 +168,20 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                 .map_or(&no_elided_members, |elided| &elided.members)
         };
         // Later definitions first: they read the held traits, which the kept one then claims.
-        let kept_sugar_traits =
-            surviving_sugar(&id, elided_members(&shapes[&id]), &inherited_traits);
+        let kept_value_assignment_traits =
+            surviving_value_assignments(&id, elided_members(&shapes[&id]), &inherited_traits);
         let mut others = Vec::new();
         for Duplicate {
             shape: mut duplicate,
             kept_member_traits,
         } in duplicates.remove(&id).unwrap_or_default()
         {
-            let sugar_traits = elided_members(&duplicate)
+            let value_assignment_traits = elided_members(&duplicate)
                 .iter()
                 .flat_map(|(name, elided)| {
                     let member = member_id(&id, name);
                     elided
-                        .sugar
+                        .value_assignment
                         .keys()
                         .map(move |id| (member.clone(), id.clone()))
                 })
@@ -202,8 +202,8 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                 resolved.put_into(&mut duplicate);
                 others.push(ResolvedDuplicate {
                     shape: duplicate,
-                    sugar_traits,
-                    kept_sugar_traits: kept_sugar_traits.clone(),
+                    value_assignment_traits,
+                    kept_value_assignment_traits: kept_value_assignment_traits.clone(),
                 });
             }
         }
@@ -757,14 +757,14 @@ impl<'a> Inheritance<'a> {
                 continue;
             };
             // A declared member may also have applied traits that another definition holds. The
-            // trait a `$name` member's `= value` sugar applies comes first, so applied traits
+            // trait a `$name` member's `= value` assignment applies comes first, so applied traits
             // replace it.
             let elided = self.elided.get(name);
             let mut own = if is_local {
                 std::mem::take(&mut member.traits)
             } else {
                 elided
-                    .map(|elided| elided.sugar.clone())
+                    .map(|elided| elided.value_assignment.clone())
                     .unwrap_or_default()
             };
             own.extend(self.held.own_traits(&member.id));

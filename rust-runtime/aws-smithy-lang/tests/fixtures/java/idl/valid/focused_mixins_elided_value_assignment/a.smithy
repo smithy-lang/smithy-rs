@@ -18,7 +18,7 @@ structure Repeated with [M] {
     $x = "a"
 }
 
-// A written `@default` doesn't merge with the sugar: the applied trait replaces it.
+// A written `@default` doesn't merge with the value assignment: the applied trait replaces it.
 structure Written with [M] {
     @default("b")
     $x = "a"

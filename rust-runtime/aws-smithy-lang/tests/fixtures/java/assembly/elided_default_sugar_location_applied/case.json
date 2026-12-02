@@ -1,5 +1,0 @@
-{
-    "description": "As elided_default_sugar_location_declared_later, with an apply of the same default: the applied trait replaces the sugar and keeps its own location.",
-    "steps": [{"addFile": "a.smithy"}, {"addFile": "b.smithy"}, {"addFile": "c.smithy"}],
-    "locations": ["ex#S", "ex#S$x", "ex#S$x@smithy.api#default"]
-}
