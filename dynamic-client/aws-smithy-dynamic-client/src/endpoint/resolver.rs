@@ -57,6 +57,10 @@ pub(crate) struct DefaultResolver {
     outcomes: Box<[Outcome]>,
     nodes: Box<[BddNode]>,
     root: BddRef,
+    // The slot of the `AWS::Auth::AccountId` parameter. It is `None` when the rules have no such
+    // parameter.
+    #[cfg(feature = "aws")]
+    account_id_slot: Option<usize>,
     // The params and endpoint of the last resolution, as generated resolvers keep them. A call
     // with equal params gets a clone of that endpoint.
     last: ArcSwap<Option<(Params, Endpoint)>>,
@@ -67,6 +71,11 @@ impl DefaultResolver {
         bdd: &EndpointBdd,
         parameters: Arc<[RuleParameter]>,
     ) -> Result<Self, LowerError> {
+        // The slot depends only on `parameters`. Find it once here.
+        #[cfg(feature = "aws")]
+        let account_id_slot = parameters
+            .iter()
+            .position(|parameter| parameter.built_in.as_deref() == Some("AWS::Auth::AccountId"));
         let mut slots: HashMap<String, usize> = parameters
             .iter()
             .enumerate()
@@ -158,6 +167,8 @@ impl DefaultResolver {
             outcomes,
             nodes: bdd.bdd().nodes().into(),
             root: bdd.bdd().root(),
+            #[cfg(feature = "aws")]
+            account_id_slot,
             last: ArcSwap::from_pointee(None),
         })
     }
@@ -320,20 +331,20 @@ impl ResolveEndpoint for DefaultResolver {
     ) -> Result<(), BoxError> {
         use aws_credential_types::attributes::AccountId;
         use aws_smithy_runtime_api::client::identity::Identity;
+        let Some(account_id_slot) = self.account_id_slot else {
+            // The rules have no `AWS::Auth::AccountId` parameter. Leave the identity and the
+            // parameters as they are.
+            return Ok(());
+        };
         let identity = params
             .get_property_mut::<Identity>()
             .map(|identity| std::mem::replace(identity, Identity::new((), None)));
         let account_id = identity
             .as_ref()
             .and_then(|identity| identity.property::<AccountId>());
-        let slot = self
-            .parameters
-            .iter()
-            .position(|parameter| parameter.built_in.as_deref() == Some("AWS::Auth::AccountId"));
-        if let (Some(account_id), Some(slot), Some(params)) =
-            (account_id, slot, params.get_mut::<Params>())
-        {
-            params.values[slot] = Some(RuleValue::String(account_id.as_str().to_owned().into()));
+        if let (Some(account_id), Some(params)) = (account_id, params.get_mut::<Params>()) {
+            params.values[account_id_slot] =
+                Some(RuleValue::String(account_id.as_str().to_owned().into()));
         }
         Ok(())
     }
