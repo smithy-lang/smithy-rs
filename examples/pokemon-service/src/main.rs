@@ -14,7 +14,6 @@ use aws_smithy_http_server_metrics::MetricsLayer;
 use clap::Parser;
 
 use metrique_writer::stream::tee;
-use metrique_writer::GlobalEntrySink;
 use pokemon_service_server_sdk::serve;
 use pokemon_service_server_sdk::server::extension::OperationExtensionExt;
 use pokemon_service_server_sdk::server::instrumentation::InstrumentExt;
@@ -43,8 +42,6 @@ use pokemon_service_common::capture_pokemon;
 use pokemon_service_common::check_health;
 use pokemon_service_common::get_pokemon_species;
 use pokemon_service_common::get_server_statistics;
-use pokemon_service_common::metrics::PokemonMetrics;
-use pokemon_service_common::metrics::PokemonMetricsBuildExt;
 use pokemon_service_common::setup_tracing;
 use pokemon_service_common::stream_pokemon_radio;
 use pokemon_service_common::State;
@@ -129,18 +126,7 @@ pub async fn main() {
         .build()
         .expect("failed to build an instance of PokemonService");
 
-    let metrics_layer = MetricsLayer::builder()
-        .init_metrics(|_req| {
-            let mut metrics = PokemonMetrics::default();
-            metrics.request_metrics.test_request_metric = Some("test request metric".to_string());
-
-            metrics.append_on_drop(ServiceMetrics::sink())
-        })
-        .response_metrics(|_res, metrics| {
-            metrics.response_metrics.test_response_metric =
-                Some("test response metric".to_string());
-        })
-        .build();
+    let metrics_layer = MetricsLayer::new();
 
     // `MetricsLayer` stores a `SmithyMetricsPool` in the request extensions.
     // `PoolContributingLayer` sits inside it, reads that handle from the raw

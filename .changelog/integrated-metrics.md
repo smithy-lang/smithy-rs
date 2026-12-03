@@ -73,7 +73,6 @@ In addition to the removal of `DefaultMetricsPlugin`, the following changes to
   implementation details that were not intended to become part of the public API.
 
 `aws-smithy-http-server` moves to 0.70.0 because of these changes. `aws-smithy-http-server-metrics`
-and `aws-smithy-http-server-metrics-macro` move to 0.5.0, to depend on it. This new version of
-`aws-smithy-http-server-metrics` removes the `aws-smithy-http-server-065` and
-`aws-smithy-legacy-http-server` features, as it now requires functionality that is not present in
-older versions of `aws-smithy-http-server`.
+moves to 0.5.0, to depend on it. This new version of `aws-smithy-http-server-metrics` removes the
+`aws-smithy-http-server-065` and `aws-smithy-legacy-http-server` features, as it now requires
+functionality that is not present in older versions of `aws-smithy-http-server`.

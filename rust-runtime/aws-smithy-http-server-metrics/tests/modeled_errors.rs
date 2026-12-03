@@ -15,11 +15,8 @@ use aws_smithy_schema::shape_id;
 use http::StatusCode;
 use http_body_util::BodyExt;
 
-fn errors() -> [MetricsError; 2] {
-    [
-        MetricsError::UnknownExtension,
-        MetricsError::MetricAlreadyOpened,
-    ]
+fn errors() -> [MetricsError; 1] {
+    [MetricsError::MissingMetricsLayer]
 }
 
 #[tokio::test]

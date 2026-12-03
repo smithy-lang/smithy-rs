@@ -14,23 +14,30 @@ use std::time::Duration;
 use metrique::unit_of_work::metrics;
 use metrique_util::MetricsPool;
 
-use crate::types::aws_smithy_http_server::metrics::{Fault, RequestMetrics};
+use aws_smithy_http_server::metrics::{Fault, RequestMetrics};
 
-/// Container for default metrics and the request metrics pool.
+/// The default metrics entry published by [`MetricsLayer`](crate::MetricsLayer) for each request.
 ///
-/// This type is not intended for direct use. See [`MetricsLayer`](crate::MetricsLayer).
+/// It contains the standard server metrics and every metrics struct contributed through
+/// [`SmithyMetricsPool`](crate::SmithyMetricsPool) or [`OperationMetrics`](crate::OperationMetrics).
+///
+/// To customize the entry with container-level `#[metrics(...)]` attributes such as `rename_all`
+/// or `emf::dimension_sets`, wrap it with [`custom_metrics!`](crate::custom_metrics).
 #[metrics]
-#[derive(Default)]
 pub struct SmithyMetrics {
-    #[doc(hidden)]
     #[metrics(flatten)]
     pub(crate) default_metrics: DefaultMetrics,
-    /// Pool that collects heterogeneous child metrics contributed by middleware,
-    /// handlers, and libraries during the request. Flattened into this entry when
-    /// the request finishes.
-    #[doc(hidden)]
     #[metrics(flatten)]
     pub(crate) metrics_pool: MetricsPool,
+}
+
+impl SmithyMetrics {
+    pub(crate) fn new() -> Self {
+        Self {
+            default_metrics: DefaultMetrics::default(),
+            metrics_pool: MetricsPool::new(),
+        }
+    }
 }
 
 impl Debug for SmithyMetrics {
@@ -42,43 +49,62 @@ impl Debug for SmithyMetrics {
     }
 }
 
-/// A metrics entry that exposes a flattened [`SmithyMetrics`] block, letting the
-/// metrics layer reach the owned [`MetricsPool`] for a request, and fill in the
-/// default metrics once the request finishes.
-///
-/// The layer uses the pool to hand out a producer handle, which it wraps in a
-/// [`SmithyMetricsPool`](crate::SmithyMetricsPool) and stores in the request's
-/// extensions. Independently-owned middleware and libraries can then contribute
-/// child metrics that flatten into this entry when the request finishes.
-/// Operation handlers should instead record metrics on their own
-/// `#[smithy_metrics(operation)]` field.
-///
-/// Implemented for [`SmithyMetrics`] and generated for structs annotated with
-/// `#[smithy_metrics]`.
-pub trait HasSmithyMetrics {
-    /// Return this entry's [`SmithyMetrics`] block.
-    fn smithy_metrics(&self) -> &SmithyMetrics;
-
-    /// Return this entry's [`SmithyMetrics`] block, mutably.
-    fn smithy_metrics_mut(&mut self) -> &mut SmithyMetrics;
+impl AsMut<SmithyMetrics> for SmithyMetrics {
+    fn as_mut(&mut self) -> &mut SmithyMetrics {
+        self
+    }
 }
 
-impl HasSmithyMetrics for SmithyMetrics {
-    fn smithy_metrics(&self) -> &SmithyMetrics {
-        self
-    }
+/// Defines a metrics entry type wrapping [`SmithyMetrics`], for use as the entry type of a
+/// [`MetricsLayer`](crate::MetricsLayer).
+///
+/// The struct's attributes are applied to the generated struct. Use a `#[metrics(...)]` attribute
+/// to configure the entry with container-level [`metrics`] attributes, such as `rename_all` or
+/// `emf::dimension_sets`:
+///
+/// ```rust
+/// use aws_smithy_http_server_metrics::{custom_metrics, MetricsLayer};
+/// use metrique::unit_of_work::metrics;
+///
+/// custom_metrics! {
+///     #[metrics(rename_all = "PascalCase")]
+///     pub struct MyMetrics;
+/// }
+///
+/// let layer = MetricsLayer::builder().entry::<MyMetrics>().build();
+/// ```
+///
+/// The `metrics` attribute macro must be in scope where `custom_metrics!` is invoked.
+#[macro_export]
+macro_rules! custom_metrics {
+    (
+        $(#[$attr:meta])*
+        $vis:vis struct $name:ident;
+    ) => {
+        $(#[$attr])*
+        $vis struct $name {
+            #[metrics(flatten)]
+            smithy_metrics: $crate::SmithyMetrics,
+        }
 
-    fn smithy_metrics_mut(&mut self) -> &mut SmithyMetrics {
-        self
-    }
+        impl ::core::convert::From<$crate::SmithyMetrics> for $name {
+            fn from(smithy_metrics: $crate::SmithyMetrics) -> Self {
+                Self { smithy_metrics }
+            }
+        }
+
+        impl ::core::convert::AsMut<$crate::SmithyMetrics> for $name {
+            fn as_mut(&mut self) -> &mut $crate::SmithyMetrics {
+                &mut self.smithy_metrics
+            }
+        }
+    };
 }
 
 /// Default metrics published for each request.
-///
-/// This type is not intended for direct use. See [`MetricsLayer`](crate::MetricsLayer).
 #[metrics]
 #[derive(Debug, Default)]
-pub struct DefaultMetrics {
+pub(crate) struct DefaultMetrics {
     pub(crate) service: Option<String>,
     pub(crate) service_version: Option<String>,
     pub(crate) operation: Option<String>,
@@ -152,10 +178,8 @@ impl DefaultMetrics {
 }
 
 /// Configuration for disabling specific default metrics.
-///
-/// This type is not intended for direct use. See [`MetricsLayer`](crate::MetricsLayer).
 #[derive(Default, Debug, Clone)]
-pub struct DefaultMetricsConfig {
+pub(crate) struct DefaultMetricsConfig {
     pub(crate) disable_all: bool,
     pub(crate) disable_service: bool,
     pub(crate) disable_service_version: bool,
