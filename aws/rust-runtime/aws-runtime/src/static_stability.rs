@@ -275,10 +275,12 @@ impl StaticStabilityCache {
                 Ok(id)
             }
             Err(err) => {
+                // A rejection recorded during the source call expires the cached credentials, so
+                // the backoff is the one for credentials with no lifetime left.
+                part.state.lock().unwrap().expire_if_rejected(now);
                 // A non-recoverable error raises immediately — before backoff and before
                 // serve-cached. A source-expired error is non-recoverable unless the cache serves
-                // valid credentials. The cache reads its state after the source call, so an
-                // `invalidate` during the call applies.
+                // valid credentials.
                 let non_recoverable = self.non_recoverable.as_ref().is_some_and(|p| p(&err))
                     || (aws_source_expired(&err)
                         && !part.state.lock().unwrap().serves_valid(prev.as_ref(), now));
@@ -373,6 +375,8 @@ impl ResolveCachedIdentity for StaticStabilityCache {
                 // if another task refreshed while we waited.
                 Decision::Mandatory => {
                     let _permit = part.refresh_gate.lock().await;
+                    // Apply a rejection recorded while another task held the gate.
+                    part.state.lock().unwrap().expire_if_rejected(now);
                     if let Some(id) = part.recheck(now) {
                         return Ok(id);
                     }
@@ -383,7 +387,13 @@ impl ResolveCachedIdentity for StaticStabilityCache {
                 // the wait, even when it is already expired. The source then sees one call.
                 Decision::Initial => {
                     let _permit = part.refresh_gate.lock().await;
-                    if let Some(id) = part.state.lock().unwrap().initial_fetch_result() {
+                    // Apply a rejection recorded while another task held the gate.
+                    let reuse = {
+                        let mut st = part.state.lock().unwrap();
+                        st.expire_if_rejected(now);
+                        st.initial_fetch_result()
+                    };
+                    if let Some(id) = reuse {
                         return Ok(id);
                     }
                     // A service rejected the fetched identity while this task waited. Take the
@@ -406,36 +416,30 @@ impl ResolveCachedIdentity for StaticStabilityCache {
     ) {
         for part in self.snapshot_partitions() {
             let mut st = part.state.lock().unwrap();
-            if st
+            // A rejection of an identity that the cache no longer holds is stale and is ignored.
+            if !st
                 .cached
                 .as_ref()
                 .is_some_and(|c| same_stable_id(c, rejected))
             {
-                // Route the next resolution through the mandatory path. classify() keys off
-                // advisory_at/mandatory_at, so collapse them to the epoch (a definitely-past time)
-                // — no time source needed here. Deliberately leave next_refresh_allowed_at
-                // (backoff) and cached (static stability) untouched.
-                st.expiration = Some(SystemTime::UNIX_EPOCH);
-                st.advisory_at = Some(SystemTime::UNIX_EPOCH);
-                st.mandatory_at = Some(SystemTime::UNIX_EPOCH);
-                st.rejected = Some(rejected.clone());
-                // A backoff that the cache set while the credentials had lifetime left can last up
-                // to 10 minutes. After the rejection, the credentials have no lifetime left. The
-                // cache shortens a backoff with more than 90 seconds left to 60 to 90 seconds.
-                let now = runtime_components.time_source().expect("validated").now();
-                let cap = now + Duration::from_secs(BACKOFF_UPPER_MIN_SECS);
-                if st.next_refresh_allowed_at.is_some_and(|t| t > cap) {
-                    st.next_refresh_allowed_at = Some(now + jittered_backoff(Duration::ZERO));
-                }
-                drop(st);
-                // A token-backed provider such as Login returns its cached token until that token
-                // nears expiry. The hook tells it which identity was rejected, so its next call
-                // obtains a new one.
-                if let Some(eligible) = rejected.property::<StaticStabilityEligible>() {
-                    eligible.notify_invalidated(rejected);
-                }
-                break; // an identity is cached in exactly one partition
+                continue;
             }
+            st.rejected = Some(rejected.clone());
+            // While a refresh holds the gate, the cache only records the rejection, and callers
+            // keep getting the cached credentials. That refresh, or the next task to get the
+            // gate, applies the record.
+            if let Ok(_permit) = part.refresh_gate.try_lock() {
+                let now = runtime_components.time_source().expect("validated").now();
+                st.expire_if_rejected(now);
+            }
+            drop(st);
+            // A token-backed provider such as Login returns its cached token until that token
+            // nears expiry. The hook tells it which identity was rejected, so its next call
+            // obtains a new one.
+            if let Some(eligible) = rejected.property::<StaticStabilityEligible>() {
+                eligible.notify_invalidated(rejected);
+            }
+            break; // an identity is cached in exactly one partition
         }
     }
 }
@@ -480,8 +484,33 @@ struct CachedState {
 }
 
 impl CachedState {
+    // Applies a recorded rejection when it matches the cached identity. The caller holds the
+    // refresh gate.
+    fn expire_if_rejected(&mut self, now: SystemTime) {
+        let (Some(cached), Some(rejected)) = (&self.cached, &self.rejected) else {
+            return;
+        };
+        if !same_stable_id(cached, rejected) {
+            return;
+        }
+        // Send the next resolution through the mandatory path. classify() reads advisory_at and
+        // mandatory_at, so set them to the epoch, a time that has passed. `cached` stays in place
+        // for static stability.
+        self.expiration = Some(SystemTime::UNIX_EPOCH);
+        self.advisory_at = Some(SystemTime::UNIX_EPOCH);
+        self.mandatory_at = Some(SystemTime::UNIX_EPOCH);
+        // A backoff that the cache set while the credentials had lifetime left can last up to 10
+        // minutes. After the rejection, the credentials have no lifetime left. The cache shortens a
+        // backoff with more than 90 seconds left to 60 to 90 seconds.
+        let cap = now + Duration::from_secs(BACKOFF_UPPER_MIN_SECS);
+        if self.next_refresh_allowed_at.is_some_and(|t| t > cap) {
+            self.next_refresh_allowed_at = Some(now + jittered_backoff(Duration::ZERO));
+        }
+    }
+
     // Returns whether `prev`, the identity cached before a refresh, is eligible and has not
-    // expired. `invalidate` expires the cached identity, so a rejected identity is not valid.
+    // expired. `expire_if_rejected` expires a rejected identity, so a rejected identity is not
+    // valid.
     fn serves_valid(&self, prev: Option<&Identity>, now: SystemTime) -> bool {
         prev.is_some_and(eligible) && !expired(self.expiration, now)
     }
@@ -1827,6 +1856,27 @@ mod tests {
     async fn invalidate_during_failed_refresh_uses_short_backoff() {
         let f = InFlightInvalidation::new(Err("transient".into())).await;
         assert_eq!(id_of(&f.refresh_with_invalidation().await), 1);
+        f.assert_short_backoff().await;
+    }
+
+    // `invalidate` runs while an advisory refresh waits on the source. The cache only records the
+    // rejection, so a new caller gets the cached AKID-1 at once and does not wait for the refresh.
+    #[tokio::test]
+    async fn invalidate_during_refresh_keeps_serving_cached_credentials() {
+        let f = InFlightInvalidation::new(Err("transient".into())).await;
+        let refresh = f.get();
+        let driver = async {
+            tokio::task::yield_now().await;
+            f.cache.invalidate(&f.served, &f.components, &f.cfg);
+            let (r, contacted) = futures_util::FutureExt::now_or_never(f.get())
+                .expect("the new caller does not wait");
+            assert!(!contacted);
+            assert_eq!(id_of(&r.unwrap()), 1);
+            f.gate.notify_one();
+        };
+        let ((r, contacted), ()) = tokio::join!(refresh, driver);
+        assert!(contacted);
+        assert_eq!(id_of(&r.unwrap()), 1);
         f.assert_short_backoff().await;
     }
 
