@@ -44,6 +44,9 @@ use tracing::Instrument;
 const DEFAULT_MANDATORY_WINDOW: Duration = Duration::from_secs(60);
 // Refresh point before expiry for caching-only (ineligible) identities
 const CACHING_ONLY_BUFFER_TIME: Duration = Duration::from_secs(10);
+// Credentials without an expiration are refreshed this long after the cache loads them. This
+// matches the default of the lazy identity cache.
+const NO_EXPIRATION_LIFETIME: Duration = Duration::from_secs(15 * 60);
 // Shortest backoff after a failed refresh.
 const BACKOFF_MIN_SECS: u64 = 60;
 // The longest backoff is half the remaining credential lifetime, kept between these two bounds.
@@ -259,13 +262,13 @@ impl StaticStabilityCache {
                             st.mandatory_at = Some(at);
                         }
                     }
-                    // Non-expiring identity: no expiration-based refresh. Served indefinitely
-                    // (classify returns Valid when `expiration` is None); only invalidation, which
-                    // sets `expiration = now`, forces a refresh.
+                    // Credentials without an expiration keep the lazy identity cache's behavior. A
+                    // blocking refresh runs `NO_EXPIRATION_LIFETIME` after the cache loads them.
                     None => {
+                        let at = now + NO_EXPIRATION_LIFETIME;
                         st.expiration = None;
-                        st.advisory_at = None;
-                        st.mandatory_at = None;
+                        st.advisory_at = Some(at);
+                        st.mandatory_at = Some(at);
                     }
                 }
                 st.next_refresh_allowed_at = None; // clear backoff
@@ -298,6 +301,9 @@ impl StaticStabilityCache {
                 let mut st = part.state.lock().unwrap();
                 // Backoff AND serve-stale are BOTH static stability — gated on eligibility.
                 match prev {
+                    // Credentials without an expiration keep the lazy identity cache's behavior,
+                    // which returns the error of a failed refresh.
+                    Some(c) if c.expiration().is_none() => Err(err),
                     Some(c) if eligible(&c) => {
                         let remaining = st
                             .expiration
@@ -577,11 +583,6 @@ fn classify(st: &CachedState, now: SystemTime) -> Decision {
     let Some(id) = st.cached.clone() else {
         return Decision::Initial;
     };
-    // Non-expiring identity (source reported no expiration): serve indefinitely. Only invalidation
-    // (which sets `expiration = now`) forces a refresh.
-    if st.expiration.is_none() {
-        return Decision::Valid(id);
-    }
     if matches!(st.advisory_at, Some(a) if now < a) {
         return Decision::Valid(id);
     }
@@ -1342,25 +1343,41 @@ mod tests {
         );
     }
 
-    // A source that reports no expiration is treated as non-expiring: fetched once and served
-    // indefinitely, never refreshed on a timer. Only invalidation forces a refresh.
+    // Credentials without an expiration are refreshed 15 minutes after the cache loads them, as
+    // the lazy identity cache does.
     #[tokio::test]
-    async fn no_expiry_served_indefinitely() {
-        let no_expiry = identity_expiring_at(1, None, true);
-        assert_eq!(no_expiry.expiration(), None);
-        // Seed a single response: a timer-driven refresh would exhaust it and flip `contacted`.
-        let h = Harness::new(vec![Ok(no_expiry)]);
+    async fn no_expiry_refreshes_after_15_minutes() {
+        let h = Harness::new(vec![
+            Ok(identity_expiring_at(1, None, true)),
+            Ok(identity_expiring_at(2, None, true)),
+        ]);
         assert_eq!(id_of(&h.get().await.0.unwrap()), 1);
 
-        // Advance far past any window a synthetic expiry could have produced (the old default was
-        // 15m). A non-expiring identity is still served without contacting the source.
-        h.advance_to(100 * 3600).await; // 100 hours
+        h.advance_to(899).await;
         let (r, contacted) = h.get().await;
+        assert!(!contacted);
         assert_eq!(id_of(&r.unwrap()), 1);
-        assert!(
-            !contacted,
-            "a no-expiration identity is non-expiring: served indefinitely, never refreshed on a timer"
-        );
+
+        h.advance_to(900).await;
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
+        assert_eq!(id_of(&r.unwrap()), 2);
+    }
+
+    // A failed refresh of credentials without an expiration returns the error, as the lazy
+    // identity cache does.
+    #[tokio::test]
+    async fn no_expiry_failed_refresh_raises() {
+        let h = Harness::new(vec![
+            Ok(identity_expiring_at(1, None, true)),
+            Err("transient".into()),
+        ]);
+        assert_eq!(id_of(&h.get().await.0.unwrap()), 1);
+
+        h.advance_to(900).await;
+        let (r, contacted) = h.get().await;
+        assert!(contacted);
+        assert!(r.is_err());
     }
 
     // A non-expiring identity still refreshes when invalidated (auth failure) —
