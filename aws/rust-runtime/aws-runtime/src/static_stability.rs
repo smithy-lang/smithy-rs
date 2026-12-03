@@ -31,6 +31,7 @@ use aws_smithy_runtime_api::client::runtime_components::{
 };
 use aws_smithy_runtime_api::shared::IntoShared;
 use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::error::display::DisplayErrorContext;
 use aws_smithy_types::retry::RetryConfig;
 use aws_smithy_types::timeout::TimeoutConfig;
 use std::collections::HashMap;
@@ -314,9 +315,10 @@ impl StaticStabilityCache {
                             .unwrap_or_else(|| jittered_backoff(remaining));
                         st.next_refresh_allowed_at = Some(now + backoff);
                         tracing::warn!(
-                            error = ?err,
-                            "credential refresh failed; serving cached credentials (static stability). \
-                             A refresh will be attempted again after {} seconds",
+                            "Credential refresh failed: {}. The SDK will continue using cached \
+                             credentials. A refresh of these credentials will be attempted again \
+                             after {} seconds.",
+                            DisplayErrorContext(&*err),
                             backoff.as_secs()
                         );
                         Ok(c)
@@ -1334,8 +1336,12 @@ mod tests {
         assert_eq!(id_of(&served), 1, "failed refresh serves cached");
 
         assert!(
-            logs_contain("credential refresh failed"),
+            logs_contain("Credential refresh failed: transient"),
             "log must include the failure"
+        );
+        assert!(
+            logs_contain("The SDK will continue using cached credentials"),
+            "log must say that the cached credentials are used"
         );
         assert!(
             logs_contain("attempted again after 420 seconds"),
