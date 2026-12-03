@@ -73,13 +73,20 @@ impl DynamicClientBuilder {
     ///
     /// # Errors
     ///
-    /// Fails when the builder has no model, or when the model file fails to load. Also fails
-    /// when the model has no service, or has several and none is specified. Also fails when
-    /// the model has no service with the given ID, or when the service's shapes are invalid.
-    /// Also fails when no protocol is set and no built-in protocol matches a protocol trait
-    /// of the service. Also fails when the config has no behavior version, or when the
-    /// awsQuery protocol is used and the service has no version. Also fails on an invalid
-    /// config, for example with retries and no sleep implementation, or with no HTTP client.
+    /// Returns a [`BuildError`] when one of these is wrong:
+    ///
+    /// - **Model.** No model file is set, the file fails to load, or the service's shapes are
+    ///   invalid.
+    /// - **Service.** The model has no service, the [`service`](Self::service) ID matches none,
+    ///   or the model has several services and no ID picks one.
+    /// - **Protocol.** No protocol is set, and the client supports none of the service's
+    ///   protocol traits. An awsQuery service also needs a `version`.
+    /// - **Config.** The behavior version is missing, or the config is invalid, such as no HTTP
+    ///   client, or retries with no sleep implementation.
+    /// - **Endpoint.** The endpoint rules are invalid, or reject an `EndpointParams` value. Rules
+    ///   that call a function the client lacks fail, unless a runtime plugin sets an endpoint
+    ///   resolver.
+    ///   An `endpoint_url` with no scheme or host also fails.
     pub fn build(self) -> Result<DynamicClient, BuildError> {
         let path = self.model_file.ok_or_else(BuildError::missing_model)?;
         let mut config = self.config;
