@@ -168,6 +168,10 @@ fn client_plugins(
     crate::auth::http::store_service_auth(service, &mut components);
     #[cfg(feature = "aws")]
     crate::auth::aws::store_service_auth(service, &mut layer, &mut components);
+    #[cfg(feature = "aws")]
+    if let Some(sdk_id) = modeled_sdk_id(service) {
+        aws_sdk_interceptors(sdk_id, &mut layer, &mut components);
+    }
     let endpoints = ServiceEndpoints::configure(service)?;
     // `endpoint_url` is a config setting, so it goes in the config's parts. There,
     // `apply_endpoint_url` sees a resolver from `endpoint_resolver(..)`.
@@ -198,6 +202,52 @@ fn client_plugins(
         plugins = plugins.with_client_plugin(puts);
     }
     Ok((plugins.with_client_plugins(config_plugins), endpoints))
+}
+
+// Adds the interceptors of an AWS SDK client, in the order generated clients add them. Also stores
+// the API metadata of the user agent, made of the `sdkId` in lower case with no spaces and this
+// crate's version.
+#[cfg(feature = "aws")]
+fn aws_sdk_interceptors(
+    sdk_id: &str,
+    layer: &mut Layer,
+    components: &mut RuntimeComponentsBuilder,
+) {
+    use aws_runtime::{
+        invocation_id::InvocationIdInterceptor, recursion_detection::RecursionDetectionInterceptor,
+        request_info::RequestInfoInterceptor, service_clock_skew::ServiceClockSkewInterceptor,
+        user_agent::ApiMetadata, user_agent::UserAgentInterceptor,
+    };
+    let service_id = static_service_id(sdk_id.to_lowercase().replace(' ', ""));
+    layer.store_put(ApiMetadata::new(service_id, env!("CARGO_PKG_VERSION")));
+    components.push_interceptor(ServiceClockSkewInterceptor::new());
+    components.push_interceptor(RequestInfoInterceptor::new());
+    components.push_interceptor(UserAgentInterceptor::new());
+    components.push_interceptor(InvocationIdInterceptor::new());
+    components.push_interceptor(SharedInterceptor::permanent(
+        RecursionDetectionInterceptor::new(),
+    ));
+}
+
+// Returns `service_id` as a `&'static str`, for `ApiMetadata::new`. The function leaks each
+// distinct ID once, and every later client with the same ID reuses the leaked string.
+//
+// TODO(dynamic-client): Pass the owned ID once `aws-runtime` has a constructor that takes one:
+//
+//     layer.store_put(ApiMetadata::with_service_id(service_id, env!("CARGO_PKG_VERSION")));
+#[cfg(feature = "aws")]
+fn static_service_id(service_id: String) -> &'static str {
+    static IDS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut ids = IDS.lock().unwrap_or_else(PoisonError::into_inner);
+    let ids = ids.get_or_insert_with(HashSet::new);
+    match ids.get(service_id.as_str()) {
+        Some(id) => id,
+        None => {
+            let id: &'static str = service_id.leak();
+            ids.insert(id);
+            id
+        }
+    }
 }
 
 // Applies the runtime plugins, then runs the checks generated clients run when they are created.

@@ -73,15 +73,20 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     if compression::uses_gzip(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));
     }
-    // An AWS service marks throttling and transient errors by error code, such as
-    // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client. A
-    // generated client for another service does not.
     #[cfg(feature = "aws")]
     if modeled_sdk_id(&client.service_view()).is_some() {
+        // An AWS service marks throttling and transient errors by error code, such as
+        // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client.
+        // A generated client for another service does not.
         components
             .push_retry_classifier(aws_runtime::retries::classifiers::AwsErrorCodeClassifier::<
                 DynamicOperationError,
             >::new());
+        // An AWS SDK client retries a clock skew error, such as `RequestTimeTooSkewed`, and signs
+        // the retry with the corrected time. This client does the same.
+        components.push_retry_classifier(aws_runtime::service_clock_skew::ServiceClockSkewClassifier::<
+            DynamicOperationError,
+        >::new());
     }
     StaticRuntimePlugin::new()
         .with_config(layer.freeze())
