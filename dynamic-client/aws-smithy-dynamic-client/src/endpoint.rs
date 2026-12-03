@@ -358,7 +358,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_context_param_member_wins_over_static_context_params() {
+    async fn a_static_context_param_wins_over_a_context_param_member() {
         let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
         client
             .call("GetWidget")
@@ -368,8 +368,9 @@ mod tests {
             .send()
             .await
             .unwrap();
+        // The rules engine spec makes `@staticContextParams` more specific than `@contextParam`.
         assert_eq!(
-            vec!["https://gear.beta.example.com/"],
+            vec!["https://static.beta.example.com/"],
             *sent.lock().unwrap()
         );
     }

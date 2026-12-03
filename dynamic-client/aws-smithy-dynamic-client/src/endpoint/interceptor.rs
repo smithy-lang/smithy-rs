@@ -26,11 +26,10 @@ use std::sync::Arc;
 const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
 
 // Each parameter starts at its default. The interceptor then applies the built-ins, the
-// `EndpointParams` values, the `@staticContextParams` values and the `@contextParam` input
-// members, in that order. A later source overwrites an earlier one. Generated clients use the
-// same order. They apply their client context params at the step where this interceptor applies
-// `EndpointParams`. The `AWS::Auth::AccountId` built-in comes later, from the resolved identity,
-// in `DefaultResolver::finalize_params`.
+// `EndpointParams` values, the `@contextParam` input members, and the `@staticContextParams`
+// values, in that order. A later source overwrites an earlier one. That follows the rules engine
+// spec, which ranks `@staticContextParams` as more specific than `@contextParam`:
+// https://smithy.io/2.0/additional-specs/rules-engine/parameters.html#binding-parameter-values
 //
 // TODO(dynamic-client): Bind `@operationContextParams` once the client evaluates JMESPath paths
 // over the input.
@@ -143,9 +142,6 @@ impl Intercept for EndpointParamsInterceptor {
         let mut params = Params::defaults(parameters);
         params.apply_built_ins(parameters, cfg);
         params.apply(parameters, cfg.load::<EndpointParams>())?;
-        for (slot, value) in &bindings.statics {
-            params.values[*slot] = Some(value.clone());
-        }
         let members = input.members().as_object();
         for ContextMember {
             slot,
@@ -181,6 +177,11 @@ impl Intercept for EndpointParamsInterceptor {
                 }
             };
             params.values[*slot] = Some(value);
+        }
+        // The static values come last, because the rules engine spec makes them more specific
+        // than an input member.
+        for (slot, value) in &bindings.statics {
+            params.values[*slot] = Some(value.clone());
         }
         cfg.interceptor_state()
             .store_put(EndpointResolverParams::new(params));
