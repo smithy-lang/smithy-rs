@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "aws-types"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "aws-credential-types",
  "aws-smithy-async",
