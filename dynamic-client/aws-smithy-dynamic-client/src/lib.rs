@@ -22,6 +22,7 @@
 mod auth;
 pub mod call;
 pub mod client;
+mod compression;
 pub mod config;
 mod endpoint;
 // The functions of the endpoint rules standard library and the AWS library, as generated clients

@@ -5,6 +5,7 @@
 
 use crate::auth;
 use crate::client::{modeled_sdk_id, warn_unused_keys};
+use crate::compression::{self, RequestCompressionInterceptor};
 use crate::config::{self, puts_plugin, ConfigParts};
 use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
@@ -68,6 +69,9 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
         components.push_interceptor(SharedInterceptor::permanent(
             IdempotencyTokenInterceptor::new(member),
         ));
+    }
+    if compression::uses_gzip(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));
     }
     // An AWS service marks throttling and transient errors by error code, such as
     // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client. A

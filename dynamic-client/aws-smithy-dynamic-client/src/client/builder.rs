@@ -1104,6 +1104,25 @@ mod tests {
     }
 
     #[test]
+    fn request_compression_keys_are_used_only_with_request_compression() {
+        use crate::config::{DisableRequestCompression, RequestMinCompressionSizeBytes};
+        let config = || {
+            Config::builder()
+                .put(DisableRequestCompression(true))
+                .put(RequestMinCompressionSizeBytes::new(0).unwrap())
+                .build()
+        };
+        assert!(unused("sprockets.json", config()).is_empty());
+        assert_eq!(
+            vec![
+                std::any::type_name::<DisableRequestCompression>(),
+                std::any::type_name::<RequestMinCompressionSizeBytes>(),
+            ],
+            unused("weather.json", config())
+        );
+    }
+
+    #[test]
     fn a_key_set_twice_is_reported_once() {
         let config = Config::builder().put(WidgetKey).put(WidgetKey).build();
         assert_eq!(1, unused("weather.json", config).len());

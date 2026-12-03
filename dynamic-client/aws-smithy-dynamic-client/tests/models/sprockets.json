@@ -19,6 +19,12 @@
                 },
                 {
                     "target": "smithy.example#StartSprocket"
+                },
+                {
+                    "target": "smithy.example#UploadSprocket"
+                },
+                {
+                    "target": "smithy.example#UploadZstdSprocket"
                 }
             ],
             "traits": {
@@ -366,6 +372,44 @@
                         "smithy.api#idempotencyToken": {}
                     }
                 }
+            }
+        },
+        "smithy.example#UploadSprocket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#UploadSprocketInput"
+            },
+            "traits": {
+                "smithy.api#requestCompression": {
+                    "encodings": [
+                        "zstd",
+                        "gzip"
+                    ]
+                }
+            }
+        },
+        "smithy.example#UploadZstdSprocket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#UploadSprocketInput"
+            },
+            "traits": {
+                "smithy.api#requestCompression": {
+                    "encodings": [
+                        "zstd"
+                    ]
+                }
+            }
+        },
+        "smithy.example#UploadSprocketInput": {
+            "type": "structure",
+            "members": {
+                "data": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
             }
         }
     }

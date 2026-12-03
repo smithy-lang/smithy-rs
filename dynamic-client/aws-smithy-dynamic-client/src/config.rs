@@ -11,6 +11,7 @@ pub use aws_smithy_dynamic_client_api::endpoint::{
 };
 
 pub use crate::auth::AuthSchemeParams;
+pub use crate::compression::{DisableRequestCompression, RequestMinCompressionSizeBytes};
 pub use crate::idempotency::IdempotencyTokenProvider;
 pub use aws_smithy_runtime::client::identity::IdentityCache;
 pub use aws_smithy_runtime::client::retries::RetryPartition;
@@ -777,6 +778,14 @@ impl From<&SdkConfig> for Builder {
         }
         if let Some(mode) = sdk_config.account_id_endpoint_mode() {
             builder = builder.put(mode.clone());
+        }
+        if let Some(disable) = sdk_config.disable_request_compression() {
+            builder = builder.put(DisableRequestCompression(disable));
+        }
+        // As in generated clients, the request compression interceptor checks this minimum, and an
+        // invalid minimum fails each call with `@requestCompression`.
+        if let Some(bytes) = sdk_config.request_min_compression_size_bytes() {
+            builder = builder.put(RequestMinCompressionSizeBytes(bytes));
         }
         builder
     }
