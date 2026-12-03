@@ -406,7 +406,11 @@ impl ResolveCachedIdentity for StaticStabilityCache {
     ) {
         for part in self.snapshot_partitions() {
             let mut st = part.state.lock().unwrap();
-            if st.cached.as_ref().is_some_and(|c| c.ptr_eq(rejected)) {
+            if st
+                .cached
+                .as_ref()
+                .is_some_and(|c| same_stable_id(c, rejected))
+            {
                 // Route the next resolution through the mandatory path. classify() keys off
                 // advisory_at/mandatory_at, so collapse them to the epoch (a definitely-past time)
                 // — no time source needed here. Deliberately leave next_refresh_allowed_at
@@ -568,11 +572,12 @@ fn eligible(id: &Identity) -> bool {
 }
 
 // Returns true when two identities share a stable identifier. For AWS credentials that is the
-// access key ID. Other identity types have no stable identifier, so they never match.
+// access key ID. Other identity types, such as bearer tokens, have no stable identifier. Such an
+// identity matches only itself.
 fn same_stable_id(a: &Identity, b: &Identity) -> bool {
     match (a.data::<Credentials>(), b.data::<Credentials>()) {
-        (Some(a), Some(b)) => a.access_key_id() == b.access_key_id(),
-        _ => false,
+        (Some(ca), Some(cb)) => ca.access_key_id() == cb.access_key_id(),
+        _ => a.ptr_eq(b),
     }
 }
 
@@ -907,8 +912,9 @@ mod tests {
                 Step::Invalidate {
                     rejected_access_key_id,
                 } => {
-                    // ptr_eq translation: a matching access key id invalidates the served instance;
-                    // a stale id invalidates a different allocation (a no-op).
+                    // The harness caches AKID-1 for any `given` key. A rejection of the given key
+                    // invalidates the served identity. A rejection of any other key uses AKID-999.
+                    // The cache does not hold AKID-999, so that call changes nothing.
                     if s.given.access_key_id.as_deref() == Some(rejected_access_key_id.as_str()) {
                         cache.invalidate(
                             served.as_ref().expect("a served identity"),
@@ -1565,7 +1571,55 @@ mod tests {
         h.cache.invalidate(&served, &h.components, &h.config_bag);
         assert_eq!(*notified.lock().unwrap(), ["ABCD"]);
     }
-    // matching slot by identity (ptr_eq) and collapse only it, leaving the other untouched.
+
+    // A refresh returns AKID-1 again as a new identity. A service then rejects a request signed
+    // with the earlier AKID-1. The cache still holds that access key ID, so it invalidates the
+    // cached identity.
+    #[tokio::test]
+    async fn invalidate_matches_a_refreshed_identity_with_the_same_key() {
+        let h = Harness::new(vec![
+            Ok(identity(1, 3600, true)),
+            Ok(identity(1, 7200, true)),
+            Ok(identity(2, 7200, true)),
+        ]);
+        let signed = h.get().await.0.unwrap();
+
+        h.advance_to(3000).await; // advisory window
+        let (r, contacted) = h.get().await;
+        let refreshed = r.unwrap();
+        assert!(contacted);
+        assert_eq!(id_of(&refreshed), 1);
+        assert!(
+            !refreshed.ptr_eq(&signed),
+            "the refresh cached a new identity"
+        );
+
+        h.cache.invalidate(&signed, &h.components, &h.config_bag);
+        let (r, contacted) = h.get().await;
+        assert!(contacted, "the rejection invalidates the cached AKID-1");
+        assert_eq!(id_of(&r.unwrap()), 2);
+    }
+
+    // A bearer token has no access key ID. A rejection of a token matches only the token identity
+    // that the cache holds.
+    #[tokio::test]
+    async fn invalidate_matches_a_non_aws_identity_by_pointer() {
+        let token = |expiry| Identity::new("token", Some(epoch(expiry)));
+        let h = Harness::new(vec![Ok(token(3600)), Ok(token(7200))]);
+        let served = h.get().await.0.unwrap();
+
+        h.cache
+            .invalidate(&token(3600), &h.components, &h.config_bag);
+        let (_, contacted) = h.get().await;
+        assert!(!contacted, "a different token identity does not match");
+
+        h.cache.invalidate(&served, &h.components, &h.config_bag);
+        let (_, contacted) = h.get().await;
+        assert!(contacted, "the cached token identity matches");
+    }
+    // The cache has two partitions, and the rejected identity is in one of them. `invalidate`
+    // finds that partition by access key ID and expires only its identity. The other partition
+    // keeps its identity.
     // Partition iteration order is unspecified (HashMap), so this covers the walk-past-a-
     // non-match path regardless of order.
     #[tokio::test]
