@@ -45,13 +45,24 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
 object SchemaSerdeAllowlist {
     /**
      * Protocols for which schema-based serde is the sole path (no fallback).
+     *
+     * rpcv2Cbor is deliberately not listed. Its services are enabled one namespace at a time in
+     * [allowedServiceNamespaces] instead. Downstream codegen decorators that add Coral inheritance
+     * support implement it, for rpcv2Cbor clients, only as customizations of the legacy CBOR
+     * serializers and parsers: `__type` discriminators on inheritance unions, and polymorphic
+     * operation inputs and outputs. Schema serde doesn't call those customizations, so enabling
+     * the whole protocol produced clients that compiled but used the wrong wire format.
+     *
+     * Before adding `Rpcv2CborTrait.ID` here, those decorators must override
+     * `ClientCodegenDecorator.requiresLegacySerde` so that models with inheritance or polymorphic
+     * operations stay on the legacy path, and that change must be released to them. Then the
+     * rpcv2Cbor namespaces below can be removed.
      */
     private val allowedProtocols: Set<ShapeId> =
         setOf(
             AwsJson1_0Trait.ID,
             AwsJson1_1Trait.ID,
             RestJson1Trait.ID,
-            Rpcv2CborTrait.ID,
         )
 
     /**
@@ -64,6 +75,14 @@ object SchemaSerdeAllowlist {
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(
+            // rpcv2Cbor phased rollout. See `allowedProtocols` for what has to happen before the
+            // whole protocol can be enabled.
+            "com.amazonaws.marketplaceentitlementservice",
+            "com.amazonaws.cloudwatch",
+            // Phase 3
+            "com.amazonaws.appstream",
+            "com.amazonaws.pi",
+            "com.amazonaws.translate",
             // awsQuery phased rollout
             // Phase 1
             "com.amazonaws.cloudsearch",
@@ -76,6 +95,9 @@ object SchemaSerdeAllowlist {
             // Dedicated fixture namespace for the example client with runtime protocol selection.
             "smithy.rust.codegen.test.multiprotocol",
             // Test model namespaces, listed explicitly until protocols are fully enabled.
+            // rpcv2Cbor
+            "smithy.protocoltests.rpcv2Cbor",
+            "aws.protocoltests.rpcv2cbor",
             // awsQuery
             "aws.protocoltests.query",
             // restXml
@@ -91,16 +113,23 @@ object SchemaSerdeAllowlist {
     /**
      * Returns true if schema-based serde should be used exclusively (no fallback).
      *
-     * The `disableSchemaSerde` codegen setting overrides the allowlist in one direction only: a
-     * service can opt *out* of schema serde in its `smithy-build.json` even when its protocol is
-     * allowlisted, but it cannot opt in. See `ClientCodegenConfig.disableSchemaSerde`.
+     * Two things can override the allowlist, both in one direction only: they can turn schema
+     * serde *off* for a client whose protocol or namespace is allowlisted, but never turn it on.
+     * - The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`. See
+     *   `ClientCodegenConfig.disableSchemaSerde`.
+     * - A decorator whose `ClientCodegenDecorator.requiresLegacySerde` returns true, because it
+     *   customizes the legacy serializers or parsers and has no schema-serde equivalent.
+     *
+     * The setting and the allowlist are checked first, so decorators are only asked when their
+     * answer can change the result.
      */
     fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean =
         !codegenContext.settings.codegenConfig.disableSchemaSerde &&
             (
                 codegenContext.protocol in allowedProtocols ||
                     codegenContext.serviceShape.id.namespace in allowedServiceNamespaces
-            )
+            ) &&
+            !codegenContext.rootDecorator.requiresLegacySerde(codegenContext)
 
     /**
      * Returns true if schema-based serde is enabled for [protocol].
@@ -111,7 +140,8 @@ object SchemaSerdeAllowlist {
      * skipped otherwise, rather than being hard-disabled.
      *
      * This reports the allowlist state only; it does not account for the per-service
-     * `disableSchemaSerde` codegen setting, which needs a full codegen context to evaluate.
+     * `disableSchemaSerde` codegen setting or for decorators that override
+     * `ClientCodegenDecorator.requiresLegacySerde`, which need a full codegen context to evaluate.
      */
     fun isProtocolEnabled(protocol: ShapeId): Boolean = protocol in allowedProtocols
 }

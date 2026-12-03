@@ -182,4 +182,9 @@ open class ConditionalDecorator(
         listOf<AdHocCustomization>().maybeApply(codegenContext) {
             delegateTo.extraSections(codegenContext)
         }
+
+    final override fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean =
+        false.maybeApply(codegenContext) {
+            delegateTo.requiresLegacySerde(codegenContext)
+        }
 }
