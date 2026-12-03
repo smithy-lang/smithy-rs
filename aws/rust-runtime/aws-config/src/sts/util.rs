@@ -67,13 +67,27 @@ fn parse_account_id(arn: &str) -> Result<AccountId, CredentialsError> {
     Ok(account_id.into())
 }
 
+// STS error codes that need the caller to act, such as fixing the role or the identity token.
+// The AssumeRole and web identity checks below read the error code, because AssumeRole does not
+// model every code in this list.
+const NON_RECOVERABLE_STS_CODES: &[&str] = &[
+    "AccessDenied",
+    "IDPRejectedClaim",
+    "InvalidIdentityToken",
+    "MalformedPolicyDocument",
+    "PackedPolicyTooLarge",
+    "RegionDisabledException",
+];
+
 pub(crate) fn assume_role_error_is_non_recoverable(err: &AssumeRoleError) -> bool {
     matches!(
         err,
         AssumeRoleError::MalformedPolicyDocumentException(_)
             | AssumeRoleError::PackedPolicyTooLargeException(_)
             | AssumeRoleError::RegionDisabledException(_)
-    ) || err.code() == Some("AccessDenied")
+    ) || err
+        .code()
+        .is_some_and(|c| NON_RECOVERABLE_STS_CODES.contains(&c))
 }
 
 pub(crate) fn web_identity_error_is_non_recoverable(err: &AssumeRoleWithWebIdentityError) -> bool {
@@ -84,7 +98,9 @@ pub(crate) fn web_identity_error_is_non_recoverable(err: &AssumeRoleWithWebIdent
             | AssumeRoleWithWebIdentityError::MalformedPolicyDocumentException(_)
             | AssumeRoleWithWebIdentityError::PackedPolicyTooLargeException(_)
             | AssumeRoleWithWebIdentityError::RegionDisabledException(_)
-    ) || err.code() == Some("AccessDenied")
+    ) || err
+        .code()
+        .is_some_and(|c| NON_RECOVERABLE_STS_CODES.contains(&c))
 }
 
 #[cfg(test)]
@@ -112,6 +128,9 @@ mod test {
             ),
             AssumeRoleError::RegionDisabledException(RegionDisabledException::builder().build()),
             AssumeRoleError::generic(error_with_code("AccessDenied")),
+            // AssumeRole does not model these codes.
+            AssumeRoleError::generic(error_with_code("IDPRejectedClaim")),
+            AssumeRoleError::generic(error_with_code("InvalidIdentityToken")),
         ] {
             assert!(
                 assume_role_error_is_non_recoverable(&err),
