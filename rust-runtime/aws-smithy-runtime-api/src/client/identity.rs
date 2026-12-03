@@ -68,8 +68,13 @@ pub trait ResolveCachedIdentity: fmt::Debug + Send + Sync {
     /// Marks the cached identity for refresh.
     ///
     /// The default implementation is a no-op; caches override it to support invalidation.
-    fn invalidate(&self, rejected: &Identity) {
-        let _ = rejected;
+    fn invalidate(
+        &self,
+        rejected: &Identity,
+        runtime_components: &RuntimeComponents,
+        cfg: &ConfigBag,
+    ) {
+        let _ = (rejected, runtime_components, cfg);
     }
 
     #[doc = include_str!("../../rustdoc/validate_base_client_config.md")]
@@ -115,8 +120,13 @@ impl ResolveCachedIdentity for SharedIdentityCache {
             .resolve_cached_identity(resolver, runtime_components, config_bag)
     }
 
-    fn invalidate(&self, rejected: &Identity) {
-        self.0.invalidate(rejected)
+    fn invalidate(
+        &self,
+        rejected: &Identity,
+        runtime_components: &RuntimeComponents,
+        cfg: &ConfigBag,
+    ) {
+        self.0.invalidate(rejected, runtime_components, cfg)
     }
 }
 

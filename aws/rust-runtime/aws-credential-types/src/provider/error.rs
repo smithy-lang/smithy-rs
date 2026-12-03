@@ -52,6 +52,12 @@ pub struct NonRecoverable {
     source: Box<dyn Error + Send + Sync + 'static>,
 }
 
+/// Details for [`CredentialsError::SourceExpired`]
+#[derive(Debug)]
+pub struct SourceExpired {
+    source: Box<dyn Error + Send + Sync + 'static>,
+}
+
 /// Error returned when credentials failed to load.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -86,6 +92,10 @@ pub enum CredentialsError {
     /// The credentials provider experienced a terminal, non-recoverable error; the caller must act
     /// (e.g. re-authenticate, `aws sso login`).
     NonRecoverable(NonRecoverable),
+
+    /// The credentials provider cannot issue new credentials until the caller acts (e.g.
+    /// `aws sso login`). Credentials that it issued earlier can still be used until they expire.
+    SourceExpired(SourceExpired),
 }
 
 impl CredentialsError {
@@ -152,6 +162,14 @@ impl CredentialsError {
         })
     }
 
+    /// The credentials provider cannot issue new credentials until the caller acts (for example,
+    /// re-authenticates). Credentials that it issued earlier can still be used until they expire.
+    pub fn source_expired(source: impl Into<Box<dyn Error + Send + Sync + 'static>>) -> Self {
+        Self::SourceExpired(SourceExpired {
+            source: source.into(),
+        })
+    }
+
     /// Returns `true` if this is a terminal, non-recoverable error
     /// ([`CredentialsError::NonRecoverable`]).
     pub fn is_non_recoverable(&self) -> bool {
@@ -185,6 +203,12 @@ impl fmt::Display for CredentialsError {
                     "a non-recoverable error occurred while loading credentials"
                 )
             }
+            CredentialsError::SourceExpired(_) => {
+                write!(
+                    f,
+                    "the credentials provider cannot issue new credentials until the caller acts"
+                )
+            }
         }
     }
 }
@@ -200,6 +224,7 @@ impl Error for CredentialsError {
             CredentialsError::ProviderError(details) => Some(details.source.as_ref() as _),
             CredentialsError::Unhandled(details) => Some(details.source.as_ref() as _),
             CredentialsError::NonRecoverable(details) => Some(details.source.as_ref() as _),
+            CredentialsError::SourceExpired(details) => Some(details.source.as_ref() as _),
         }
     }
 }
