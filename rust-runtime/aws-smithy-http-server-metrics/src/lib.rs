@@ -83,9 +83,9 @@
 //! use metrique_macro::metrics;
 //!
 //! let metrics_layer = MetricsLayer::builder()
-//!     .init_metrics(|request| {
+//!     .init_metrics(|parts| {
 //!         let mut metrics = MyMetrics::default().append_on_drop(ServiceMetrics::sink());
-//!         metrics.request_metrics.user_agent = request.headers()
+//!         metrics.request_metrics.user_agent = parts.headers
 //!             .get("user-agent")
 //!             .and_then(|v| v.to_str().ok())
 //!             .map(Into::into);

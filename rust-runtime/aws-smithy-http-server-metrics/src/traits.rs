@@ -8,7 +8,7 @@ use metrique::RootEntry;
 use metrique_core::CloseEntry;
 use metrique_writer::EntrySink;
 
-use crate::types::HttpRequest;
+use crate::types::HttpRequestParts;
 use crate::types::HttpResponse;
 
 /// A thread safe [`CloseEntry`]
@@ -29,17 +29,19 @@ where
 {
 }
 
-/// Helper trait for functions that initialize a metrics entry for each request
+/// Helper trait for functions that initialize a metrics entry for each request.
+///
+/// The function receives the request head; the body stays with the inner service.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// .init_metrics(|req| {
+/// .init_metrics(|parts| {
 ///     MyMetrics::default().append_on_drop(MetricsSink::default())
 /// })
 /// ```
 pub trait InitMetrics<Entry, Sink>:
-    Fn(&mut HttpRequest) -> AppendAndCloseOnDrop<Entry, Sink> + Clone + Send + Sync + 'static
+    Fn(&mut HttpRequestParts) -> AppendAndCloseOnDrop<Entry, Sink> + Clone + Send + Sync + 'static
 where
     Entry: ThreadSafeCloseEntry,
     Sink: ThreadSafeEntrySink<Entry>,
@@ -49,7 +51,11 @@ impl<T, Entry, Sink> InitMetrics<Entry, Sink> for T
 where
     Entry: ThreadSafeCloseEntry,
     Sink: ThreadSafeEntrySink<Entry>,
-    T: Fn(&mut HttpRequest) -> AppendAndCloseOnDrop<Entry, Sink> + Clone + Send + Sync + 'static,
+    T: Fn(&mut HttpRequestParts) -> AppendAndCloseOnDrop<Entry, Sink>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
 {
 }
 

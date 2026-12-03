@@ -20,7 +20,7 @@ use metrique::SlotGuard;
 use metrique_util::MetricsPool;
 
 use crate::default::service_counter::ServiceCounter;
-use crate::types::HttpRequest;
+use crate::types::HttpRequestParts;
 
 pub(crate) mod service_counter;
 
@@ -65,7 +65,7 @@ impl SmithyMetrics {
     #[doc(hidden)]
     pub fn __macro_init_default_metrics(
         &mut self,
-        req: &mut HttpRequest,
+        parts: &mut HttpRequestParts,
         req_config: DefaultRequestMetricsConfig,
         res_config: DefaultResponseMetricsConfig,
         service_state: DefaultMetricsServiceState,
@@ -92,7 +92,7 @@ impl SmithyMetrics {
             service_state,
         );
 
-        req.extensions_mut().insert(ext);
+        parts.extensions.insert(ext);
     }
 }
 impl Debug for SmithyMetrics {

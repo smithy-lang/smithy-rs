@@ -18,7 +18,7 @@ use crate::traits::ThreadSafeCloseEntry;
 use crate::traits::ThreadSafeEntrySink;
 use crate::types::DefaultInit;
 use crate::types::DefaultRs;
-use crate::types::HttpRequest;
+use crate::types::HttpRequestParts;
 
 // Macro to generate disable methods for configuration
 macro_rules! impl_disable_methods {
@@ -133,7 +133,7 @@ where
     /// # Example
     /// ```rust,ignore
     /// let metrics_layer = MetricsLayer::builder()
-    ///     .init_metrics(|req| PokemonMetrics::default().append_on_drop(ServiceMetrics::sink()));
+    ///     .init_metrics(|_parts| PokemonMetrics::default().append_on_drop(ServiceMetrics::sink()));
     /// ```
     pub fn init_metrics(
         self,
@@ -219,13 +219,13 @@ macro_rules! impl_build_for_state {
         {
             fn build(self) -> MetricsLayer<SmithyMetrics, Sink, Init, Res> {
                 let default_metrics_extension_fn =
-                    |req: &mut HttpRequest,
+                    |parts: &mut HttpRequestParts,
                      metrics: &mut SmithyMetrics,
                      req_config: DefaultRequestMetricsConfig,
                      res_config: DefaultResponseMetricsConfig,
                      service_state: DefaultMetricsServiceState| {
                         metrics.__macro_init_default_metrics(
-                            req,
+                            parts,
                             req_config,
                             res_config,
                             service_state,
@@ -288,7 +288,9 @@ mod tests {
     assert_state!(assert_with_rq, WithRq);
     assert_state!(assert_with_rq_and_rs, WithRqAndRs);
 
-    fn dummy_init(_req: &mut HttpRequest) -> AppendAndCloseOnDrop<SmithyMetrics, DefaultSink> {
+    fn dummy_init(
+        _parts: &mut HttpRequestParts,
+    ) -> AppendAndCloseOnDrop<SmithyMetrics, DefaultSink> {
         SmithyMetrics::default().append_on_drop(ServiceMetrics::sink())
     }
 
