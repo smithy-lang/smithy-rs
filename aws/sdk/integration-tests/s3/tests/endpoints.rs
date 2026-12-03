@@ -8,7 +8,7 @@
 use aws_credential_types::provider::SharedCredentialsProvider;
 use aws_sdk_s3::config::Builder;
 use aws_sdk_s3::config::{Credentials, Region};
-use aws_sdk_s3::error::DisplayErrorContext;
+use aws_sdk_s3::error::{DisplayErrorContext, SdkError};
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::{Client, Config};
 use aws_smithy_http_client::test_util::{capture_request, CaptureRequestReceiver};
@@ -192,6 +192,27 @@ async fn write_get_object_response_rejects_invalid_host_label() {
 const INVALID_REGION_ERROR: &str = "invalid value for field: `region` - must be a valid host label";
 
 #[tokio::test]
+async fn region_that_is_not_a_host_label_is_rejected_for_virtual_hosted_requests() {
+    let (req, client) = test_client(|b| b.region(Region::new(" us-east-1")));
+    let err = client
+        .list_objects_v2()
+        .bucket("test-bucket")
+        .send()
+        .await
+        .expect_err("a space is not valid in a host label");
+    assert!(
+        matches!(err, SdkError::ConstructionFailure(_)),
+        "unexpected error: {err:?}"
+    );
+    let err = DisplayErrorContext(&err).to_string();
+    assert!(
+        err.contains(INVALID_REGION_ERROR),
+        "unexpected error: {err}"
+    );
+    req.expect_no_request();
+}
+
+#[tokio::test]
 async fn region_that_is_not_a_host_label_is_rejected_for_path_style_requests() {
     let (req, client) = test_client(|b| b.region(Region::new("us-west-4/")).force_path_style(true));
     let err = client
@@ -228,7 +249,7 @@ async fn region_that_is_not_a_host_label_is_rejected_for_s3_express_control_requ
 
 #[tokio::test]
 async fn region_that_is_not_a_host_label_is_rejected_with_endpoint_url() {
-    for region in ["", "us-west-4/"] {
+    for region in ["", "us-west-4/", "us-west-4\n"] {
         let (req, client) = test_client(|b| {
             b.region(Region::new(region))
                 .endpoint_url("http://localhost:9000")
@@ -247,6 +268,23 @@ async fn region_that_is_not_a_host_label_is_rejected_with_endpoint_url() {
         );
         req.expect_no_request();
     }
+}
+
+#[tokio::test]
+async fn region_that_is_not_a_host_label_is_rejected_for_arn_buckets() {
+    let (req, client) = test_client(|b| b.region(Region::new("")).use_arn_region(true));
+    let err = client
+        .list_objects_v2()
+        .bucket("arn:aws:s3:us-west-2:123456789012:accesspoint/myendpoint")
+        .send()
+        .await
+        .expect_err("an empty Region is not a valid host label");
+    let err = DisplayErrorContext(&err).to_string();
+    assert!(
+        err.contains(INVALID_REGION_ERROR),
+        "unexpected error: {err}"
+    );
+    req.expect_no_request();
 }
 
 #[tokio::test]
