@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 use crate::cache::*;
+use aws_smithy_runtime_api::client::dns::ResolveRequest;
 use aws_smithy_runtime_api::client::dns::*;
 use priority_queue::PriorityQueue;
 use std::cmp::Reverse;
@@ -37,6 +38,9 @@ where
     /// Priority queue of IpAddress structs ordered by the timepoint that the address should
     /// move from unhealthy back to healthy
     unhealthy_addresses_by_expiration: PriorityQueue<T, Reverse<Instant>>,
+
+    /// Number of times a tracked address has completed a resolution request.
+    address_vend_counts: HashMap<T, u64>,
 }
 
 impl<T> GenerationalAddressSet<T>
@@ -49,6 +53,7 @@ where
             current_generation: 1,
             healthy_addresses: PriorityQueue::new(),
             unhealthy_addresses_by_expiration: PriorityQueue::new(),
+            address_vend_counts: HashMap::new(),
         }
     }
 
@@ -66,7 +71,8 @@ where
     /// Add an address to the set by inserting it into the healthy subset.
     fn add_address(&mut self, value: T) {
         if !self.contains(&value) {
-            self.healthy_addresses.push(value, Reverse(0));
+            self.healthy_addresses.push(value.clone(), Reverse(0));
+            self.address_vend_counts.insert(value, 0);
         }
     }
 
@@ -74,6 +80,7 @@ where
     fn remove_address(&mut self, value: &T) {
         self.healthy_addresses.remove(value);
         self.unhealthy_addresses_by_expiration.remove(value);
+        self.address_vend_counts.remove(value);
     }
 
     /// Returns an address from the set to be appended into a DNS resolution result
@@ -112,6 +119,9 @@ where
         self.healthy_addresses
             .push(item.clone(), Reverse(self.current_generation));
 
+        let vend_count = self.address_vend_counts.get_mut(&item).unwrap();
+        *vend_count += 1;
+
         Some(item)
     }
 
@@ -133,6 +143,20 @@ where
             }
             // else leave it out as if it was banned
         }
+    }
+
+    fn compute_average_vend_ratio(&self) -> f64 {
+        if self.address_vend_counts.is_empty() {
+            return 0.0;
+        }
+
+        let vend_sum = self
+            .address_vend_counts
+            .values()
+            .copied()
+            .reduce(|a, b| a.saturating_add(b))
+            .unwrap();
+        (vend_sum as f64) / (self.address_vend_counts.len() as f64)
     }
 
     #[cfg(test)]
@@ -183,7 +207,14 @@ struct HostEntry {
     addresses_by_ttl: PriorityQueue<IpAddr, Reverse<Instant>>,
 
     /// last time we spawned an async resolution task to resolve this name
-    last_resolution_timepoint: Option<Instant>,
+    last_background_resolve_timepoint: Option<Instant>,
+
+    /// last time we received a request to resolve this name
+    last_resolution_request_timepoint: Instant,
+
+    /// last time we performed a passive resolution check.  Initialized to the entry's time of
+    /// creation
+    last_passive_resolution_check_timepoint: Instant,
 
     /// is an async resolution task currently outstanding?
     pending_resolution: bool,
@@ -192,15 +223,24 @@ struct HostEntry {
     config: Arc<ResolverConfig>,
 }
 
+/// Cutoff to trigger passive resolution.  An address set's vend ratio
+/// (Sum(# of times an address has been vended) / (# of known addresses)) must be >= this
+/// constant value in order for a passive resolution to take place.  Passive resolution is
+/// intended for names that represent front end host sets rather than a single, fixed IP.
+const MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION: f64 = 1.5;
+
 impl HostEntry {
     /// Create a new HostEntry instance
     fn new(config: Arc<ResolverConfig>) -> HostEntry {
+        let now = config.clock()();
         HostEntry {
             pending_requests: VecDeque::new(),
             ipv4_addresses: GenerationalAddressSet::new(),
             ipv6_addresses: GenerationalAddressSet::new(),
             addresses_by_ttl: PriorityQueue::new(),
-            last_resolution_timepoint: None,
+            last_background_resolve_timepoint: None,
+            last_resolution_request_timepoint: now, // entries are created in response to a request
+            last_passive_resolution_check_timepoint: now,
             pending_resolution: false,
             config,
         }
@@ -347,6 +387,35 @@ impl HostEntry {
         }
     }
 
+    fn check_for_background_resolve(
+        &mut self,
+        current_time: Instant,
+        request: &ResolveRequest,
+        context: &OperationHandlerContext,
+    ) {
+        let should_spawn_resolve = if let Some(last_background_resolve_timepoint) =
+            self.last_background_resolve_timepoint
+        {
+            let refresh_delay = request
+                .refresh_delay()
+                .unwrap_or(self.config.refresh_delay());
+            // enough time has passed since the last one and we're not in the middle of one
+            current_time.saturating_duration_since(last_background_resolve_timepoint)
+                >= refresh_delay
+                && !self.pending_resolution
+        } else {
+            // it's our first request
+            true
+        };
+
+        if should_spawn_resolve {
+            self.pending_resolution = true;
+            self.last_background_resolve_timepoint = Some(current_time);
+
+            (context.resolution_function())(request.clone());
+        }
+    }
+
     /// handles a resolution request by appropriately using cached addresses and potentially kicking
     /// off a background resolution
     fn handle_resolve_request(
@@ -355,26 +424,8 @@ impl HostEntry {
         context: &OperationHandlerContext,
     ) {
         let now = (self.config.clock())();
-        // if it's our first request or enough time has passed since the last one
-        let mut should_spawn_resolve: bool = self.last_resolution_timepoint.is_none();
-        if let Some(last_resolution_timepoint) = self.last_resolution_timepoint {
-            let refresh_delay = request
-                .request()
-                .refresh_delay()
-                .unwrap_or(self.config.refresh_delay());
-            if now.saturating_duration_since(last_resolution_timepoint) >= refresh_delay
-                && !self.pending_resolution
-            {
-                should_spawn_resolve = true;
-            }
-        }
-
-        if should_spawn_resolve {
-            self.pending_resolution = true;
-            self.last_resolution_timepoint = Some(now);
-
-            (context.resolution_function())(request.request().clone());
-        }
+        self.last_resolution_request_timepoint = now;
+        self.check_for_background_resolve(now, request.request(), context);
 
         // if no addresses are available and we have a background resolution in progress, enqueue
         // the request to be finished when the pending resolution finishes
@@ -430,12 +481,21 @@ impl HostEntry {
             self.handle_address_penalty(event.address(), penalty)
         }
     }
+
+    fn is_cache_underfilled(&self) -> bool {
+        self.ipv4_addresses.compute_average_vend_ratio()
+            >= MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION
+            || self.ipv6_addresses.compute_average_vend_ratio()
+                >= MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION
+    }
 }
 
 pub(crate) struct SraCachingResolverState {
     hosts: HashMap<String, HostEntry>,
 
     config: Arc<ResolverConfig>,
+
+    passive_resolves: PriorityQueue<String, Reverse<Instant>>,
 }
 
 impl SraCachingResolverState {
@@ -443,6 +503,7 @@ impl SraCachingResolverState {
         SraCachingResolverState {
             hosts: HashMap::new(),
             config,
+            passive_resolves: PriorityQueue::new(),
         }
     }
 
@@ -453,13 +514,33 @@ impl SraCachingResolverState {
     ) {
         if !self.hosts.contains_key(request.request().name()) {
             let name = request.request().name();
-            self.hosts
-                .insert(name.to_string(), HostEntry::new(self.config.clone()));
+            let new_entry = HostEntry::new(self.config.clone());
+
+            self.update_passive_resolve_timestamp(
+                new_entry.last_passive_resolution_check_timepoint,
+                name,
+            );
+            self.hosts.insert(name.to_string(), new_entry);
         }
 
         let host_entry = self.hosts.get_mut(request.request().name()).unwrap();
 
         host_entry.handle_resolve_request(request, context);
+    }
+
+    fn update_passive_resolve_timestamp(
+        &mut self,
+        last_passive_resolution_check_timepoint: Instant,
+        name: &str,
+    ) {
+        let next_passive_resolve_option =
+            last_passive_resolution_check_timepoint.checked_add(self.config.refresh_delay());
+        if let Some(next_passive_resolve) = next_passive_resolve_option {
+            self.passive_resolves
+                .push(name.to_string(), Reverse(next_passive_resolve));
+        } else {
+            self.passive_resolves.remove(name);
+        }
     }
 
     fn handle_resolve_result(&mut self, result: ResolveResult) {
@@ -491,10 +572,46 @@ impl CachingResolverState for SraCachingResolverState {
     }
 
     fn next_passive_resolve(&self) -> Duration {
+        if let Some(next_resolve_pair) = self.passive_resolves.peek() {
+            let now = self.config.clock()();
+            let next_resolve_time = next_resolve_pair.1 .0;
+
+            return next_resolve_time.saturating_duration_since(now);
+        }
+
         Duration::MAX
     }
 
-    fn handle_passive_resolve(&mut self, _context: &OperationHandlerContext) {}
+    fn handle_passive_resolve(&mut self, context: &OperationHandlerContext) {
+        let now = (self.config.clock())();
+        while !self.passive_resolves.is_empty() {
+            if self.passive_resolves.peek().unwrap().1 .0 > now {
+                return;
+            }
+
+            let passive_resolve_entry = self.passive_resolves.pop().unwrap();
+            if let Some(entry) = self.hosts.get_mut(&passive_resolve_entry.0) {
+                // have we exceeded the inactivity interval?
+                if let Some(expiration_timepoint) = entry
+                    .last_resolution_request_timepoint
+                    .checked_add(self.config.resolution_inactivity_period())
+                {
+                    if expiration_timepoint <= now {
+                        self.hosts.remove(&passive_resolve_entry.0);
+                        continue;
+                    }
+                }
+
+                // try a passive resolve
+                entry.last_resolution_request_timepoint = now;
+                if entry.is_cache_underfilled() {
+                    let passive_request = ResolveRequest::builder(&passive_resolve_entry.0).build();
+                    entry.check_for_background_resolve(now, &passive_request, context);
+                }
+                self.update_passive_resolve_timestamp(now, &passive_resolve_entry.0);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -978,11 +1095,11 @@ mod testing {
         assert!(!context.entry.pending_requests.is_empty());
         assert!(result_target.lock().unwrap().take().is_none());
         assert!(context.entry.pending_resolution);
-        let last_resolution_timepoint = context.entry.last_resolution_timepoint;
-        assert!(last_resolution_timepoint.is_some());
+        let last_background_resolve_timepoint = context.entry.last_background_resolve_timepoint;
+        assert!(last_background_resolve_timepoint.is_some());
         assert_eq!(
             context.mock_clock.get_current_time(),
-            last_resolution_timepoint.unwrap()
+            last_background_resolve_timepoint.unwrap()
         );
 
         // advance time a little

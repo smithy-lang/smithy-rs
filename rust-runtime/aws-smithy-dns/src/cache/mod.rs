@@ -84,6 +84,11 @@ pub const DEFAULT_REFRESH_DELAY: Duration = Duration::from_secs(6);
 /// resolver fails the attempt.
 pub const DEFAULT_BACKGROUND_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The time interval which, if it passes with no resolution requests for a given name, causes
+/// the resolver to drop all state associated with that name, clearing the cache and halting
+/// any passive resolve attempts.
+pub const DEFAULT_RESOLUTION_INACTIVITY_PERIOD: Duration = Duration::from_secs(120);
+
 // it's useful to be able to override the resolver's notion of elapsed time when testing
 type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
 
@@ -95,6 +100,7 @@ pub struct ResolverConfig {
     address_types: NameResolutionAddressTypes,
     resolution_ttl: Duration,
     refresh_delay: Duration,
+    resolution_inactivity_period: Duration,
     clock: ClockFn,
 }
 
@@ -110,6 +116,10 @@ impl Debug for ResolverConfig {
         formatter.field("address_types", &self.address_types);
         formatter.field("resolution_ttl", &self.resolution_ttl);
         formatter.field("refresh_delay", &self.refresh_delay);
+        formatter.field(
+            "resolution_inactivity_period",
+            &self.resolution_inactivity_period,
+        );
         formatter.finish()
     }
 }
@@ -123,6 +133,7 @@ impl Default for ResolverConfig {
             address_types: NameResolutionAddressTypes::default(),
             resolution_ttl: DEFAULT_CACHE_TTL,
             refresh_delay: DEFAULT_REFRESH_DELAY,
+            resolution_inactivity_period: DEFAULT_RESOLUTION_INACTIVITY_PERIOD,
             #[allow(clippy::disallowed_methods)] // we're currently in a no-wasm module, so this is ok
             clock: Arc::new(Instant::now),
         }
@@ -158,6 +169,10 @@ impl ResolverConfig {
 
     pub(crate) fn refresh_delay(&self) -> Duration {
         self.refresh_delay
+    }
+
+    pub(crate) fn resolution_inactivity_period(&self) -> Duration {
+        self.resolution_inactivity_period
     }
 
     pub(crate) fn clock(&self) -> &ClockFn {
@@ -215,6 +230,17 @@ impl ResolverConfigBuilder {
     /// defaults to [DEFAULT_REFRESH_DELAY]
     pub fn with_refresh_delay(mut self, refresh_delay: Duration) -> Self {
         self.config.refresh_delay = refresh_delay;
+        self
+    }
+
+    /// Configures the time interval which, if it passes with no resolution requests for a given name, causes
+    /// the resolver to drop all state associated with that name, clearing the cache and halting
+    /// any passive resolve attempts.  If not specified, defaults to [DEFAULT_RESOLUTION_INACTIVITY_PERIOD]
+    pub fn with_resolution_inactivity_period(
+        mut self,
+        resolution_inactivity_period: Duration,
+    ) -> Self {
+        self.config.resolution_inactivity_period = resolution_inactivity_period;
         self
     }
 
