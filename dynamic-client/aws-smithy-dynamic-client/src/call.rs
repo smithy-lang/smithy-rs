@@ -1465,6 +1465,26 @@ mod tests {
         client.call("CreateSprocket").send().await.unwrap();
     }
 
+    // Returns whether the operation plugin of `operation` stores `SensitiveOutput`.
+    fn has_sensitive_output(operation: &str) -> bool {
+        use aws_smithy_runtime_api::client::orchestrator::SensitiveOutput;
+        use aws_smithy_runtime_api::client::runtime_plugin::RuntimePlugin;
+        let client = client_with(Config::builder());
+        let index = client.operation_index(operation).unwrap();
+        let layer = client.operation_plugin(index).config().unwrap();
+        layer.load::<SensitiveOutput>().is_some()
+    }
+
+    #[test]
+    fn an_output_that_reaches_a_sensitive_shape_hides_the_response_body() {
+        assert!(has_sensitive_output("GetSprocketSecret"));
+    }
+
+    #[test]
+    fn an_output_with_no_sensitive_shape_keeps_the_response_body() {
+        assert!(!has_sensitive_output("GetSprocket"));
+    }
+
     #[test]
     fn a_minimum_compression_size_above_10_mib_is_an_error() {
         use crate::config::RequestMinCompressionSizeBytes;

@@ -25,6 +25,9 @@
                 },
                 {
                     "target": "smithy.example#UploadZstdSprocket"
+                },
+                {
+                    "target": "smithy.example#GetSprocketSecret"
                 }
             ],
             "traits": {
@@ -410,6 +413,35 @@
             },
             "traits": {
                 "smithy.api#input": {}
+            }
+        },
+        "smithy.example#GetSprocketSecret": {
+            "type": "operation",
+            "output": {
+                "target": "smithy.example#GetSprocketSecretOutput"
+            }
+        },
+        "smithy.example#GetSprocketSecretOutput": {
+            "type": "structure",
+            "members": {
+                "secrets": {
+                    "target": "smithy.example#SprocketSecrets"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "smithy.example#SprocketSecrets": {
+            "type": "list",
+            "member": {
+                "target": "smithy.example#SprocketSecret"
+            }
+        },
+        "smithy.example#SprocketSecret": {
+            "type": "string",
+            "traits": {
+                "smithy.api#sensitive": {}
             }
         }
     }
