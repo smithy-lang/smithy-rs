@@ -123,14 +123,23 @@ impl AuthTokenGenerator {
             .settings(signing_settings)
             .build()?;
 
-        let url = format!("https://{}/?Action={}", self.config.hostname(), action);
-        let signable_request =
-            SignableRequest::new("GET", &url, std::iter::empty(), SignableBody::Bytes(&[]))?;
+        // Sign the URL as `url` writes it, since that is what the token carries. `url` lowercases
+        // the host and rewrites IP addresses and ports, and SigV4 signs the host as written.
+        let mut url = url::Url::parse(&format!(
+            "https://{}/?Action={}",
+            self.config.hostname(),
+            action
+        ))?;
+        let signable_request = SignableRequest::new(
+            "GET",
+            url.as_str(),
+            std::iter::empty(),
+            SignableBody::Bytes(&[]),
+        )?;
 
         let (signing_instructions, _signature) =
             http_request::sign(signable_request, &signing_params.into())?.into_parts();
 
-        let mut url = url::Url::parse(&url)?;
         for (name, value) in signing_instructions.params() {
             url.query_pairs_mut().append_pair(name, value);
         }
@@ -214,7 +223,8 @@ impl ConfigBuilder {
 
     /// The hostname of the database to connect to, for example `peccy.dsql.us-east-1.on.aws`.
     ///
-    /// This must be a host name or IP address, optionally followed by `:port`.
+    /// This must be a host name, an IPv4 address, or an IPv6 address in brackets such as `[::1]`,
+    /// optionally followed by `:port`.
     pub fn hostname(mut self, hostname: impl Into<String>) -> Self {
         self.hostname = Some(hostname.into());
         self
@@ -261,7 +271,7 @@ fn validate_hostname(hostname: &str) -> Result<(), BoxError> {
     if is_valid_host(host) && valid_port {
         Ok(())
     } else {
-        Err("the hostname must be a host name or IP address, optionally followed by `:port`".into())
+        Err("the hostname must be a host name, an IPv4 address, or an IPv6 address in brackets such as `[::1]`, optionally followed by `:port`".into())
     }
 }
 
@@ -312,6 +322,19 @@ mod test {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.into_owned())
             .unwrap_or_else(|| panic!("no `{name}` in {token}"))
+    }
+
+    // The token for `hostname`, with the other settings from `signing_works`.
+    async fn token(hostname: &str) -> AuthToken {
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname(hostname)
+                .region(Region::new("us-east-1"))
+                .expires_in(450)
+                .build()
+                .unwrap(),
+        );
+        signer.db_connect_auth_token(&sdk_config()).await.unwrap()
     }
 
     #[tokio::test]
@@ -375,6 +398,46 @@ mod test {
 
         let signed_url = signer.db_connect_auth_token(&sdk_config()).await.unwrap();
         assert_eq!(signed_url.as_str(), "peccy.dsql.us-east-1.on.aws:5432/?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240827%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20240827T000000Z&X-Amz-Expires=450&X-Amz-SignedHeaders=host&X-Amz-Signature=dde3e1fd6f2a9e5b8ef519d5b691e78a16b1c2d7d3b0216fccf52dcc830b1a3a");
+    }
+
+    #[tokio::test]
+    async fn signing_uses_the_host_that_the_token_carries() {
+        let signed_url = token("PECCY.dsql.us-east-1.on.aws.").await;
+        // botocore signs the same lowercase host and gives the same signature.
+        assert_eq!(signed_url.as_str(), "peccy.dsql.us-east-1.on.aws./?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240827%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20240827T000000Z&X-Amz-Expires=450&X-Amz-SignedHeaders=host&X-Amz-Signature=a5bc26a85f150945512a1e576475938aae8cc58df7a4de058b0eef4b328aef10");
+
+        // `url` writes this address as `::ffff:7f00:1`, and `std::net` as `::ffff:127.0.0.1`.
+        // The signature is for the form the token carries.
+        let signed_url = token("[::FFFF:127.0.0.1]").await;
+        assert_eq!(signed_url.as_str(), "[::ffff:7f00:1]/?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240827%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20240827T000000Z&X-Amz-Expires=450&X-Amz-SignedHeaders=host&X-Amz-Signature=6cdad5c1e95937a4e496cca709346fbaf299a614b2d43d6afec569c436cf4e28");
+    }
+
+    #[tokio::test]
+    async fn equivalent_hostnames_give_the_same_token() {
+        // `url` rewrites these hostnames in the token: it lowercases names and writes IP addresses
+        // and ports in their usual form. Since the token must be signed for the host it carries,
+        // each one gives the same token as the host that `url` writes.
+        let mut different = Vec::new();
+        for (hostname, written) in [
+            (
+                "PECCY.dsql.us-east-1.on.aws.",
+                "peccy.dsql.us-east-1.on.aws.",
+            ),
+            (
+                "peccy.dsql.us-east-1.on.aws:05432",
+                "peccy.dsql.us-east-1.on.aws:5432",
+            ),
+            ("127.1:5432", "127.0.0.1:5432"),
+            ("[0:0:0:0:0:0:0:1]:5432", "[::1]:5432"),
+        ] {
+            let want = token(written).await;
+            assert!(want.as_str().starts_with(&format!("{written}/?")), "{want}");
+            let got = token(hostname).await;
+            if got != want {
+                different.push(format!("`{hostname}` gives {got}\n  instead of {want}"));
+            }
+        }
+        assert!(different.is_empty(), "{}", different.join("\n"));
     }
 
     #[tokio::test]
@@ -476,6 +539,13 @@ mod test {
             let config = Config::builder().hostname(hostname).build();
             assert!(config.is_err(), "`{hostname}` should be rejected");
         }
+        // The error says how to write an IPv6 address.
+        let error = Config::builder()
+            .hostname("::1")
+            .build()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("in brackets such as `[::1]`"), "{error}");
     }
 
     #[test]
@@ -511,8 +581,7 @@ mod test {
         assert!(signer.db_connect_auth_token(&sdk_config).await.is_err());
 
         // `build()` rejects these hostnames, so the config is created directly to check that token
-        // generation itself returns an error for them. The first is not a valid `http::Uri` and
-        // the second is not a valid `url::Url`.
+        // generation itself returns an error for them. Neither is a valid `url::Url`.
         for hostname in ["peccy dsql.us-east-1.on.aws", "1.2.3.4.5"] {
             let signer = AuthTokenGenerator::new(config(hostname));
             let token = signer.db_connect_auth_token(&sdk_config).await;

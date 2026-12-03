@@ -113,20 +113,25 @@ impl AuthTokenGenerator {
 
         // Encode the username so that the whole of it is signed and sent as one `DBUser` value.
         let username = encode_query_value(self.config.username());
-        let url = format!(
+        // Sign the URL as `url` writes it, since that is what the token carries. `url` lowercases
+        // the host and rewrites IP addresses, and SigV4 signs the host as written.
+        let mut url = url::Url::parse(&format!(
             "https://{}:{}/?Action={}&DBUser={}",
             self.config.hostname(),
             self.config.port(),
             ACTION,
             username
-        );
-        let signable_request =
-            SignableRequest::new("GET", &url, std::iter::empty(), SignableBody::empty())?;
+        ))?;
+        let signable_request = SignableRequest::new(
+            "GET",
+            url.as_str(),
+            std::iter::empty(),
+            SignableBody::empty(),
+        )?;
 
         let (signing_instructions, _signature) =
             http_request::sign(signable_request, &signing_params.into())?.into_parts();
 
-        let mut url = url::Url::parse(&url)?;
         for (name, value) in signing_instructions.params() {
             url.query_pairs_mut().append_pair(name, value);
         }
@@ -236,7 +241,8 @@ impl ConfigBuilder {
 
     /// The hostname of the database to connect to.
     ///
-    /// This must be a host name or IP address. Set the port with [`port`](Self::port).
+    /// This must be a host name, an IPv4 address, or an IPv6 address in brackets such as `[::1]`.
+    /// Set the port with [`port`](Self::port).
     pub fn hostname(mut self, hostname: impl Into<String>) -> Self {
         self.hostname = Some(hostname.into());
         self
@@ -296,7 +302,7 @@ fn validate_hostname(hostname: &str) -> Result<(), BoxError> {
     if is_valid_host(hostname) {
         Ok(())
     } else {
-        Err("the hostname must be a host name or IP address, without a port".into())
+        Err("the hostname must be a host name, an IPv4 address, or an IPv6 address in brackets such as `[::1]`, without a port".into())
     }
 }
 
@@ -363,6 +369,20 @@ mod test {
             .unwrap_or_else(|| panic!("no `{name}` in {token}"))
     }
 
+    // The token for `hostname`, with the other settings from `signing_works`.
+    async fn token(hostname: &str) -> AuthToken {
+        let signer = AuthTokenGenerator::new(
+            Config::builder()
+                .hostname(hostname)
+                .port(3306)
+                .region(Region::new("us-east-1"))
+                .username("peccy")
+                .build()
+                .unwrap(),
+        );
+        signer.auth_token(&sdk_config()).await.unwrap()
+    }
+
     #[tokio::test]
     async fn signing_works() {
         let time_source = ManualTimeSource::new(UNIX_EPOCH + Duration::from_secs(1724709600));
@@ -400,6 +420,45 @@ mod test {
 
         let signed_url = signer.auth_token(&sdk_config()).await.unwrap();
         assert_eq!(signed_url.as_str(), "prod-instance.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=jane.doe~1%40example.com&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240826%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20240826T220000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=3e2137be167fc67421bd390ea91e3a3b78d87ce065570df861f06f79dea66ed0");
+    }
+
+    #[tokio::test]
+    async fn signing_uses_the_host_that_the_token_carries() {
+        let signed_url = token("PROD-instance.us-east-1.rds.amazonaws.com.").await;
+        // botocore signs the same lowercase host and gives the same signature.
+        assert_eq!(signed_url.as_str(), "prod-instance.us-east-1.rds.amazonaws.com.:3306/?Action=connect&DBUser=peccy&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240826%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20240826T220000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=b6ddac1a74ef194e9a99b8f622449df5d73215d61f0a8dbfcc151df5a711e510");
+
+        // `url` writes this address as `::ffff:7f00:1`, and `std::net` as `::ffff:127.0.0.1`.
+        // The signature is for the form the token carries.
+        let signed_url = token("[::FFFF:127.0.0.1]").await;
+        assert_eq!(signed_url.as_str(), "[::ffff:7f00:1]:3306/?Action=connect&DBUser=peccy&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20240826%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20240826T220000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=1d63cc8639e1a209dac8b2c4d64d9f2d358c8c907cbf89c17e2db50d98f83ffd");
+    }
+
+    #[tokio::test]
+    async fn equivalent_hostnames_give_the_same_token() {
+        // `url` rewrites these hostnames in the token: it lowercases names and writes IP addresses
+        // in their usual form. Since the token must be signed for the host it carries, each one
+        // gives the same token as the host that `url` writes.
+        let mut different = Vec::new();
+        for (hostname, written) in [
+            (
+                "PROD-instance.us-east-1.rds.amazonaws.com.",
+                "prod-instance.us-east-1.rds.amazonaws.com.",
+            ),
+            ("127.1", "127.0.0.1"),
+            ("[0:0:0:0:0:0:0:1]", "[::1]"),
+        ] {
+            let want = token(written).await;
+            assert!(
+                want.as_str().starts_with(&format!("{written}:3306/?")),
+                "{want}"
+            );
+            let got = token(hostname).await;
+            if got != want {
+                different.push(format!("`{hostname}` gives {got}\n  instead of {want}"));
+            }
+        }
+        assert!(different.is_empty(), "{}", different.join("\n"));
     }
 
     #[tokio::test]
@@ -587,6 +646,9 @@ mod test {
         ] {
             assert!(build(hostname).is_err(), "`{hostname}` should be rejected");
         }
+        // The error says how to write an IPv6 address.
+        let error = build("::1").unwrap_err().to_string();
+        assert!(error.contains("in brackets such as `[::1]`"), "{error}");
     }
 
     #[test]
@@ -658,8 +720,7 @@ mod test {
         assert!(signer.auth_token(&sdk_config).await.is_err());
 
         // `build()` rejects these values, so the config is created directly to check that token
-        // generation itself returns an error for them. The first is not a valid `http::Uri` and
-        // the second is not a valid `url::Url`.
+        // generation itself returns an error for them. Neither is a valid `url::Url`.
         for (hostname, port) in [
             ("prod instance.us-east-1.rds.amazonaws.com", 3306),
             (hostname, 70000),
