@@ -26,7 +26,7 @@ use crate::traits::ThreadSafeCloseEntry;
 use crate::traits::ThreadSafeEntrySink;
 use crate::types::DefaultInit;
 use crate::types::DefaultRs;
-use crate::types::HttpRequest;
+use crate::types::HttpRequestParts;
 
 pub mod builder;
 
@@ -56,13 +56,13 @@ pub enum DefaultMetricsLayerError {
 /// use aws_smithy_http_server_metrics::MetricsLayer;
 ///
 /// let metrics_layer = MetricsLayer::builder()
-///     .init_metrics(|| MyMetrics::default().append_on_drop(sink))
-///     .request_metrics(|request, metrics| {
-///         // Populate custom metrics from request, e.g.
-///         metrics.user_agent = request.headers()
+///     .init_metrics(|parts| {
+///         let mut metrics = MyMetrics::default().append_on_drop(sink);
+///         metrics.user_agent = parts.headers
 ///             .get("user-agent")
 ///             .and_then(|v| v.to_str().ok())
 ///             .map(Into::into);
+///         metrics
 ///     })
 ///     .response_metrics(|response, metrics| {
 ///         // Populate custom metrics from response
@@ -100,7 +100,7 @@ pub struct MetricsLayer<
     pub(crate) init_metrics: Init,
     pub(crate) response_metrics: Option<Res>,
     pub(crate) default_metrics_extension_fn: fn(
-        &mut HttpRequest,
+        &mut HttpRequestParts,
         &mut Entry,
         DefaultRequestMetricsConfig,
         DefaultResponseMetricsConfig,
@@ -117,7 +117,7 @@ impl MetricsLayer {
     ) -> MetricsLayer<SmithyMetrics, DefaultSink, impl InitMetrics<SmithyMetrics, DefaultSink>>
     {
         Self::builder()
-            .init_metrics(|_req| SmithyMetrics::default().append_on_drop(ServiceMetrics::sink()))
+            .init_metrics(|_parts| SmithyMetrics::default().append_on_drop(ServiceMetrics::sink()))
             .build()
     }
 }
@@ -134,7 +134,7 @@ where
         init_metrics: Init,
         response_metrics: Option<Res>,
         default_metrics_extension_fn: fn(
-            &mut HttpRequest,
+            &mut HttpRequestParts,
             &mut Entry,
             DefaultRequestMetricsConfig,
             DefaultResponseMetricsConfig,
@@ -177,7 +177,7 @@ where
         sink: Sink,
     ) -> MetricsLayer<SmithyMetrics, Sink, impl InitMetrics<SmithyMetrics, Sink>> {
         Self::builder()
-            .init_metrics(move |_req| SmithyMetrics::default().append_on_drop(sink.clone()))
+            .init_metrics(move |_parts| SmithyMetrics::default().append_on_drop(sink.clone()))
             .build()
     }
 }
@@ -193,7 +193,7 @@ where
     ///
     /// ```rust,ignore
     /// let layer = MetricsLayer::builder()
-    ///     .init_metrics(|| MyMetrics::default().append_on_drop(sink))
+    ///     .init_metrics(|_parts| MyMetrics::default().append_on_drop(sink))
     ///     .build();
     /// ```
     pub fn builder() -> MetricsLayerBuilder<NeedsInitialization, Entry, Sink> {

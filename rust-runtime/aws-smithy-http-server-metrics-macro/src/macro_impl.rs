@@ -138,7 +138,7 @@ fn generate_ext_trait_impl(
                 .#field_name
                 .open(metrique::OnParentDrop::Discard)
                 .expect("unreachable: the slot was created in this scope and is not opened before this point");
-            req.extensions_mut().insert(aws_smithy_http_server_metrics::operation::MetricsExtension::__macro_new(slotguard));
+            parts.extensions.insert(aws_smithy_http_server_metrics::operation::MetricsExtension::__macro_new(slotguard));
         }
     });
 
@@ -153,13 +153,13 @@ fn generate_ext_trait_impl(
                 {
                     fn build(self) -> aws_smithy_http_server_metrics::layer::MetricsLayer<#struct_ident, Sink, Init, Res> {
                         let default_metrics_extension_fn =
-                            |req: &mut aws_smithy_http_server_metrics::types::HttpRequest,
+                            |parts: &mut aws_smithy_http_server_metrics::types::HttpRequestParts,
                             metrics: &mut #struct_ident,
                             req_config: aws_smithy_http_server_metrics::default::DefaultRequestMetricsConfig,
                             res_config: aws_smithy_http_server_metrics::default::DefaultResponseMetricsConfig,
                             service_state: aws_smithy_http_server_metrics::default::DefaultMetricsServiceState| {
                                 metrics.__smithy_metrics.__macro_init_default_metrics(
-                                    req,
+                                    parts,
                                     req_config,
                                     res_config,
                                     service_state,
