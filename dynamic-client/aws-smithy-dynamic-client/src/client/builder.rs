@@ -1089,6 +1089,21 @@ mod tests {
     }
 
     #[test]
+    fn an_idempotency_token_provider_is_used_only_with_an_idempotency_token_member() {
+        use crate::config::IdempotencyTokenProvider;
+        let config = || {
+            Config::builder()
+                .put(IdempotencyTokenProvider::fixed("abcd"))
+                .build()
+        };
+        assert!(unused("sprockets.json", config()).is_empty());
+        assert_eq!(
+            vec![std::any::type_name::<IdempotencyTokenProvider>()],
+            unused("weather.json", config())
+        );
+    }
+
+    #[test]
     fn a_key_set_twice_is_reported_once() {
         let config = Config::builder().put(WidgetKey).put(WidgetKey).build();
         assert_eq!(1, unused("weather.json", config).len());

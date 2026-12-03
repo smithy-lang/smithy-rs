@@ -16,6 +16,9 @@
                 },
                 {
                     "target": "smithy.example#DescribeSprocket"
+                },
+                {
+                    "target": "smithy.example#StartSprocket"
                 }
             ],
             "traits": {
@@ -346,6 +349,23 @@
             "traits": {
                 "smithy.api#error": "server",
                 "smithy.api#retryable": {}
+            }
+        },
+        "smithy.example#StartSprocket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#StartSprocketInput"
+            }
+        },
+        "smithy.example#StartSprocketInput": {
+            "type": "structure",
+            "members": {
+                "clientToken": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#idempotencyToken": {}
+                    }
+                }
             }
         }
     }

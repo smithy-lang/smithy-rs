@@ -11,6 +11,7 @@ pub use aws_smithy_dynamic_client_api::endpoint::{
 };
 
 pub use crate::auth::AuthSchemeParams;
+pub use crate::idempotency::IdempotencyTokenProvider;
 pub use aws_smithy_runtime::client::identity::IdentityCache;
 pub use aws_smithy_runtime::client::retries::RetryPartition;
 pub use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemePreference};

@@ -8,6 +8,7 @@ use crate::client::{modeled_sdk_id, warn_unused_keys};
 use crate::config::{self, puts_plugin, ConfigParts};
 use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
+use crate::idempotency::{self, IdempotencyTokenInterceptor};
 use crate::serde::{DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
 use aws_smithy_lang::ShapeId;
@@ -52,7 +53,7 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     #[cfg(feature = "aws")]
     auth::aws::store_operation_auth(&operation_view, auth_params.auth_schemes(), &mut layer);
     layer.store_put(AuthSchemeOptionResolverParams::new(auth_params));
-    let components = RuntimeComponentsBuilder::new("DynamicOperation")
+    let mut components = RuntimeComponentsBuilder::new("DynamicOperation")
         .with_interceptor(SharedInterceptor::permanent(
             EndpointParamsInterceptor::new(client.endpoint_parameters.clone(), &operation_view),
         ))
@@ -63,11 +64,14 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
             NO_AUTH_SCHEME_ID,
             SharedIdentityResolver::new(NoAuthIdentityResolver::new()),
         );
+    if let Some(member) = idempotency::token_member(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(
+            IdempotencyTokenInterceptor::new(member),
+        ));
+    }
     // An AWS service marks throttling and transient errors by error code, such as
     // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client. A
     // generated client for another service does not.
-    #[cfg(feature = "aws")]
-    let mut components = components;
     #[cfg(feature = "aws")]
     if modeled_sdk_id(&client.service_view()).is_some() {
         components
