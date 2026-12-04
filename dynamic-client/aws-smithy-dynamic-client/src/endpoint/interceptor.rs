@@ -7,7 +7,7 @@
 // interceptor for each operation, named `<Operation>EndpointParamsInterceptor`.
 
 use super::host_prefix::HostPrefix;
-use super::params::{Params, RuleParameter};
+use super::params::{BoundEndpointParams, RuleParameter};
 use super::value::RuleValue;
 use crate::DynamicInput;
 use aws_smithy_dynamic_client_api::endpoint::EndpointParams;
@@ -139,9 +139,9 @@ impl Intercept for EndpointParamsInterceptor {
             return Ok(());
         };
         let bindings = self.bindings.as_ref().map_err(|error| error.clone())?;
-        let mut params = Params::defaults(parameters);
-        params.apply_built_ins(parameters, cfg);
-        params.apply(parameters, cfg.load::<EndpointParams>())?;
+        let mut params = BoundEndpointParams::defaults(parameters);
+        params.apply_built_ins(cfg);
+        params.apply(cfg.load::<EndpointParams>())?;
         let members = input.members().as_object();
         for ContextMember {
             slot,

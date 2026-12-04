@@ -9,7 +9,7 @@
 // The models are read from `aws/sdk/aws-models/` in the repository. `Cargo.toml` leaves this file
 // out of the published package, because the package has no copy of those models.
 
-use super::params::{Params, RuleParameter};
+use super::params::{BoundEndpointParams, RuleParameter};
 use super::resolver::DefaultResolver;
 use super::value::RuleValue;
 use aws_smithy_lang::endpoint_rules::{CompileOptions, EndpointBdd, EndpointRuleSet};
@@ -74,7 +74,7 @@ fn run(model: &Model, (resolver, parameters): &(DefaultResolver, Arc<[RuleParame
             .and_then(|doc| doc.as_str())
             .unwrap_or("(no documentation)");
         let params = case.get("params").and_then(|p| p.as_object());
-        let mut values = Params::defaults(parameters);
+        let mut values = BoundEndpointParams::defaults(parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             if let Some(node) = params.and_then(|params| params.get(&parameter.name)) {
                 values.values[index] = Some(rule_value(node));

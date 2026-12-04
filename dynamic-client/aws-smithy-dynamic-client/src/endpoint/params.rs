@@ -8,9 +8,13 @@
 
 use super::value::RuleValue;
 use super::EndpointUrl;
-use aws_smithy_dynamic_client_api::endpoint::{EndpointParamValue, EndpointParams};
+use aws_smithy_dynamic_client_api::endpoint::{
+    EndpointParam, EndpointParamValue, EndpointParams, ParamValue,
+};
 use aws_smithy_lang::endpoint_rules::ParameterType;
+use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_types::config_bag::ConfigBag;
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -68,16 +72,60 @@ impl RuleParameter {
     }
 }
 
-// The endpoint parameter values of one call, in the order of the rules' parameters.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Params {
+/// The endpoint rule-set parameter values of one call.
+///
+/// Each value comes from the client's config, the operation's input or model, or the parameter's
+/// default. Only the default resolver sets the `AWS::Auth::AccountId` value, from the resolved
+/// identity.
+///
+/// An endpoint resolver that replaces the default resolver reads `BoundEndpointParams` from its
+/// [`EndpointResolverParams`]:
+///
+/// ```
+/// use aws_smithy_dynamic_client::config::EndpointParam;
+/// use aws_smithy_dynamic_client::BoundEndpointParams;
+/// use aws_smithy_runtime_api::box_error::BoxError;
+/// use aws_smithy_runtime_api::client::endpoint::{
+///     EndpointFuture, EndpointResolverParams, ResolveEndpoint,
+/// };
+/// use aws_smithy_types::endpoint::Endpoint;
+///
+/// const REGION: EndpointParam<String> = EndpointParam::from_static("Region");
+///
+/// #[derive(Debug)]
+/// struct RegionalResolver;
+///
+/// impl ResolveEndpoint for RegionalResolver {
+///     fn resolve_endpoint<'a>(&'a self, params: &'a EndpointResolverParams) -> EndpointFuture<'a> {
+///         EndpointFuture::ready(endpoint(params))
+///     }
+/// }
+///
+/// fn endpoint(params: &EndpointResolverParams) -> Result<Endpoint, BoxError> {
+///     let params = params
+///         .get::<BoundEndpointParams>()
+///         .ok_or("no endpoint rule parameters")?;
+///     let region = params.get(&REGION)?.ok_or("Region is unset")?;
+///     Ok(Endpoint::builder()
+///         .url(format!("https://{region}.example.com"))
+///         .build())
+/// }
+/// ```
+///
+/// [`EndpointResolverParams`]: aws_smithy_runtime_api::client::endpoint::EndpointResolverParams
+#[derive(Clone)]
+pub struct BoundEndpointParams {
+    // The parameters of the rules. All calls of one client share this list.
+    parameters: Arc<[RuleParameter]>,
+    // The value of each parameter, in the order of `parameters`.
     pub(crate) values: Vec<Option<RuleValue>>,
 }
 
-impl Params {
+impl BoundEndpointParams {
     // The values of a call that sets no parameter: each parameter's default, or unset.
     pub(crate) fn defaults(parameters: &Arc<[RuleParameter]>) -> Self {
         Self {
+            parameters: parameters.clone(),
             values: parameters
                 .iter()
                 .map(|parameter| parameter.default.clone())
@@ -88,12 +136,12 @@ impl Params {
     // Applies the built-ins that have their own setting, from the values in `cfg`. A built-in
     // with no value in `cfg` keeps its default, except the account ID endpoint mode.
     // `AWS::Auth::AccountId` comes later, from the resolved identity.
-    pub(crate) fn apply_built_ins(&mut self, parameters: &[RuleParameter], cfg: &ConfigBag) {
+    pub(crate) fn apply_built_ins(&mut self, cfg: &ConfigBag) {
         #[cfg(feature = "aws")]
         use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
         #[cfg(feature = "aws")]
         use aws_types::region::Region;
-        for (slot, parameter) in parameters.iter().enumerate() {
+        for (slot, parameter) in self.parameters.iter().enumerate() {
             let value = match parameter.built_in.as_deref() {
                 Some("SDK::Endpoint") => cfg
                     .load::<EndpointUrl>()
@@ -130,7 +178,6 @@ impl Params {
     // first parameter that `EndpointParams` can't set, or that has a value of the wrong type.
     pub(crate) fn apply<'a>(
         &mut self,
-        parameters: &[RuleParameter],
         puts: impl Iterator<Item = &'a EndpointParams>,
     ) -> Result<(), EndpointParamsError> {
         // The config bag's iterator can't be reversed, so the puts are collected first.
@@ -140,18 +187,20 @@ impl Params {
                 name: name.to_owned(),
                 kind,
             };
-            let Some(slot) = parameters
+            let Some(slot) = self
+                .parameters
                 .iter()
                 .position(|parameter| parameter.name == name)
             else {
-                let settable = parameters
+                let settable = self
+                    .parameters
                     .iter()
                     .filter(|parameter| parameter.settable)
                     .map(|parameter| parameter.name.clone())
                     .collect();
                 return Err(error(EndpointParamsErrorKind::Unknown { settable }));
             };
-            let parameter = &parameters[slot];
+            let parameter = &self.parameters[slot];
             if !parameter.settable {
                 return Err(error(match &parameter.built_in {
                     Some(built_in) => EndpointParamsErrorKind::HasASetting {
@@ -182,10 +231,82 @@ impl Params {
         }
         Ok(())
     }
+
+    /// Returns the value of `param`, or `None` when the parameter is unset and has no default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the endpoint rules have no parameter with the name of `param`, or when the
+    /// parameter's type is not `T`.
+    pub fn get<T: ParamValue>(&self, param: &EndpointParam<T>) -> Result<Option<T>, BoxError> {
+        let name = param.name();
+        let error = |kind| EndpointParamsError {
+            name: name.to_owned(),
+            kind,
+        };
+        let Some(slot) = self
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == name)
+        else {
+            let parameters = self
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.clone())
+                .collect();
+            return Err(error(EndpointParamsErrorKind::NoSuchParameter { parameters }).into());
+        };
+        let Some(value) = &self.values[slot] else {
+            return Ok(None);
+        };
+        let kind = self.parameters[slot].kind;
+        value_as::<T>(value)
+            .map(Some)
+            .ok_or_else(|| error(EndpointParamsErrorKind::WrongType { kind }).into())
+    }
+}
+
+// `DefaultResolver` compares the values of each call with the values of its last call. Both calls
+// come from one client, so they share one parameter list. `eq` compares only the values.
+impl PartialEq for BoundEndpointParams {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+// Prints each parameter name with its value.
+impl fmt::Debug for BoundEndpointParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.parameters.iter().map(|parameter| &parameter.name);
+        f.debug_map().entries(names.zip(&self.values)).finish()
+    }
+}
+
+// Converts `value` to `T`, the Rust type of a parameter value. Returns `None` when `value` has
+// another type. `ParamValue` comes from `aws-smithy-dynamic-client-api` and has no conversion to
+// `T`, so this function converts through `Any`.
+fn value_as<T: ParamValue>(value: &RuleValue) -> Option<T> {
+    fn cast<T: 'static, U: 'static>(value: U) -> Option<T> {
+        let mut value = Some(value);
+        (&mut value as &mut dyn Any)
+            .downcast_mut::<Option<T>>()?
+            .take()
+    }
+    match value {
+        RuleValue::String(value) => cast(value.clone().into_owned()),
+        RuleValue::Bool(value) => cast(*value),
+        RuleValue::Array(items) => cast(
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()?,
+        ),
+        _ => None,
+    }
 }
 
 // An `EndpointParams` entry for a parameter that `EndpointParams` can't set, or with a value of
-// the wrong type.
+// the wrong type. `BoundEndpointParams::get` also returns this error.
 #[derive(Debug)]
 pub(crate) struct EndpointParamsError {
     name: String,
@@ -214,6 +335,9 @@ pub(crate) enum EndpointParamsErrorKind {
     SetByTheOperation,
     // The value's type differs from the parameter's type.
     WrongType { kind: ParameterType },
+    // `BoundEndpointParams::get` asked for a parameter the rules lack. `parameters` holds the names
+    // of the rules' parameters.
+    NoSuchParameter { parameters: Vec<String> },
 }
 
 impl fmt::Display for EndpointParamsError {
@@ -245,8 +369,98 @@ impl fmt::Display for EndpointParamsError {
                 "the endpoint parameter `{name}` takes a `{}` value",
                 kind.as_str()
             ),
+            EndpointParamsErrorKind::NoSuchParameter { parameters } if parameters.is_empty() => {
+                write!(
+                    f,
+                    "the endpoint rules have no parameters, so they have no parameter `{name}`"
+                )
+            }
+            EndpointParamsErrorKind::NoSuchParameter { parameters } => write!(
+                f,
+                "the endpoint rules have no parameter `{name}`; their parameters are `{}`",
+                parameters.join("`, `")
+            ),
         }
     }
 }
 
 impl std::error::Error for EndpointParamsError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{BoundEndpointParams, EndpointParamsError, EndpointParamsErrorKind, RuleParameter};
+    use crate::endpoint::value::RuleValue;
+    use aws_smithy_dynamic_client_api::endpoint::EndpointParam;
+    use aws_smithy_lang::endpoint_rules::ParameterType;
+    use std::sync::Arc;
+
+    fn parameter(name: &str, kind: ParameterType) -> RuleParameter {
+        RuleParameter {
+            name: name.to_owned(),
+            kind,
+            built_in: None,
+            required: false,
+            default: None,
+            settable: false,
+        }
+    }
+
+    // Returns params with one value of each parameter type, and an `Unset` parameter with no value.
+    fn params() -> BoundEndpointParams {
+        let parameters: Arc<[RuleParameter]> = [
+            parameter("Name", ParameterType::String),
+            parameter("Flag", ParameterType::Boolean),
+            parameter("Names", ParameterType::StringArray),
+            parameter("Unset", ParameterType::String),
+        ]
+        .into();
+        let mut params = BoundEndpointParams::defaults(&parameters);
+        params.values = vec![
+            Some(RuleValue::String("gear".into())),
+            Some(RuleValue::Bool(true)),
+            Some(RuleValue::Array(vec![RuleValue::String("a".into())])),
+            None,
+        ];
+        params
+    }
+
+    #[test]
+    fn get_returns_the_value_of_each_parameter_type() {
+        let params = params();
+        let name = EndpointParam::<String>::new("Name");
+        let flag = EndpointParam::<bool>::new("Flag");
+        let names = EndpointParam::<Vec<String>>::new("Names");
+        let unset = EndpointParam::<String>::new("Unset");
+        assert_eq!(Some("gear".to_owned()), params.get(&name).unwrap());
+        assert_eq!(Some(true), params.get(&flag).unwrap());
+        assert_eq!(Some(vec!["a".to_owned()]), params.get(&names).unwrap());
+        assert_eq!(None, params.get(&unset).unwrap());
+    }
+
+    #[test]
+    fn get_fails_on_a_parameter_the_rules_lack() {
+        let typo = EndpointParam::<String>::new("Nmae");
+        let error = params().get(&typo).unwrap_err();
+        let error = error.downcast_ref::<EndpointParamsError>().unwrap();
+        let EndpointParamsErrorKind::NoSuchParameter { parameters } = error.kind() else {
+            panic!("{error:?}");
+        };
+        assert_eq!(["Name", "Flag", "Names", "Unset"], parameters.as_slice());
+    }
+
+    #[test]
+    fn get_fails_on_a_parameter_of_another_type() {
+        let name = EndpointParam::<bool>::new("Name");
+        let error = params().get(&name).unwrap_err();
+        let error = error.downcast_ref::<EndpointParamsError>().unwrap();
+        assert!(
+            matches!(
+                error.kind(),
+                EndpointParamsErrorKind::WrongType {
+                    kind: ParameterType::String
+                }
+            ),
+            "{error:?}"
+        );
+    }
+}

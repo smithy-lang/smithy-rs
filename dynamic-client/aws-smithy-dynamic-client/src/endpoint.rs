@@ -21,7 +21,8 @@ mod resolver;
 mod value;
 
 pub(crate) use interceptor::EndpointParamsInterceptor;
-pub(crate) use params::{EndpointParamsError, Params, RuleParameter};
+pub use params::BoundEndpointParams;
+pub(crate) use params::{EndpointParamsError, RuleParameter};
 pub(crate) use resolver::DefaultResolver;
 
 use crate::error::BuildError;
@@ -160,8 +161,8 @@ impl ServiceEndpoints {
         }
         // The endpoint params interceptor checks `EndpointParams` again on each call, with the
         // per-call values.
-        Params::defaults(&self.parameters)
-            .apply(&self.parameters, cfg.load::<EndpointParams>())
+        BoundEndpointParams::defaults(&self.parameters)
+            .apply(cfg.load::<EndpointParams>())
             .map_err(|error| BuildError::invalid_endpoint_param(service.clone(), error))
     }
 }
@@ -277,11 +278,15 @@ impl std::error::Error for InvalidEndpointUrl {
 #[cfg(test)]
 mod tests {
     use crate::config::{BehaviorVersion, Config, EndpointParam, EndpointParams};
-    use crate::{BuildError, DynamicClient};
+    use crate::{BoundEndpointParams, BuildError, DynamicClient};
     use aws_smithy_http_client::test_util::infallible_client_fn;
     use aws_smithy_lang::endpoint_rules::ParameterType;
     use aws_smithy_lang::ShapeId;
+    use aws_smithy_runtime_api::client::endpoint::{
+        EndpointFuture, EndpointResolverParams, ResolveEndpoint,
+    };
     use aws_smithy_types::body::SdkBody;
+    use aws_smithy_types::endpoint::Endpoint;
     use aws_smithy_types::Document;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -317,6 +322,24 @@ mod tests {
             .config(config)
             .build()?;
         Ok((client, sent))
+    }
+
+    // An endpoint resolver that sends every call to one URL, and records the bound endpoint params
+    // of each call.
+    #[derive(Debug, Default)]
+    struct Recorder(Arc<Mutex<Vec<BoundEndpointParams>>>);
+
+    impl ResolveEndpoint for Recorder {
+        fn resolve_endpoint<'a>(
+            &'a self,
+            params: &'a EndpointResolverParams,
+        ) -> EndpointFuture<'a> {
+            let params = params.get::<BoundEndpointParams>().unwrap();
+            self.0.lock().unwrap().push(params.clone());
+            EndpointFuture::ready(Ok(Endpoint::builder()
+                .url("https://recorded.example.com")
+                .build()))
+        }
     }
 
     #[tokio::test]
@@ -496,6 +519,53 @@ mod tests {
 
     const ACCELERATE: EndpointParam<bool> = EndpointParam::from_static("Accelerate");
     const FLAG: EndpointParam<String> = EndpointParam::from_static("Flag");
+
+    #[tokio::test]
+    async fn a_runtime_plugin_resolver_reads_the_bound_endpoint_params() {
+        use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
+        use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
+        const STAGE: EndpointParam<String> = EndpointParam::from_static("Stage");
+        const NAME: EndpointParam<String> = EndpointParam::from_static("Name");
+        let recorder = Recorder::default();
+        let recorded = recorder.0.clone();
+        let plugin = StaticRuntimePlugin::new().with_runtime_components(
+            RuntimeComponentsBuilder::new("TestEndpoint").with_endpoint_resolver(Some(recorder)),
+        );
+        let config = Config::builder()
+            .runtime_plugin(plugin)
+            .put(EndpointParams::new().set(&ACCELERATE, true));
+        #[cfg(feature = "aws")]
+        let config = config.region(crate::config::Region::new("us-west-2"));
+        let (client, _) = build("smithy.example#Bound", config).unwrap();
+        client.call("GetWidget").send().await.unwrap();
+        client
+            .call("GetBucket")
+            .input(Document::Object(
+                [("bucket".to_owned(), Document::String("pail".to_owned()))].into(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        let recorded = recorded.lock().unwrap();
+        let [widget, bucket] = recorded.as_slice() else {
+            panic!("{recorded:?}");
+        };
+        // `GetWidget` sets `Stage` and `Name` with `@staticContextParams`.
+        assert_eq!(Some("beta".to_owned()), widget.get(&STAGE).unwrap());
+        assert_eq!(Some("static".to_owned()), widget.get(&NAME).unwrap());
+        // `GetBucket` sets `Name` from its `@contextParam` member, and `Stage` keeps its default.
+        assert_eq!(Some("prod".to_owned()), bucket.get(&STAGE).unwrap());
+        assert_eq!(Some("pail".to_owned()), bucket.get(&NAME).unwrap());
+        for params in [widget, bucket] {
+            assert_eq!(Some(true), params.get(&ACCELERATE).unwrap());
+            assert_eq!(None, params.get(&FLAG).unwrap());
+            #[cfg(feature = "aws")]
+            assert_eq!(
+                Some("us-west-2".to_owned()),
+                params.get(&EndpointParam::<String>::new("Region")).unwrap()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn endpoint_params_set_a_client_context_param() {

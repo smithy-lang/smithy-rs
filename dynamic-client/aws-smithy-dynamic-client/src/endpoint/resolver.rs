@@ -7,7 +7,7 @@
 // Generated clients get a `DefaultResolver` from codegen's `EndpointBddGenerator`.
 
 use super::expression::{Expr, Lower, LowerError, Scope};
-use super::params::{Params, RuleParameter};
+use super::params::{BoundEndpointParams, RuleParameter};
 #[cfg(feature = "aws")]
 use super::value::RuleValue;
 use arc_swap::ArcSwap;
@@ -103,7 +103,7 @@ pub(crate) struct DefaultResolver {
     account_id_slot: Option<usize>,
     // The params and endpoint of the last resolution, as generated resolvers keep them. A call
     // with equal params gets a clone of that endpoint.
-    last: ArcSwap<Option<(Params, Endpoint)>>,
+    last: ArcSwap<Option<(BoundEndpointParams, Endpoint)>>,
 }
 
 impl DefaultResolver {
@@ -214,7 +214,7 @@ impl DefaultResolver {
     }
 
     // Resolves the endpoint for the parameter values of one call.
-    pub(crate) fn resolve(&self, params: &Params) -> Result<Endpoint, String> {
+    pub(crate) fn resolve(&self, params: &BoundEndpointParams) -> Result<Endpoint, String> {
         for (parameter, value) in self.parameters.iter().zip(&params.values) {
             if parameter.required && value.is_none() {
                 return Err(format!(
@@ -355,7 +355,7 @@ fn check(scope: &mut Scope<'_>, condition: &Condition) -> bool {
 
 impl ResolveEndpoint for DefaultResolver {
     fn resolve_endpoint<'a>(&'a self, params: &'a EndpointResolverParams) -> EndpointFuture<'a> {
-        let result = match params.get::<Params>() {
+        let result = match params.get::<BoundEndpointParams>() {
             Some(params) => {
                 if let Some((last, endpoint)) = self.last.load().as_ref() {
                     if last == params {
@@ -399,7 +399,9 @@ impl ResolveEndpoint for DefaultResolver {
         let account_id = identity
             .as_ref()
             .and_then(|identity| identity.property::<AccountId>());
-        if let (Some(account_id), Some(params)) = (account_id, params.get_mut::<Params>()) {
+        if let (Some(account_id), Some(params)) =
+            (account_id, params.get_mut::<BoundEndpointParams>())
+        {
             params.values[account_id_slot] =
                 Some(RuleValue::String(account_id.as_str().to_owned().into()));
         }
@@ -411,7 +413,7 @@ impl ResolveEndpoint for DefaultResolver {
 mod tests {
     use super::DefaultResolver;
     use crate::endpoint::expression::LowerError;
-    use crate::endpoint::params::{Params, RuleParameter};
+    use crate::endpoint::params::{BoundEndpointParams, RuleParameter};
     use crate::endpoint::value::RuleValue;
     use aws_smithy_lang::endpoint_rules::{CompileOptions, EndpointRuleSet};
     use aws_smithy_lang::Model;
@@ -439,8 +441,8 @@ mod tests {
         DefaultResolver::new(&bdd, parameters)
     }
 
-    fn defaults(resolver: &DefaultResolver) -> Params {
-        Params::defaults(&resolver.parameters)
+    fn defaults(resolver: &DefaultResolver) -> BoundEndpointParams {
+        BoundEndpointParams::defaults(&resolver.parameters)
     }
 
     const URL_RULES: &str = r#"{
@@ -492,9 +494,8 @@ mod tests {
     #[test]
     fn an_error_rule_gives_its_message() {
         let resolver = resolver(URL_RULES).unwrap();
-        let params = Params {
-            values: vec![Some(RuleValue::String("bad host".to_owned().into()))],
-        };
+        let mut params = defaults(&resolver);
+        params.values = vec![Some(RuleValue::String("bad host".to_owned().into()))];
         assert_eq!(
             Err("no URL for bad host".to_owned()),
             resolver.resolve(&params)
@@ -504,9 +505,9 @@ mod tests {
     #[test]
     fn a_required_parameter_with_no_value_fails() {
         let resolver = resolver(URL_RULES).unwrap();
-        let error = resolver
-            .resolve(&Params { values: vec![None] })
-            .unwrap_err();
+        let mut params = defaults(&resolver);
+        params.values = vec![None];
+        let error = resolver.resolve(&params).unwrap_err();
         assert!(error.contains("`Host`"), "{error}");
     }
 
@@ -531,7 +532,7 @@ mod tests {
         }"#,
         )
         .unwrap();
-        let endpoint = resolver.resolve(&Params { values: vec![] }).unwrap();
+        let endpoint = resolver.resolve(&defaults(&resolver)).unwrap();
         assert_eq!("https://last.example.com", endpoint.url());
     }
 

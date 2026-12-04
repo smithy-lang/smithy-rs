@@ -34,4 +34,5 @@ mod serde;
 
 pub use call::{DynamicInput, DynamicOutput};
 pub use client::DynamicClient;
+pub use endpoint::BoundEndpointParams;
 pub use error::BuildError;
