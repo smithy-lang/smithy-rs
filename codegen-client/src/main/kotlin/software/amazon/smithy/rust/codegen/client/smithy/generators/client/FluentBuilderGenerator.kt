@@ -4,7 +4,6 @@
  */
 package software.amazon.smithy.rust.codegen.client.smithy.generators.client
 
-import software.amazon.smithy.codegen.core.CodegenException
 import software.amazon.smithy.model.shapes.MemberShape
 import software.amazon.smithy.model.shapes.OperationShape
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
@@ -216,18 +215,14 @@ class FluentBuilderGenerator(
 
         if (documentUnionDecodeMode) {
             // The initial response is re-read below by the `protocol_serde` parser, which only builds the original
-            // union variants. Reading it that way would ignore a caller's `DocumentUnionDecodeMode::V2`.
+            // union variants. `DocumentUnionDecodeMode.applies` withholds the mode from an operation whose initial
+            // response can hold an affected union.
             val index = DocumentV2Index.of(model)
-            outputShape.members()
-                .filter { it != eventStreamMember }
-                .firstOrNull { index.reachesUnionVariants(model.expectShape(it.target)) }
-                ?.also { member ->
-                    throw CodegenException(
-                        "`${operation.id}` reads its initial response with the `protocol_serde` parser, but output " +
-                            "member `${member.memberName}` can hold a union with `DocumentV2` variants, which " +
-                            "that parser can't read with `DocumentUnionDecodeMode::V2`.",
-                    )
-                }
+            check(
+                outputShape.members().none {
+                    it != eventStreamMember && index.reachesUnionVariants(model.expectShape(it.target), symbolProvider)
+                },
+            ) { "`${operation.id}` reads its initial response with the `protocol_serde` parser" }
         }
 
         return writable {

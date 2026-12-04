@@ -5,7 +5,6 @@
 
 package software.amazon.smithy.rust.codegen.core.smithy.protocols.parse
 
-import software.amazon.smithy.codegen.core.CodegenException
 import software.amazon.smithy.codegen.core.Symbol
 import software.amazon.smithy.model.shapes.BlobShape
 import software.amazon.smithy.model.shapes.BooleanShape
@@ -60,7 +59,8 @@ class EventStreamUnmarshallerGenerator(
     /**
      * Whether the unmarshaller reads events and stream errors through a `DocumentUnionDecodeMode`, set with
      * `with_document_union_decode_mode`. Only a schema-serde client whose events or stream errors can reach a union
-     * with `DocumentV2` variants sets this.
+     * with `DocumentV2` variants sets this, and only when no [membersReadByProtocolSerde] member of an event reaches
+     * one.
      */
     private val documentUnionDecodeMode: Boolean = false,
 ) {
@@ -140,6 +140,9 @@ class EventStreamUnmarshallerGenerator(
                 if (documentUnionDecodeMode) {
                     """
                     /// Sets how events and stream errors read union members that hold documents.
+                    // Unused when no operation that streams this union offers the mode, for example because its
+                    // initial response is read with the `protocol_serde` parser.
+                    ##[allow(dead_code)]
                     pub fn with_document_union_decode_mode(mut self, mode: #{DocumentUnionDecodeMode}) -> Self {
                         self.document_union_decode_mode = mode;
                         self
@@ -343,17 +346,17 @@ class EventStreamUnmarshallerGenerator(
                 if (implicitMembers.isNotEmpty() && payloadMember == null) {
                     if (documentUnionDecodeMode) {
                         // This path reads the body with the `protocol_serde` parser, which only builds the original
-                        // union variants and would ignore a caller's `DocumentUnionDecodeMode::V2`.
+                        // union variants and would ignore a caller's `DocumentUnionDecodeMode::V2`. Callers only set
+                        // `documentUnionDecodeMode` for an event stream without such members.
                         val index = DocumentV2Index.of(model)
-                        implicitMembers.firstOrNull { index.reachesUnionVariants(model.expectShape(it.target)) }
-                            ?.also { member ->
-                                throw CodegenException(
-                                    "Event `${unionStruct.id}` has header members, so its body is read with the " +
-                                        "`protocol_serde` parser, but member `${member.memberName}` can hold a " +
-                                        "union with `DocumentV2` variants, which that parser can't read with " +
-                                        "`DocumentUnionDecodeMode::V2`.",
-                                )
-                            }
+                        check(
+                            implicitMembers.none {
+                                index.reachesUnionVariants(model.expectShape(it.target), symbolProvider)
+                            },
+                        ) {
+                            "event `${unionStruct.id}` is read with the `protocol_serde` parser, so its unmarshaller " +
+                                "must not read through a `DocumentUnionDecodeMode`"
+                        }
                     }
                     val parser = protocol.structuredDataParser().errorParser(unionStruct)
                     if (parser != null) {
@@ -673,5 +676,19 @@ class EventStreamUnmarshallerGenerator(
     private fun UnionShape.eventStreamUnmarshallerType(): RuntimeType {
         val symbol = symbolProvider.toSymbol(this)
         return RuntimeType("crate::event_stream_serde::${symbol.name.toPascalCase()}Unmarshaller")
+    }
+
+    companion object {
+        /**
+         * The members of [event] that the unmarshaller reads with the `protocol_serde` parser even with schema serde:
+         * the implicit body members of an event that has `@eventHeader` members and no `@eventPayload` member.
+         */
+        fun membersReadByProtocolSerde(event: StructureShape): List<MemberShape> {
+            val members = event.members()
+            if (members.none { it.hasTrait<EventHeaderTrait>() } || members.any { it.hasTrait<EventPayloadTrait>() }) {
+                return emptyList()
+            }
+            return members.filter { !it.hasTrait<EventHeaderTrait>() }
+        }
     }
 }

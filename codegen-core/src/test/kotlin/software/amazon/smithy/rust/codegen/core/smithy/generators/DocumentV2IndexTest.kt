@@ -6,10 +6,7 @@
 package software.amazon.smithy.rust.codegen.core.smithy.generators
 
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
-import software.amazon.smithy.codegen.core.CodegenException
 import software.amazon.smithy.model.knowledge.NullableIndex
 import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.shapes.UnionShape
@@ -191,60 +188,88 @@ internal class DocumentV2IndexTest {
     @Test
     fun `reachability finds affected unions through structures, lists, and other unions`() {
         val nestedChoice = model.lookup<UnionShape>("com.example#NestedChoice")
-        index.hasUnionVariants(model.lookup<UnionShape>("com.example#Choice")) shouldBe true
-        index.hasUnionVariants(nestedChoice) shouldBe false
+        index.hasUnionVariants(model.lookup<UnionShape>("com.example#Choice"), symbolProvider) shouldBe true
+        index.hasUnionVariants(nestedChoice, symbolProvider) shouldBe false
 
         // `NestedChoice` reaches `Choice` through its own member, and `Holder` through a structure member.
-        index.reachesUnionVariants(nestedChoice) shouldBe true
-        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#Holder")) shouldBe true
-        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#NoDocuments")) shouldBe true
+        index.reachesUnionVariants(nestedChoice, symbolProvider) shouldBe true
+        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#Holder"), symbolProvider) shouldBe true
+        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#NoDocuments"), symbolProvider) shouldBe
+            true
         // A structure with only direct documents has companions but no affected union.
-        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#Data")) shouldBe false
+        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#Data"), symbolProvider) shouldBe false
     }
 
     @Test
-    fun `a synthetic union variant collision is an error`() {
+    fun `a union member whose variant name is taken keeps only its original variant`() {
         val model =
             """
             namespace com.example
             union Choice {
                 doc: Document
                 docV2: String
+                other: Document
             }
             """.asSmithyModel()
         val choice = model.lookup<UnionShape>("com.example#Choice")
+        val symbolProvider = testSymbolProvider(model)
+        val index = DocumentV2Index.of(model)
 
-        val error =
-            assertThrows<CodegenException> {
-                DocumentV2Index.of(model).unionVariants(choice, testSymbolProvider(model))
-            }
-        error.message!! shouldContain
-            "`com.example#Choice` member `doc` needs a DocumentV2 variant named `DocV2`, but member `docV2` " +
-            "already uses that name"
+        index.unionVariants(choice, symbolProvider).map { it.variantName } shouldBe listOf("OtherV2")
+        index.unionVariantCollisions(choice, symbolProvider) shouldBe
+            listOf(DocumentV2NameCollision(choice.getMember("doc").get(), "DocV2", choice.getMember("docV2").get()))
+        index.hasUnionVariants(choice, symbolProvider) shouldBe true
     }
 
     @Test
-    fun `a companion name that a member already uses is an error`() {
+    fun `a union whose only variant name is taken has no V2 variants to reach`() {
+        val model =
+            """
+            namespace com.example
+            structure Holder {
+                choice: Choice
+            }
+            union Choice {
+                doc: Document
+                docV2: String
+            }
+            """.asSmithyModel()
+        val choice = model.lookup<UnionShape>("com.example#Choice")
+        val symbolProvider = testSymbolProvider(model)
+        val index = DocumentV2Index.of(model)
+
+        index.unionVariants(choice, symbolProvider) shouldBe emptyList()
+        index.unionVariantCollisions(choice, symbolProvider).map { it.member.memberName } shouldBe listOf("doc")
+        index.hasUnionVariants(choice, symbolProvider) shouldBe false
+        index.reachesUnionVariants(model.lookup<StructureShape>("com.example#Holder"), symbolProvider) shouldBe false
+    }
+
+    @Test
+    fun `a member whose companion name is taken doesn't get a companion`() {
         val model =
             """
             namespace com.example
             structure Holder {
                 payload: Document
                 payloadV2: String
+                other: Document
             }
             """.asSmithyModel()
         val holder = model.lookup<StructureShape>("com.example#Holder")
+        val symbolProvider = testSymbolProvider(model)
+        val index = DocumentV2Index.of(model)
 
-        val error =
-            assertThrows<CodegenException> {
-                DocumentV2Index.of(model).companions(holder, testSymbolProvider(model))
-            }
-        error.message!! shouldContain "`com.example#Holder` member `payload` needs a `DocumentV2` accessor named " +
-            "`payload_v2`, but member `payloadV2` already uses that name"
+        index.companions(holder, symbolProvider).map { it.name } shouldBe listOf("other_v2")
+        index.companionCollisions(holder, symbolProvider) shouldBe
+            listOf(
+                DocumentV2NameCollision(holder.getMember("payload").get(), "payload_v2", holder.getMember("payloadV2").get()),
+            )
+        // `hasCompanions` only looks at the model.
+        index.hasCompanions(holder) shouldBe true
     }
 
     @Test
-    fun `a companion setter name that a member already uses is an error`() {
+    fun `a member whose companion setter name is taken doesn't get a companion`() {
         val model =
             """
             namespace com.example
@@ -255,11 +280,11 @@ internal class DocumentV2IndexTest {
             }
             """.asSmithyModel()
         val holder = model.lookup<StructureShape>("com.example#Holder")
+        val symbolProvider = testSymbolProvider(model)
+        val index = DocumentV2Index.of(model)
 
-        val error =
-            assertThrows<CodegenException> {
-                DocumentV2Index.of(model).companions(holder, testSymbolProvider(model))
-            }
-        error.message!! shouldContain "accessor named `set_payload_v2`, but member `setPayloadV2`"
+        index.companions(holder, symbolProvider) shouldBe emptyList()
+        index.companionCollisions(holder, symbolProvider).map { it.name to it.owner.memberName } shouldBe
+            listOf("set_payload_v2" to "setPayloadV2")
     }
 }

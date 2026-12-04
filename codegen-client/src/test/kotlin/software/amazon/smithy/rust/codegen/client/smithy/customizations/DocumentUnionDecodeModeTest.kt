@@ -5,20 +5,24 @@
 
 package software.amazon.smithy.rust.codegen.client.smithy.customizations
 
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
-import software.amazon.smithy.codegen.core.CodegenException
+import software.amazon.smithy.model.shapes.OperationShape
 import software.amazon.smithy.rust.codegen.client.testutil.clientIntegrationTest
 import software.amazon.smithy.rust.codegen.core.rustlang.Attribute
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency
 import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
 import software.amazon.smithy.rust.codegen.core.rustlang.writable
+import software.amazon.smithy.rust.codegen.core.smithy.RuntimeConfig
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
 import software.amazon.smithy.rust.codegen.core.testutil.asSmithyModel
 import software.amazon.smithy.rust.codegen.core.testutil.testModule
+import software.amazon.smithy.rust.codegen.core.util.lookup
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.io.path.extension
 import kotlin.io.path.readText
 
@@ -601,7 +605,7 @@ class DocumentUnionDecodeModeTest {
     }
 
     @Test
-    fun `a fluent builder method collision is an error`() {
+    fun `operations that can't offer the mode read the original variants`() {
         val model =
             """
             ${'$'}version: "2"
@@ -612,9 +616,10 @@ class DocumentUnionDecodeModeTest {
             @restJson1
             service ChoiceService {
                 version: "1"
-                operations: [GetChoice]
+                operations: [GetChoice, StreamChoices, PutChoice]
             }
 
+            /// The input already uses the fluent method names.
             @http(uri: "/choice", method: "POST")
             operation GetChoice {
                 input := {
@@ -625,37 +630,22 @@ class DocumentUnionDecodeModeTest {
                 }
             }
 
-            union Choice {
-                doc: Document
-            }
-            """.asSmithyModel()
-
-        val error = assertThrows<CodegenException> { clientIntegrationTest(model) }
-        error.message!! shouldContain
-            "needs a fluent builder method named `document_union_decode_mode` to select its " +
-            "`DocumentUnionDecodeMode`, but input member `documentUnionDecodeMode` already has a method with that name"
-    }
-
-    @Test
-    fun `an event body read by the protocol_serde parser can't reach an affected union`() {
-        val model =
-            """
-            ${'$'}version: "2"
-            namespace $SCHEMA_SERDE_NAMESPACE
-
-            use aws.protocols#restJson1
-
-            @restJson1
-            service ChoiceService {
-                version: "1"
-                operations: [StreamChoices]
-            }
-
+            /// `Tick` has a header member, so the `protocol_serde` parser reads its body.
             @http(uri: "/stream", method: "POST")
             operation StreamChoices {
                 output := {
                     @httpPayload
                     events: Events
+                }
+            }
+
+            /// Gets the mode, and its output holds shapes whose `DocumentV2` names are taken.
+            @http(uri: "/put", method: "POST")
+            operation PutChoice {
+                output := {
+                    choice: Choice
+                    holder: Holder
+                    taken: Taken
                 }
             }
 
@@ -673,16 +663,92 @@ class DocumentUnionDecodeModeTest {
             union Choice {
                 doc: Document
             }
+
+            structure Holder {
+                payload: Document
+                payloadV2: String
+            }
+
+            union Taken {
+                doc: Document
+                docV2: String
+            }
             """.asSmithyModel()
 
-        val error = assertThrows<CodegenException> { clientIntegrationTest(model) }
-        error.message!! shouldContain
-            "has header members, so its body is read with the `protocol_serde` parser, but member `choice` can hold " +
-            "a union with `DocumentV2` variants"
+        val crateDir =
+            clientIntegrationTest(model) { codegenContext, rustCrate ->
+                val operation = { name: String ->
+                    codegenContext.model.lookup<OperationShape>("$SCHEMA_SERDE_NAMESPACE#$name")
+                }
+                DocumentUnionDecodeMode.withheldReason(codegenContext, operation("GetChoice")).shouldNotBeNull()
+                DocumentUnionDecodeMode.withheldReason(codegenContext, operation("StreamChoices")).shouldNotBeNull()
+                DocumentUnionDecodeMode.withheldReason(codegenContext, operation("PutChoice")).shouldBeNull()
+                rustCrate.testModule {
+                    rustTemplate(
+                        """
+                        use crate::config::DocumentUnionDecodeMode;
+                        use crate::types::{Choice, Taken};
+                        use #{DocumentV2};
+
+                        #{helpers}
+
+                        #{TokioTest}
+                        async fn an_input_member_keeps_the_fluent_method_names() {
+                            let client = client(vec![response(200, &[], r##"{"choice":{"doc":1}}"##)]);
+                            let output = client.get_choice().document_union_decode_mode("set").send().await.unwrap();
+                            assert_eq!(output.choice, Some(Choice::Doc(v1(1))));
+                        }
+
+                        #{TokioTest}
+                        async fn an_event_body_read_by_protocol_serde_reads_the_original_variant() {
+                            let body = frame(&[(":message-type", "event"), (":event-type", "tick"), ("id", "1")], r##"{"choice":{"doc":1}}"##);
+                            let client = client(vec![response(200, &[("content-type", "application/vnd.amazon.eventstream")], body)]);
+                            let mut output = client.stream_choices().send().await.unwrap();
+                            let event = output.events.recv().await.unwrap().unwrap();
+                            let tick = event.as_tick().unwrap();
+                            assert_eq!(tick.id.as_deref(), Some("1"));
+                            assert_eq!(tick.choice, Some(Choice::Doc(v1(1))));
+                        }
+
+                        #{TokioTest}
+                        async fn members_whose_document_v2_names_are_taken_keep_their_document_form() {
+                            let body = r##"{"choice":{"doc":1},"holder":{"payload":2,"payloadV2":"text"},"taken":{"doc":3}}"##;
+                            let client = client(vec![response(200, &[], body)]);
+                            let output = client
+                                .put_choice()
+                                .document_union_decode_mode(DocumentUnionDecodeMode::V2)
+                                .send()
+                                .await
+                                .unwrap();
+                            assert_eq!(output.choice, Some(Choice::DocV2(DocumentV2::from(1u64))));
+                            let holder = output.holder.unwrap();
+                            assert_eq!(holder.payload, Some(v1(2)));
+                            assert_eq!(holder.payload_v2.as_deref(), Some("text"));
+                            assert!(format!("{holder:?}").contains("text"));
+                            // `Taken` has no `DocumentV2` variant, so V2 reads its original variant.
+                            assert_eq!(output.taken, Some(Taken::Doc(v1(3))));
+                        }
+                        """,
+                        *replayTestScope(codegenContext.runtimeConfig),
+                    )
+                }
+            }
+
+        operationSources(crateDir, "get_choice") shouldNotContain "DocumentUnionDecodeMode"
+        operationSources(crateDir, "stream_choices") shouldNotContain "DocumentUnionDecodeMode"
+        crateDir.resolve("src/event_stream_serde.rs").readText() shouldNotContain "DocumentUnionDecodeMode"
+        operationSources(crateDir, "put_choice") shouldContain "pub fn document_union_decode_mode("
+        crateDir.resolve("src/types/_holder.rs").readText() shouldNotContain "DocumentV2"
+        crateDir.resolve("src/types/_taken.rs").readText() shouldNotContain "DocumentV2"
     }
 
+    /**
+     * An RPC initial response is read with the `protocol_serde` parser, so an operation whose initial response holds
+     * an affected union gets no mode. Its event stream can still honor the mode, so the shared unmarshaller has the
+     * setter, and the response deserializer must not call it without a mode to pass.
+     */
     @Test
-    fun `an initial response read by the protocol_serde parser can't reach an affected union`() {
+    fun `an operation whose initial response holds an affected union reads the original variants`() {
         val model =
             """
             ${'$'}version: "2"
@@ -709,7 +775,7 @@ class DocumentUnionDecodeModeTest {
             }
 
             structure Tick {
-                value: String
+                choice: Choice
             }
 
             union Choice {
@@ -717,10 +783,122 @@ class DocumentUnionDecodeModeTest {
             }
             """.asSmithyModel()
 
-        val error = assertThrows<CodegenException> { clientIntegrationTest(model) }
-        error.message!! shouldContain
-            "reads its initial response with the `protocol_serde` parser, but output member `choice` can hold a " +
-            "union with `DocumentV2` variants"
+        val crateDir =
+            clientIntegrationTest(model) { codegenContext, rustCrate ->
+                val operation = codegenContext.model.lookup<OperationShape>("$SCHEMA_SERDE_NAMESPACE#StreamChoices")
+                DocumentUnionDecodeMode.withheldReason(codegenContext, operation).shouldNotBeNull()
+                rustCrate.testModule {
+                    rustTemplate(
+                        """
+                        use crate::types::Choice;
+
+                        #{helpers}
+
+                        #{TokioTest}
+                        async fn the_initial_response_and_events_read_the_original_variant() {
+                            let body = [
+                                frame(&[(":message-type", "event"), (":event-type", "initial-response")], r##"{"choice":{"doc":1}}"##),
+                                frame(&[(":message-type", "event"), (":event-type", "tick")], r##"{"choice":{"doc":2}}"##),
+                            ]
+                            .concat();
+                            let client = client(vec![response(200, &[("content-type", "application/vnd.amazon.eventstream")], body)]);
+                            let mut output = client.stream_choices().send().await.unwrap();
+                            assert_eq!(output.choice, Some(Choice::Doc(v1(1))));
+                            let event = output.events.recv().await.unwrap().unwrap();
+                            assert_eq!(event.as_tick().unwrap().choice, Some(Choice::Doc(v1(2))));
+                        }
+                        """,
+                        *replayTestScope(codegenContext.runtimeConfig),
+                    )
+                }
+            }
+
+        crateDir.resolve("src/event_stream_serde.rs").readText() shouldContain "pub fn with_document_union_decode_mode("
+        operationSources(crateDir, "stream_choices") shouldNotContain "DocumentUnionDecodeMode"
+    }
+
+    private fun operationSources(
+        crateDir: Path,
+        operation: String,
+    ): String =
+        Files.walk(crateDir.resolve("src/operation/$operation")).use { paths ->
+            paths.filter { it.extension == "rs" }.map { it.readText() }.toList()
+        }.joinToString("\n")
+
+    /**
+     * `#{helpers}`: a client that replays canned responses, an event-stream frame builder, and `v1(n)` for a
+     * `Document` number. Also provides `#{DocumentV2}` and `#{TokioTest}`.
+     */
+    private fun replayTestScope(runtimeConfig: RuntimeConfig): Array<Pair<String, Any>> {
+        val testUtil = CargoDependency.smithyHttpClientTestUtil(runtimeConfig).toType()
+        val types = RuntimeType.smithyTypes(runtimeConfig)
+        val scope =
+            arrayOf(
+                "Document" to RuntimeType.document(runtimeConfig),
+                "Number" to types.resolve("Number"),
+                "SdkBody" to RuntimeType.sdkBody(runtimeConfig),
+                "http_1x" to CargoDependency.Http1x.toType(),
+                "ReplayEvent" to testUtil.resolve("test_util::ReplayEvent"),
+                "StaticReplayClient" to testUtil.resolve("test_util::StaticReplayClient"),
+                "Message" to types.resolve("event_stream::Message"),
+                "Header" to types.resolve("event_stream::Header"),
+                "HeaderValue" to types.resolve("event_stream::HeaderValue"),
+                "write_message_to" to RuntimeType.smithyEventStream(runtimeConfig).resolve("frame::write_message_to"),
+            )
+        return arrayOf(
+            "helpers" to
+                writable {
+                    rustTemplate(
+                        """
+                        fn response(status: u16, headers: &[(&str, &str)], body: impl Into<#{SdkBody}>) -> #{http_1x}::Response<#{SdkBody}> {
+                            let mut builder = #{http_1x}::Response::builder().status(status);
+                            for (name, value) in headers {
+                                builder = builder.header(*name, *value);
+                            }
+                            builder.body(body.into()).unwrap()
+                        }
+
+                        fn client(responses: Vec<#{http_1x}::Response<#{SdkBody}>>) -> crate::Client {
+                            let events = responses
+                                .into_iter()
+                                .map(|response| {
+                                    #{ReplayEvent}::new(
+                                        #{http_1x}::Request::builder().uri("http://localhost:1234/").body(#{SdkBody}::empty()).unwrap(),
+                                        response,
+                                    )
+                                })
+                                .collect();
+                            let config = crate::Config::builder()
+                                .endpoint_url("http://localhost:1234")
+                                .http_client(#{StaticReplayClient}::new(events))
+                                .behavior_version_latest()
+                                .build();
+                            crate::Client::from_conf(config)
+                        }
+
+                        /// An event-stream frame with string `headers`, a JSON content type, and `body`.
+                        fn frame(headers: &[(&str, &str)], body: &str) -> Vec<u8> {
+                            let mut all: Vec<#{Header}> = headers
+                                .iter()
+                                .map(|(name, value)| #{Header}::new(name.to_string(), #{HeaderValue}::String(value.to_string().into())))
+                                .collect();
+                            all.push(#{Header}::new(":content-type", #{HeaderValue}::String("application/json".into())));
+                            let mut buffer = Vec::new();
+                            #{write_message_to}(&#{Message}::new_from_parts(all, body.to_owned()), &mut buffer).unwrap();
+                            buffer
+                        }
+
+                        fn v1(value: u64) -> #{Document} {
+                            #{Document}::Number(#{Number}::PosInt(value))
+                        }
+                        """,
+                        *scope,
+                    )
+                },
+            "DocumentV2" to RuntimeType.documentV2(runtimeConfig),
+            // Renders `#[tokio::test]` and adds the `tokio` dev-dependency it needs.
+            "TokioTest" to writable { Attribute.TokioTest.render(this) },
+        )
     }
 
     companion object {

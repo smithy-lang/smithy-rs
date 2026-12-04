@@ -5,8 +5,9 @@
 
 package software.amazon.smithy.rust.codegen.client.smithy.customizations
 
-import software.amazon.smithy.codegen.core.CodegenException
+import software.amazon.smithy.model.shapes.MemberShape
 import software.amazon.smithy.model.shapes.OperationShape
+import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.shapes.UnionShape
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
 import software.amazon.smithy.rust.codegen.core.rustlang.RustModule
@@ -21,8 +22,10 @@ import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType.Companion.pre
 import software.amazon.smithy.rust.codegen.core.smithy.generators.DocumentV2Index
 import software.amazon.smithy.rust.codegen.core.smithy.generators.getterName
 import software.amazon.smithy.rust.codegen.core.smithy.generators.setterName
+import software.amazon.smithy.rust.codegen.core.smithy.protocols.parse.EventStreamUnmarshallerGenerator
 import software.amazon.smithy.rust.codegen.core.smithy.transformers.operationErrors
 import software.amazon.smithy.rust.codegen.core.util.inputShape
+import software.amazon.smithy.rust.codegen.core.util.isEventStream
 import software.amazon.smithy.rust.codegen.core.util.outputShape
 
 /**
@@ -40,7 +43,9 @@ import software.amazon.smithy.rust.codegen.core.util.outputShape
  * response deserializer loads it and reads the response through `DocumentUnionDecodeMode::read_with`, which makes
  * every nested union see the same mode. The event stream unmarshaller does the same for each event and stream error.
  *
- * Only operations whose output or errors can reach such a union get the API ([documentUnionDecodeModeApplies]).
+ * Only operations whose output or errors can reach such a union get the API ([applies]). An operation whose response
+ * has a part that the `protocol_serde` parser reads, or whose input already uses the fluent method names, doesn't get
+ * it and reads the original variants ([withheldReason]).
  */
 object DocumentUnionDecodeMode {
     /** The fluent builder's field, setter, and getter, and the paginator's field. */
@@ -55,10 +60,51 @@ object DocumentUnionDecodeMode {
         RuntimeType.smithySchema(runtimeConfig).resolve("serde::DocumentUnionDecodeMode")
 
     /**
-     * Whether reading [operation]'s response depends on the mode: the client has additive `DocumentV2` union
-     * variants, and the operation's output, an event in its output stream, or one of its errors can reach one.
+     * Whether [operation] offers the mode: its response depends on it ([responseReachesUnionVariants]), and every part
+     * of the response can read through it ([withheldReason] is `null`).
      */
     fun applies(
+        codegenContext: ClientCodegenContext,
+        operation: OperationShape,
+    ): Boolean =
+        responseReachesUnionVariants(codegenContext, operation) && unsupportedReason(codegenContext, operation) == null
+
+    /**
+     * Returns why [operation] doesn't offer the mode although its response can reach a union with additive
+     * `DocumentV2` variants, or `null` when it offers the mode or doesn't need it. Codegen logs the reason as a
+     * warning.
+     */
+    fun withheldReason(
+        codegenContext: ClientCodegenContext,
+        operation: OperationShape,
+    ): String? =
+        if (responseReachesUnionVariants(codegenContext, operation)) {
+            unsupportedReason(codegenContext, operation)
+        } else {
+            null
+        }
+
+    /**
+     * Whether [eventStream]'s shared unmarshaller reads through the mode: one of its events or stream errors can reach
+     * a union with additive `DocumentV2` variants, and no event body that the `protocol_serde` parser reads can.
+     *
+     * Unlike [applies], this depends only on the event-stream union because the unmarshaller is generated once per
+     * union and can be shared by operations with different modeled errors. An operation that doesn't offer the mode
+     * leaves the unmarshaller's mode at its default.
+     */
+    fun appliesToEventStream(
+        codegenContext: ClientCodegenContext,
+        eventStream: UnionShape,
+    ): Boolean =
+        documentV2CompanionsEnabled(codegenContext) &&
+            DocumentV2Index.of(codegenContext.model).reachesUnionVariants(eventStream, codegenContext.symbolProvider) &&
+            protocolSerdeEventMember(codegenContext, eventStream) == null
+
+    /**
+     * Whether reading [operation]'s response depends on the mode: the client has additive `DocumentV2` union variants,
+     * and the operation's output, an event in its output stream, or one of its errors can reach one.
+     */
+    private fun responseReachesUnionVariants(
         codegenContext: ClientCodegenContext,
         operation: OperationShape,
     ): Boolean {
@@ -66,25 +112,67 @@ object DocumentUnionDecodeMode {
             return false
         }
         val model = codegenContext.model
+        val symbolProvider = codegenContext.symbolProvider
         val index = DocumentV2Index.of(model)
         // Event stream errors are part of the operation's errors, so this covers them too.
-        return index.reachesUnionVariants(operation.outputShape(model)) ||
-            operation.operationErrors(model).any { index.reachesUnionVariants(it) }
+        return index.reachesUnionVariants(operation.outputShape(model), symbolProvider) ||
+            operation.operationErrors(model).any { index.reachesUnionVariants(it, symbolProvider) }
+    }
+
+    /** Returns why [operation] can't offer the mode, or `null` if it can. */
+    private fun unsupportedReason(
+        codegenContext: ClientCodegenContext,
+        operation: OperationShape,
+    ): String? {
+        val model = codegenContext.model
+        val symbolProvider = codegenContext.symbolProvider
+        val index = DocumentV2Index.of(model)
+
+        for (member in operation.inputShape(model).members()) {
+            val memberMethods =
+                listOf(symbolProvider.toMemberName(member).removePrefix("r##"), member.setterName(), member.getterName())
+            listOf(FIELD, SETTER, GETTER).firstOrNull { it in memberMethods }?.also { name ->
+                return "input member `${member.memberName}` already has a fluent builder method named `$name`"
+            }
+        }
+
+        val output = operation.outputShape(model)
+        val streamMember = output.members().find { it.isEventStream(model) } ?: return null
+        val eventStream = model.expectShape(streamMember.target, UnionShape::class.java)
+        protocolSerdeEventMember(codegenContext, eventStream)?.also { member ->
+            return "the body of event `${member.container}` is read with the `protocol_serde` parser, because the " +
+                "event has header members, and its member `${member.memberName}` can hold a union with `DocumentV2` " +
+                "variants"
+        }
+        if (codegenContext.protocolImpl?.httpBindingResolver?.handlesEventStreamInitialResponse(operation) == true) {
+            output.members()
+                .filter { it != streamMember }
+                .firstOrNull { index.reachesUnionVariants(model.expectShape(it.target), symbolProvider) }
+                ?.also { member ->
+                    return "its initial response is read with the `protocol_serde` parser, and output member " +
+                        "`${member.memberName}` can hold a union with `DocumentV2` variants"
+                }
+        }
+        return null
     }
 
     /**
-     * Whether [eventStream]'s shared unmarshaller reads through the mode: one of its events or stream errors can reach
-     * a union with additive `DocumentV2` variants.
-     *
-     * Unlike [applies], this depends only on the event-stream union because the unmarshaller is generated once per
-     * union and can be shared by operations with different modeled errors.
+     * Returns a member of one of [eventStream]'s events that the unmarshaller reads with the `protocol_serde` parser
+     * and that can reach a union with additive `DocumentV2` variants, or `null`. That parser can only build the
+     * original variants.
      */
-    fun appliesToEventStream(
+    private fun protocolSerdeEventMember(
         codegenContext: ClientCodegenContext,
         eventStream: UnionShape,
-    ): Boolean =
-        documentV2CompanionsEnabled(codegenContext) &&
-            DocumentV2Index.of(codegenContext.model).reachesUnionVariants(eventStream)
+    ): MemberShape? {
+        val model = codegenContext.model
+        val index = DocumentV2Index.of(model)
+        return eventStream.members().asSequence()
+            .map { model.expectShape(it.target) }
+            .filterIsInstance<StructureShape>()
+            .flatMap { EventStreamUnmarshallerGenerator.membersReadByProtocolSerde(it) }
+            .firstOrNull { index.reachesUnionVariants(model.expectShape(it.target), codegenContext.symbolProvider) }
+    }
 
     /** Binds [BINDING] to the mode stored in the config bag named [cfg], or the default. */
     fun bind(
@@ -143,28 +231,14 @@ object DocumentUnionDecodeMode {
         }
 
     /**
-     * Renders the fluent builder's value method, setter, and getter for the field named [FIELD].
-     *
-     * Throws a [CodegenException] when one of [operation]'s input members already has a fluent builder method with
-     * one of these names.
+     * Renders the fluent builder's value method, setter, and getter for the field named [FIELD]. Only call this for an
+     * operation that [applies] to, which rules out input members that already use these names.
      */
     fun RustWriter.renderFluentMethods(
         codegenContext: ClientCodegenContext,
         operation: OperationShape,
     ) {
-        val symbolProvider = codegenContext.symbolProvider
-        val input = operation.inputShape(codegenContext.model)
-        for (member in input.members()) {
-            val memberMethods =
-                listOf(symbolProvider.toMemberName(member).removePrefix("r##"), member.setterName(), member.getterName())
-            listOf(FIELD, SETTER, GETTER).firstOrNull { it in memberMethods }?.also { name ->
-                throw CodegenException(
-                    "`${operation.id}` needs a fluent builder method named `$name` to select its " +
-                        "`DocumentUnionDecodeMode`, but input member `${member.memberName}` already has a method " +
-                        "with that name.",
-                )
-            }
-        }
+        check(applies(codegenContext, operation)) { "`${operation.id}` doesn't offer a `DocumentUnionDecodeMode`" }
 
         val scope =
             arrayOf(

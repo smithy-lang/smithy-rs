@@ -306,7 +306,10 @@ class ResponseDeserializerGenerator(
                 documentUnionDecodeMode = unmarshallerDecodeMode,
             ).render()
         val withDecodeMode =
-            if (unmarshallerDecodeMode) {
+            // The unmarshaller is shared by every operation that streams `unionTarget`, so it has the setter whenever
+            // its events can reach an affected union. An operation that doesn't offer the mode has no binding to pass,
+            // and its unmarshaller keeps the default.
+            if (unmarshallerDecodeMode && decodeMode(operationShape)) {
                 ".with_document_union_decode_mode(${DocumentUnionDecodeMode.BINDING})"
             } else {
                 ""

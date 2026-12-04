@@ -39,6 +39,7 @@ import software.amazon.smithy.rust.codegen.core.rustlang.rustBlock
 import software.amazon.smithy.rust.codegen.core.rustlang.rustBlockTemplate
 import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
 import software.amazon.smithy.rust.codegen.core.rustlang.writable
+import software.amazon.smithy.rust.codegen.core.smithy.DirectedWalker
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeConfig
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType.Companion.preludeScope
@@ -60,6 +61,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.isOptional
 import software.amazon.smithy.rust.codegen.core.util.REDACTION
 import software.amazon.smithy.rust.codegen.core.util.dq
 import software.amazon.smithy.rust.codegen.core.util.shouldRedact
+import java.util.logging.Logger
 
 /**
  * Gives generated structures and ordinary client unions additive `DocumentV2` representations, found by
@@ -88,6 +90,9 @@ import software.amazon.smithy.rust.codegen.core.util.shouldRedact
  *   deserialization continues to construct `Json(Document)` until the caller explicitly selects V2 decoding. A union
  *   value holds one variant, so a `JsonV2` value is always written from its `DocumentV2`, and replacing it with a
  *   `Json` value replaces it entirely.
+ * - A member whose companion or variant needs a name that the shape already uses keeps only its `Document` form, and
+ *   codegen logs a warning. So does an operation that can't offer `DocumentUnionDecodeMode` (see
+ *   [DocumentUnionDecodeMode.withheldReason]).
  *
  * Fluent builders get the same methods from [renderDocumentV2FluentMethods], which `FluentBuilderGenerator` calls.
  */
@@ -132,11 +137,18 @@ class DocumentV2Decorator : ClientCodegenDecorator {
             baseCustomizations
         }
 
-    /** Re-exports `DocumentUnionDecodeMode` from `crate::config` when an operation's fluent builder accepts it. */
+    /**
+     * Re-exports `DocumentUnionDecodeMode` from `crate::config` when an operation's fluent builder accepts it, and
+     * logs a warning for each `DocumentV2` API that a model doesn't get.
+     */
     override fun extras(
         codegenContext: ClientCodegenContext,
         rustCrate: RustCrate,
     ) {
+        if (!documentV2CompanionsEnabled(codegenContext)) {
+            return
+        }
+        warnAboutSkippedApis(codegenContext)
         val operations = TopDownIndex.of(codegenContext.model).getContainedOperations(codegenContext.serviceShape)
         if (operations.any { DocumentUnionDecodeMode.applies(codegenContext, it) }) {
             rustCrate.withModule(ClientRustModule.config) {
@@ -144,6 +156,37 @@ class DocumentV2Decorator : ClientCodegenDecorator {
             }
         }
     }
+
+    /**
+     * Logs each member that doesn't get its `DocumentV2` form because of a name collision, and each operation that
+     * doesn't get `DocumentUnionDecodeMode`. Generation continues without those APIs.
+     */
+    private fun warnAboutSkippedApis(codegenContext: ClientCodegenContext) {
+        val model = codegenContext.model
+        val symbolProvider = codegenContext.symbolProvider
+        val index = DocumentV2Index.of(model)
+        val shapes = DirectedWalker(model).walkShapes(codegenContext.serviceShape)
+        val collisions =
+            shapes.filterIsInstance<StructureShape>().flatMap { index.companionCollisions(it, symbolProvider) } +
+                shapes.filterIsInstance<UnionShape>().flatMap { index.unionVariantCollisions(it, symbolProvider) }
+        for (collision in collisions.sortedBy { it.member.id }) {
+            logger.warning(
+                "`${collision.member.id}` doesn't get a `DocumentV2` form, because member " +
+                    "`${collision.owner.memberName}` already uses the name `${collision.name}` that it needs.",
+            )
+        }
+        val operations = TopDownIndex.of(model).getContainedOperations(codegenContext.serviceShape)
+        for (operation in operations) {
+            DocumentUnionDecodeMode.withheldReason(codegenContext, operation)?.also { reason ->
+                logger.warning(
+                    "`${operation.id}` doesn't get `DocumentUnionDecodeMode`, and its response reads the original " +
+                        "union variants, because $reason.",
+                )
+            }
+        }
+    }
+
+    private val logger = Logger.getLogger(javaClass.name)
 }
 
 /** Whether [codegenContext]'s structures get `DocumentV2` companions. See [DocumentV2Decorator]. */
