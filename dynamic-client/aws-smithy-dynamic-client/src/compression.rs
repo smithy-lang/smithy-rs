@@ -173,3 +173,13 @@ impl Intercept for RequestCompressionInterceptor {
         Ok(())
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::RequestMinCompressionSizeBytes;
+
+    #[test]
+    fn a_minimum_compression_size_above_10_mib_is_an_error() {
+        assert!(RequestMinCompressionSizeBytes::new(10_485_760).is_ok());
+        assert!(RequestMinCompressionSizeBytes::new(10_485_761).is_err());
+    }
+}
