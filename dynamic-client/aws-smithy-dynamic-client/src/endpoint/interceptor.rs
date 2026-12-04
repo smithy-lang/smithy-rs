@@ -43,6 +43,11 @@ pub(crate) struct EndpointParamsInterceptor {
     // The operation's host prefix, or `None` when it has no `@endpoint` trait. `Err` holds the
     // error from `HostPrefix::new`. Each call fails with it.
     host_prefix: Result<Option<HostPrefix>, String>,
+    // The slot of the `AWS::Auth::AccountId` parameter, or `None` when the rules have no such
+    // parameter. `read_before_execution` copies the slot into the params of each call, for the
+    // resolver's `finalize_params`.
+    #[cfg(feature = "aws")]
+    account_id_slot: Option<usize>,
 }
 
 // The bindings of one operation, by parameter slot.
@@ -71,10 +76,18 @@ impl EndpointParamsInterceptor {
     ) -> Self {
         let bindings =
             bindings(parameters.as_deref().unwrap_or_default(), operation).map_err(Arc::new);
+        #[cfg(feature = "aws")]
+        let account_id_slot = parameters
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .position(|parameter| parameter.built_in.as_deref() == Some("AWS::Auth::AccountId"));
         Self {
             parameters,
             bindings,
             host_prefix: HostPrefix::new(operation),
+            #[cfg(feature = "aws")]
+            account_id_slot,
         }
     }
 }
@@ -140,6 +153,10 @@ impl Intercept for EndpointParamsInterceptor {
         };
         let bindings = self.bindings.as_ref().map_err(|error| error.clone())?;
         let mut params = BoundEndpointParams::defaults(parameters);
+        #[cfg(feature = "aws")]
+        {
+            params.account_id_slot = self.account_id_slot;
+        }
         params.apply_built_ins(cfg);
         params.apply(cfg.load::<EndpointParams>())?;
         let members = input.members().as_object();

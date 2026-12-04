@@ -75,14 +75,14 @@ impl RuleParameter {
 /// The endpoint rule-set parameter values of one call.
 ///
 /// Each value comes from the client's config, the operation's input or model, or the parameter's
-/// default. Only the default resolver sets the `AWS::Auth::AccountId` value, from the resolved
-/// identity.
+/// default. The `AWS::Auth::AccountId` value comes from the resolved identity. A resolver from a
+/// runtime plugin gets no `AWS::Auth::AccountId` value.
 ///
-/// An endpoint resolver that replaces the default resolver reads `BoundEndpointParams` from its
-/// [`EndpointResolverParams`]:
+/// A resolver set with [`endpoint_resolver`](crate::config::Builder::endpoint_resolver) reads
+/// `BoundEndpointParams` from its [`EndpointResolverParams`]:
 ///
 /// ```
-/// use aws_smithy_dynamic_client::config::EndpointParam;
+/// use aws_smithy_dynamic_client::config::{Config, EndpointParam};
 /// use aws_smithy_dynamic_client::BoundEndpointParams;
 /// use aws_smithy_runtime_api::box_error::BoxError;
 /// use aws_smithy_runtime_api::client::endpoint::{
@@ -110,6 +110,8 @@ impl RuleParameter {
 ///         .url(format!("https://{region}.example.com"))
 ///         .build())
 /// }
+///
+/// let config = Config::builder().endpoint_resolver(RegionalResolver).build();
 /// ```
 ///
 /// [`EndpointResolverParams`]: aws_smithy_runtime_api::client::endpoint::EndpointResolverParams
@@ -119,6 +121,10 @@ pub struct BoundEndpointParams {
     parameters: Arc<[RuleParameter]>,
     // The value of each parameter, in the order of `parameters`.
     pub(crate) values: Vec<Option<RuleValue>>,
+    // The slot of the `AWS::Auth::AccountId` parameter, or `None` when the rules have no such
+    // parameter. `EndpointParamsInterceptor` finds the slot once for each operation.
+    #[cfg(feature = "aws")]
+    pub(crate) account_id_slot: Option<usize>,
 }
 
 impl BoundEndpointParams {
@@ -130,6 +136,8 @@ impl BoundEndpointParams {
                 .iter()
                 .map(|parameter| parameter.default.clone())
                 .collect(),
+            #[cfg(feature = "aws")]
+            account_id_slot: None,
         }
     }
 

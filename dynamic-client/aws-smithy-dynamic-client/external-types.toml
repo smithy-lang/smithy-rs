@@ -13,6 +13,7 @@ allowed_external_types = [
     "aws_smithy_runtime_api::client::auth::AuthSchemePreference",
     "aws_smithy_runtime_api::client::auth::ResolveAuthSchemeOptions",
     "aws_smithy_runtime_api::client::behavior_version::BehaviorVersion",
+    "aws_smithy_runtime_api::client::endpoint::ResolveEndpoint",
     "aws_smithy_runtime_api::client::http::HttpClient",
     "aws_smithy_runtime_api::client::identity::ResolveIdentity",
     "aws_smithy_runtime_api::client::identity::ResolveCachedIdentity",

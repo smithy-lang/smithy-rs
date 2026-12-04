@@ -97,10 +97,6 @@ pub(crate) struct DefaultResolver {
     outcomes: Box<[Outcome]>,
     nodes: Box<[BddNode]>,
     root: BddRef,
-    // The slot of the `AWS::Auth::AccountId` parameter. It is `None` when the rules have no such
-    // parameter.
-    #[cfg(feature = "aws")]
-    account_id_slot: Option<usize>,
     // The params and endpoint of the last resolution, as generated resolvers keep them. A call
     // with equal params gets a clone of that endpoint.
     last: ArcSwap<Option<(BoundEndpointParams, Endpoint)>>,
@@ -111,11 +107,6 @@ impl DefaultResolver {
         bdd: &EndpointBdd,
         parameters: Arc<[RuleParameter]>,
     ) -> Result<Self, LowerError> {
-        // The slot depends only on `parameters`. Find it once here.
-        #[cfg(feature = "aws")]
-        let account_id_slot = parameters
-            .iter()
-            .position(|parameter| parameter.built_in.as_deref() == Some("AWS::Auth::AccountId"));
         let mut slots: HashMap<String, usize> = parameters
             .iter()
             .enumerate()
@@ -207,8 +198,6 @@ impl DefaultResolver {
             outcomes,
             nodes: bdd.bdd().nodes().into(),
             root: bdd.bdd().root(),
-            #[cfg(feature = "aws")]
-            account_id_slot,
             last: ArcSwap::from_pointee(None),
         })
     }
@@ -378,33 +367,64 @@ impl ResolveEndpoint for DefaultResolver {
         EndpointFuture::ready(result)
     }
 
-    // Sets the `AWS::Auth::AccountId` parameter from the account ID of the resolved identity, as
-    // generated resolvers do. The identity holds credentials, so the resolver swaps it out of
-    // `params`, and the endpoint params no longer hold it.
+    // Sets the `AWS::Auth::AccountId` parameter from the resolved identity, as generated resolvers
+    // do.
     #[cfg(feature = "aws")]
     fn finalize_params<'a>(
         &'a self,
         params: &'a mut EndpointResolverParams,
     ) -> Result<(), BoxError> {
-        use aws_credential_types::attributes::AccountId;
-        use aws_smithy_runtime_api::client::identity::Identity;
-        let Some(account_id_slot) = self.account_id_slot else {
-            // The rules have no `AWS::Auth::AccountId` parameter. Leave the identity and the
-            // parameters as they are.
-            return Ok(());
-        };
-        let identity = params
-            .get_property_mut::<Identity>()
-            .map(|identity| std::mem::replace(identity, Identity::new((), None)));
-        let account_id = identity
-            .as_ref()
-            .and_then(|identity| identity.property::<AccountId>());
-        if let (Some(account_id), Some(params)) =
-            (account_id, params.get_mut::<BoundEndpointParams>())
-        {
-            params.values[account_id_slot] =
-                Some(RuleValue::String(account_id.as_str().to_owned().into()));
-        }
+        bind_account_id(params);
+        Ok(())
+    }
+}
+
+// Sets the `AWS::Auth::AccountId` parameter from the account ID of the resolved identity. The
+// identity holds credentials, so this function puts an empty identity in its place in `params`.
+// When the rules have no `AWS::Auth::AccountId` parameter, this function changes nothing.
+#[cfg(feature = "aws")]
+fn bind_account_id(params: &mut EndpointResolverParams) {
+    use aws_credential_types::attributes::AccountId;
+    use aws_smithy_runtime_api::client::identity::Identity;
+    let Some(slot) = params
+        .get::<BoundEndpointParams>()
+        .and_then(|params| params.account_id_slot)
+    else {
+        return;
+    };
+    let identity = params
+        .get_property_mut::<Identity>()
+        .map(|identity| std::mem::replace(identity, Identity::new((), None)));
+    let account_id = identity
+        .as_ref()
+        .and_then(|identity| identity.property::<AccountId>());
+    if let (Some(account_id), Some(params)) = (account_id, params.get_mut::<BoundEndpointParams>())
+    {
+        params.values[slot] = Some(RuleValue::String(account_id.as_str().to_owned().into()));
+    }
+}
+
+// The wrapper around a resolver set by `endpoint_resolver(..)`. `Outer::finalize_params` sets the
+// `AWS::Auth::AccountId` parameter from the resolved identity, so the wrapped resolver can read
+// the account ID. Generated clients wrap a resolver set on their config the same way, in
+// `DowncastParams`.
+#[derive(Debug)]
+pub(crate) struct Outer<R>(pub(crate) R);
+
+impl<R: ResolveEndpoint> ResolveEndpoint for Outer<R> {
+    fn resolve_endpoint<'a>(&'a self, params: &'a EndpointResolverParams) -> EndpointFuture<'a> {
+        self.0.resolve_endpoint(params)
+    }
+
+    // The wrapped resolver's own `finalize_params` runs first, so the wrapped resolver still sees
+    // the identity.
+    fn finalize_params<'a>(
+        &'a self,
+        params: &'a mut EndpointResolverParams,
+    ) -> Result<(), BoxError> {
+        self.0.finalize_params(params)?;
+        #[cfg(feature = "aws")]
+        bind_account_id(params);
         Ok(())
     }
 }

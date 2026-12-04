@@ -23,7 +23,7 @@ mod value;
 pub(crate) use interceptor::EndpointParamsInterceptor;
 pub use params::BoundEndpointParams;
 pub(crate) use params::{EndpointParamsError, RuleParameter};
-pub(crate) use resolver::DefaultResolver;
+pub(crate) use resolver::{DefaultResolver, Outer};
 
 use crate::error::BuildError;
 use aws_smithy_dynamic_client_api::endpoint::EndpointParams;
@@ -223,6 +223,9 @@ impl Storable for EndpointUrl {
 // with the `SDK::Endpoint` built-in gets the URL, as the Smithy rules engine requires. Otherwise,
 // a static endpoint resolver replaces the rules, as `endpoint_url` does in generated smithy-rs
 // clients outside the AWS SDK. Fails when the static endpoint has no scheme or no host.
+//
+// A resolver already in `components` comes from `endpoint_resolver(..)` of the same config. That
+// resolver replaces the URL, as in generated clients, so this function sets no static resolver.
 pub(crate) fn apply_endpoint_url(
     url: String,
     parameters: Option<&[RuleParameter]>,
@@ -235,6 +238,9 @@ pub(crate) fn apply_endpoint_url(
         .any(|parameter| parameter.built_in.as_deref() == Some("SDK::Endpoint"))
     {
         layer.store_put(EndpointUrl(url));
+        return Ok(());
+    }
+    if components.endpoint_resolver().is_some() {
         return Ok(());
     }
     match url.parse::<http_1x::Uri>() {
@@ -565,6 +571,59 @@ mod tests {
                 params.get(&EndpointParam::<String>::new("Region")).unwrap()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_resolver_lets_a_rule_set_with_an_unknown_function_build() {
+        let config = Config::builder().endpoint_resolver(Recorder::default());
+        let (client, sent) = build("smithy.example#Custom", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(vec!["https://recorded.example.com/"], *sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_resolver_replaces_an_endpoint_url() {
+        let config = Config::builder()
+            .endpoint_resolver(Recorder::default())
+            .endpoint_url("http://localhost:4566");
+        let (client, sent) = build("smithy.example#Gauges", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(vec!["https://recorded.example.com/"], *sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_resolver_reads_the_endpoint_url_as_the_sdk_endpoint_built_in() {
+        let recorder = Recorder::default();
+        let recorded = recorder.0.clone();
+        let config = Config::builder()
+            .endpoint_url("https://custom.example.com")
+            .endpoint_resolver(recorder);
+        let (client, _) = build("smithy.example#CustomEndpoint", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        let endpoint = EndpointParam::<String>::new("Endpoint");
+        assert_eq!(
+            Some("https://custom.example.com".to_owned()),
+            recorded.lock().unwrap()[0].get(&endpoint).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_per_call_endpoint_resolver_applies_only_to_that_call() {
+        let (client, sent) = build("smithy.example#Gauges", Config::builder()).unwrap();
+        client
+            .call("GetGauge")
+            .config_override(Config::builder().endpoint_resolver(Recorder::default()))
+            .send()
+            .await
+            .unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(
+            vec![
+                "https://recorded.example.com/",
+                "https://prod.gauges.example.com/"
+            ],
+            *sent.lock().unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1124,7 +1183,7 @@ mod tests {
 
     #[cfg(feature = "aws")]
     mod aws_built_ins {
-        use super::{build, Sent};
+        use super::{build, Recorder, Sent};
         use crate::config::{
             AccountIdEndpointMode, Config, EndpointParam, EndpointParams, Region, UseDualStack,
             UseFips,
@@ -1205,6 +1264,22 @@ mod tests {
             assert_eq!(
                 vec!["https://123456789012.account.example.com/"],
                 *sent.lock().unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn an_endpoint_resolver_gets_the_account_id_from_the_identity() {
+            let recorder = Recorder::default();
+            let recorded = recorder.0.clone();
+            let config = Config::builder()
+                .credentials_provider(with_account_id())
+                .endpoint_resolver(recorder);
+            let (client, _) = client(config);
+            client.call("GetGauge").send().await.unwrap();
+            let account_id = EndpointParam::<String>::new("AccountId");
+            assert_eq!(
+                Some("123456789012".to_owned()),
+                recorded.lock().unwrap()[0].get(&account_id).unwrap()
             );
         }
 

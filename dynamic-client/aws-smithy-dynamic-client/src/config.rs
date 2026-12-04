@@ -23,12 +23,14 @@ pub use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFip
 #[cfg(feature = "aws")]
 pub use aws_types::region::Region;
 
+use crate::endpoint::Outer;
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep};
 use aws_smithy_async::time::{SharedTimeSource, TimeSource};
 use aws_smithy_runtime::client::auth::no_auth::NoAuthRuntimePluginV2;
 use aws_smithy_runtime_api::client::auth::{
     AuthScheme, ResolveAuthSchemeOptions, SharedAuthScheme, SharedAuthSchemeOptionResolver,
 };
+use aws_smithy_runtime_api::client::endpoint::{ResolveEndpoint, SharedEndpointResolver};
 use aws_smithy_runtime_api::client::http::{HttpClient, SharedHttpClient};
 use aws_smithy_runtime_api::client::identity::{
     ResolveCachedIdentity, ResolveIdentity, SharedIdentityCache, SharedIdentityResolver,
@@ -92,6 +94,7 @@ pub struct Builder {
     pub(crate) auth_scheme_resolver: Option<SharedAuthSchemeOptionResolver>,
     pub(crate) auth_scheme_preference: Option<AuthSchemePreference>,
     pub(crate) endpoint_url: Option<EndpointUrl>,
+    pub(crate) endpoint_resolver: Option<SharedEndpointResolver>,
     pub(crate) stalled_stream_protection: Option<StalledStreamProtectionConfig>,
     pub(crate) retry_classifiers: Vec<SharedRetryClassifier>,
     pub(crate) interceptors: Vec<SharedInterceptor>,
@@ -386,6 +389,21 @@ impl Builder {
         self
     }
 
+    /// Sets the endpoint resolver, in place of the resolver made from the service's endpoint
+    /// rules.
+    ///
+    /// The resolver reads the endpoint rule-set parameter values of each call from
+    /// [`BoundEndpointParams`](crate::BoundEndpointParams). The `BoundEndpointParams` docs have an
+    /// example.
+    ///
+    /// An [`endpoint_url`](Self::endpoint_url) does not replace this resolver. When a parameter of
+    /// the rules has the `SDK::Endpoint` endpoint rule-set built-in, the resolver reads the URL as
+    /// that parameter's value.
+    pub fn endpoint_resolver(mut self, endpoint_resolver: impl ResolveEndpoint + 'static) -> Self {
+        self.endpoint_resolver = Some(Outer(endpoint_resolver).into_shared());
+        self
+    }
+
     /// Sets the AWS region.
     #[cfg(feature = "aws")]
     pub fn region(mut self, region: Region) -> Self {
@@ -472,6 +490,7 @@ impl Builder {
                 Some(later) => Some(later.over(self.endpoint_url)),
                 None => self.endpoint_url,
             },
+            endpoint_resolver: later.endpoint_resolver.or(self.endpoint_resolver),
             stalled_stream_protection: later
                 .stalled_stream_protection
                 .or(self.stalled_stream_protection),
@@ -506,6 +525,7 @@ impl Builder {
         components.set_time_source(self.time_source);
         components.set_identity_cache(self.identity_cache);
         components.set_auth_scheme_option_resolver(self.auth_scheme_resolver);
+        components.set_endpoint_resolver(self.endpoint_resolver);
         for retry_classifier in self.retry_classifiers {
             components.push_retry_classifier(retry_classifier);
         }
