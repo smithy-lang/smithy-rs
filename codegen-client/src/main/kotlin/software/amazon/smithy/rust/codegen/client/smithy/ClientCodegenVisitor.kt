@@ -254,7 +254,12 @@ class ClientCodegenVisitor(
                                     shape,
                                 ) == true
                             ) {
-                                BuilderGenerator.renderIntoBuilderMethod(this, symbolProvider, shape)
+                                BuilderGenerator.renderIntoBuilderMethod(
+                                    this,
+                                    symbolProvider,
+                                    shape,
+                                    codegenDecorator.builderCustomizations(codegenContext, emptyList()),
+                                )
                             }
                         }
                     }
@@ -279,6 +284,7 @@ class ClientCodegenVisitor(
                             codegenDecorator.errorImplCustomizations(codegenContext, emptyList()),
                             codegenContext.structSettings(),
                             codegenDecorator.structureCustomizations(codegenContext, emptyList()),
+                            codegenDecorator.builderCustomizations(codegenContext, emptyList()),
                         )
                     errorGenerator::renderStruct to errorGenerator::renderBuilder
                 }
@@ -320,9 +326,16 @@ class ClientCodegenVisitor(
      */
     override fun unionShape(shape: UnionShape) {
         rustCrate.inPrivateModuleWithReexport(privateModule(shape), symbolProvider.toSymbol(shape)) {
-            UnionGenerator(model, symbolProvider, this, shape, renderUnknownVariant = true).render()
+            UnionGenerator(
+                model,
+                symbolProvider,
+                this,
+                shape,
+                renderUnknownVariant = true,
+                customizations = codegenDecorator.unionCustomizations(codegenContext, emptyList()),
+            ).render()
             if (SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)) {
-                SchemaGenerator(codegenContext, this, shape).renderInOwnModule()
+                SchemaGenerator(codegenContext, this, shape, documentV2UnionVariants = true).renderInOwnModule()
             }
         }
         if (shape.isEventStream()) {
