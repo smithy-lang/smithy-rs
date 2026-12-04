@@ -112,6 +112,30 @@ const fn is_built_in_name(name: &[u8]) -> bool {
     parts >= 2 && part_len > 0
 }
 
+// The keys for the AWS endpoint built-ins are the `aws_types` types that generated clients store
+// in the config bag. The endpoint params interceptor loads them from the config bag, as generated
+// interceptors do.
+#[cfg(feature = "aws")]
+mod aws {
+    use super::{Applies, ConfigKey, EndpointBuiltIn};
+    use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
+
+    impl ConfigKey for UseFips {
+        const APPLIES: &'static [Applies] = &[Applies::EndpointBuiltIn(EndpointBuiltIn::USE_FIPS)];
+    }
+
+    impl ConfigKey for UseDualStack {
+        const APPLIES: &'static [Applies] =
+            &[Applies::EndpointBuiltIn(EndpointBuiltIn::USE_DUAL_STACK)];
+    }
+
+    impl ConfigKey for AccountIdEndpointMode {
+        const APPLIES: &'static [Applies] = &[Applies::EndpointBuiltIn(
+            EndpointBuiltIn::ACCOUNT_ID_ENDPOINT_MODE,
+        )];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_built_in_name, EndpointBuiltIn};

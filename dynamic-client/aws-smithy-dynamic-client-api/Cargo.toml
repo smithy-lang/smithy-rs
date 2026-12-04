@@ -9,9 +9,14 @@ license = "Apache-2.0"
 repository = "https://github.com/smithy-lang/smithy-rs"
 rust-version = "1.94.1"
 
+[features]
+# `put` keys for the AWS endpoint built-ins.
+aws = ["dep:aws-types"]
+
 [dependencies]
 aws-smithy-lang = { path = "../../rust-runtime/aws-smithy-lang" }
 aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types" }
+aws-types = { path = "../../aws/rust-runtime/aws-types", optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

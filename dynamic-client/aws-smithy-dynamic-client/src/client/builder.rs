@@ -5,17 +5,18 @@
 
 // The builder for a dynamic client, and the steps of `build()`.
 
-use super::DynamicClient;
+use super::{modeled_sdk_id, DynamicClient};
 use crate::auth::DefaultAuthSchemeResolver;
 use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
+use crate::endpoint::{apply_endpoint_url, RuleParameter, ServiceEndpoints};
 use crate::error::{BuildError, MissingHttpClient};
-use crate::protocol::{detect_protocol, protocol_traits, AWS_QUERY};
-use aws_smithy_lang::endpoint_rules::{EndpointBdd, EndpointRuleSet, Parameters};
+use crate::protocol;
 use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet};
 use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_runtime::client::defaults::{default_plugins, DefaultPluginParams};
+use aws_smithy_runtime::client::orchestrator::AuthSchemeAndEndpointOrchestrationV2;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
 use aws_smithy_runtime_api::client::runtime_components::{
@@ -30,7 +31,7 @@ use aws_smithy_types::config_bag::{ConfigBag, Layer};
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A builder for a [`DynamicClient`].
 #[derive(Clone, Debug, Default)]
@@ -78,8 +79,8 @@ impl DynamicClientBuilder {
     /// config, for example with retries and no sleep implementation, or with no HTTP client.
     pub fn build(self) -> Result<DynamicClient, BuildError> {
         let path = self.model_file.ok_or_else(BuildError::missing_model)?;
-        let behavior_version = self
-            .config
+        let mut config = self.config;
+        let behavior_version = config
             .behavior_version
             .ok_or_else(BuildError::missing_behavior_version)?;
         // TODO(dynamic-client): Also load Smithy IDL. Pick the loader by file extension, `.json` or
@@ -87,95 +88,118 @@ impl DynamicClientBuilder {
         // failure would report an IDL syntax error for a broken JSON file.
         let model = Model::from_json_file(&path)
             .map_err(|source| BuildError::model_load_failed(path, source))?;
-        let service_view = select_service(&model, self.service)?;
-        let service = service_view.id().clone();
+        let service = select_service(&model, self.service)?;
         // A lazy set validates the service's shapes now, and builds each schema on first use.
         let schemas = RuntimeSchemaSet::builder(&model)
-            .for_service(&service)
+            .for_service(service.id())
             .materialization(Materialization::Lazy)
             .build()
             .map_err(BuildError::schema_build_failed)?;
-        let mut config = self.config;
-        let protocol = match config.protocol.take() {
-            Some(protocol) => protocol,
-            None => detect_protocol(&service_view).ok_or_else(|| {
-                BuildError::protocol_not_found(
-                    service.clone(),
-                    protocol_traits(&model, &service_view),
-                )
-            })?,
-        };
-        // An awsQuery request carries the service version as its `Version` parameter.
-        if protocol.protocol_id().to_string() == AWS_QUERY.as_str()
-            && service_view.version().is_none()
-        {
-            return Err(BuildError::missing_service_version(service));
-        }
-        // Without a resolver in the config, each call tries its operation's auth schemes from the
-        // model.
-        config
-            .auth_scheme_resolver
-            .get_or_insert_with(|| DefaultAuthSchemeResolver.into_shared());
         let puts = std::mem::take(&mut config.puts);
-        let auth_schemes = std::mem::take(&mut config.auth_schemes);
-        let ConfigParts {
-            mut layer,
-            mut components,
-            runtime_plugins: user_runtime_plugins,
-        } = config.into_parts("DynamicClientConfig");
-        components.push_config_validator(SharedConfigValidator::base_client_config_fn(
-            validate_http_client,
-        ));
-        layer.store_put(protocol);
-        store_service_facts(&mut layer, &service_view);
-        crate::auth::http::store_service_auth(&service_view, &mut components);
-        #[cfg(feature = "aws")]
-        crate::auth::aws::store_service_auth(&service_view, &mut layer, &mut components);
-        // Pushed after the modeled schemes, so a user's scheme replaces a modeled one with the
-        // same ID.
-        for auth_scheme in auth_schemes {
-            components.push_auth_scheme(auth_scheme);
-        }
-        let mut runtime_plugins =
-            runtime_plugins(components, layer, behavior_version, service.name());
-        if let Some(puts) = puts_plugin(&puts) {
-            runtime_plugins = runtime_plugins.with_client_plugin(puts);
-        }
-        let runtime_plugins = runtime_plugins.with_client_plugins(user_runtime_plugins);
-        // The same check generated clients run when they are created.
-        let mut cfg = ConfigBag::base();
-        let components = runtime_plugins
-            .apply_client_configuration(&mut cfg)
-            .map_err(BuildError::invalid_config)?;
-        components
-            .validate_base_client_config(&cfg)
-            .map_err(BuildError::invalid_config)?;
+        let (mut runtime_plugins, endpoints) =
+            client_plugins(config, behavior_version, &model, &service, &puts)?;
+        let endpoint_parameters = validate(&mut runtime_plugins, service.id(), endpoints)?;
+        let client = DynamicClient::new(schemas, &service, endpoint_parameters, runtime_plugins);
         // Runs after the last step that can fail, so a failed build logs no warning.
-        let unused_keys = Mutex::default();
-        warn_unused_keys(&service_view, &puts, &unused_keys);
-        let mut operations: Vec<ShapeId> = schemas.operation_ids().cloned().collect();
-        operations.sort_by(|a, b| a.name().cmp(b.name()));
-        Ok(DynamicClient {
-            schemas: Arc::new(schemas),
-            operation_plugins: operations.iter().map(|_| OnceLock::new()).collect(),
-            operations: operations.into(),
-            sdk_id: sdk_id(&service_view).into(),
-            unused_keys: Arc::new(unused_keys),
-            runtime_plugins,
-        })
+        warn_unused_keys(
+            &service,
+            client.endpoint_parameters.as_deref(),
+            &puts,
+            &client.unused_keys,
+        );
+        Ok(client)
     }
 }
 
-// Returns the `sdkId` of the service's `aws.api#service` trait, or the service's shape name when
-// the trait is absent. Generated clients use the same service name.
-fn sdk_id(service: &ServiceView<'_>) -> String {
-    service
-        .get_trait(&AWS_API_SERVICE)
-        .and_then(|value| value.as_object())
-        .and_then(|value| value.get("sdkId"))
-        .and_then(|value| value.as_str())
-        .unwrap_or(service.id().name())
-        .to_owned()
+// Returns the client's runtime plugins, in the order generated clients apply them: the default
+// plugins, a plugin for the client's config and the service's model, the `put` values, then the
+// config's own runtime plugins. Also returns the service's endpoint rules.
+fn client_plugins(
+    mut config: config::Builder,
+    behavior_version: BehaviorVersion,
+    model: &Model,
+    service: &ServiceView<'_>,
+    puts: &[Put],
+) -> Result<(RuntimePlugins, Option<ServiceEndpoints>), BuildError> {
+    let protocol = protocol::resolve(config.protocol.take(), model, service)?;
+    // Without a resolver in the config, each call tries its operation's auth schemes from the
+    // model.
+    config
+        .auth_scheme_resolver
+        .get_or_insert_with(|| DefaultAuthSchemeResolver.into_shared());
+    let auth_schemes = std::mem::take(&mut config.auth_schemes);
+    let endpoint_url = config.endpoint_url.take();
+    let ConfigParts {
+        mut layer,
+        mut components,
+        runtime_plugins: config_plugins,
+    } = config.into_parts("DynamicClientConfig");
+    components.push_config_validator(SharedConfigValidator::base_client_config_fn(
+        validate_http_client,
+    ));
+    layer.store_put(protocol);
+    // Each attempt resolves the auth scheme, then the identity, then the endpoint, as in
+    // generated clients. So the endpoint resolver gets the identity's account ID.
+    layer.store_put(AuthSchemeAndEndpointOrchestrationV2);
+    store_service_facts(&mut layer, service);
+    crate::auth::http::store_service_auth(service, &mut components);
+    #[cfg(feature = "aws")]
+    crate::auth::aws::store_service_auth(service, &mut layer, &mut components);
+    // Pushed after the modeled schemes, so a user's scheme replaces a modeled one with the
+    // same ID.
+    for auth_scheme in auth_schemes {
+        components.push_auth_scheme(auth_scheme);
+    }
+    let endpoints = ServiceEndpoints::configure(service)?;
+    if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(service))) {
+        let parameters = endpoints.as_ref().map(|endpoints| &*endpoints.parameters);
+        apply_endpoint_url(url, parameters, &mut layer, &mut components)
+            .map_err(BuildError::invalid_endpoint_url)?;
+    }
+    let mut plugins = RuntimePlugins::new()
+        .with_client_plugins(default_plugins(
+            DefaultPluginParams::new()
+                .with_retry_partition_name(service.id().name().to_owned())
+                .with_behavior_version(behavior_version),
+        ))
+        .with_client_plugin(
+            StaticRuntimePlugin::new()
+                .with_config(layer.freeze())
+                .with_runtime_components(components),
+        );
+    if let Some(puts) = puts_plugin(puts) {
+        plugins = plugins.with_client_plugin(puts);
+    }
+    Ok((plugins.with_client_plugins(config_plugins), endpoints))
+}
+
+// Applies the runtime plugins, then runs the checks generated clients run when they are created.
+// Then runs the endpoint checks. Adds the default endpoint resolver to `runtime_plugins` when the
+// service's rules make one, and returns the parameters of the endpoint rules.
+fn validate(
+    runtime_plugins: &mut RuntimePlugins,
+    service: &ShapeId,
+    endpoints: Option<ServiceEndpoints>,
+) -> Result<Option<Arc<[RuleParameter]>>, BuildError> {
+    let mut cfg = ConfigBag::base();
+    let mut components = runtime_plugins
+        .apply_client_configuration(&mut cfg)
+        .map_err(BuildError::invalid_config)?;
+    components
+        .validate_base_client_config(&cfg)
+        .map_err(BuildError::invalid_config)?;
+    let Some(mut endpoints) = endpoints else {
+        return Ok(None);
+    };
+    let resolver = endpoints.install_resolver(service, &mut components)?;
+    endpoints.validate(service, &components, &cfg)?;
+    if let Some(resolver) = resolver {
+        let resolver = RuntimeComponentsBuilder::new("DynamicEndpointResolver")
+            .with_endpoint_resolver(Some(resolver));
+        *runtime_plugins = std::mem::take(runtime_plugins)
+            .with_client_plugin(StaticRuntimePlugin::new().with_runtime_components(resolver));
+    }
+    Ok(Some(endpoints.parameters))
 }
 
 // Logs one warning for each key set by `put` that the service never uses. Whether the service
@@ -183,6 +207,7 @@ fn sdk_id(service: &ServiceView<'_>) -> String {
 // the service again.
 pub(crate) fn warn_unused_keys(
     service: &ServiceView<'_>,
+    endpoint_parameters: Option<&[RuleParameter]>,
     keys: &[Put],
     unused: &Mutex<HashMap<TypeId, bool>>,
 ) {
@@ -193,7 +218,7 @@ pub(crate) fn warn_unused_keys(
         .cloned()
         .collect();
     if !new.is_empty() {
-        let names = unused_keys(service, &new);
+        let names = unused_keys(service, endpoint_parameters, &new);
         for key in new {
             unused.insert(key.type_id, names.contains(&key.name));
         }
@@ -213,7 +238,11 @@ pub(crate) fn warn_unused_keys(
 
 // Returns the type names of the keys set by `put` that the service never uses, each once. A key
 // is used when any of its `APPLIES` conditions holds, or when it has none.
-fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
+fn unused_keys(
+    service: &ServiceView<'_>,
+    endpoint_parameters: Option<&[RuleParameter]>,
+    keys: &[Put],
+) -> Vec<&'static str> {
     if keys.is_empty() {
         return Vec::new();
     }
@@ -242,14 +271,7 @@ fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
             _ => None,
         })
         .collect();
-    // TODO(dynamic-client): Read the parameters from the one `EndpointBdd` that endpoint
-    // resolution uses, once `build()` builds it. A service with only `@endpointRuleSet` gets its
-    // BDD from `EndpointRuleSet::compile`, so the rule-tree form goes away here too.
-    let missing_built_ins = if wanted_built_ins.is_empty() {
-        Some(wanted_built_ins)
-    } else {
-        missing_built_ins(service, wanted_built_ins)
-    };
+    let missing_built_ins = missing_built_ins(endpoint_parameters, wanted_built_ins);
     let mut seen = HashSet::new();
     keys.iter()
         .filter(|key| seen.insert(key.type_id))
@@ -257,9 +279,9 @@ fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
             !key.applies.is_empty()
                 && !key.applies.iter().any(|applies| match applies {
                     Applies::Trait(id) => !missing_traits.contains(id),
-                    Applies::EndpointBuiltIn(built_in) => missing_built_ins
-                        .as_ref()
-                        .is_none_or(|missing| !missing.contains(built_in.as_str())),
+                    Applies::EndpointBuiltIn(built_in) => {
+                        !missing_built_ins.contains(built_in.as_str())
+                    }
                     // A condition added later is treated as holding, so it never warns.
                     _ => true,
                 })
@@ -269,28 +291,19 @@ fn unused_keys(service: &ServiceView<'_>, keys: &[Put]) -> Vec<&'static str> {
 }
 
 // Returns the names in `wanted` that no parameter of the service's endpoint rules declares as its
-// `builtIn`. The BDD form is read first, then the rule-tree form. Returns `None` when the rules
-// fail to decode, so no built-in key is reported. Decode errors are reported by endpoint
-// resolution.
+// `builtIn`. A service with no rules declares none.
 fn missing_built_ins<'k>(
-    service: &ServiceView<'_>,
+    endpoint_parameters: Option<&[RuleParameter]>,
     mut wanted: HashSet<&'k str>,
-) -> Option<HashSet<&'k str>> {
-    let mut remove_declared = |parameters: &Parameters| {
-        for built_in in parameters
-            .iter()
-            .filter_map(|parameter| parameter.built_in())
-        {
-            wanted.remove(built_in);
-        }
-    };
-    let traits = service.traits();
-    if let Some(bdd) = traits.get_as::<EndpointBdd>().ok()? {
-        remove_declared(bdd.parameters());
-    } else if let Some(rule_set) = traits.get_as::<EndpointRuleSet>().ok()? {
-        remove_declared(rule_set.parameters());
+) -> HashSet<&'k str> {
+    for built_in in endpoint_parameters
+        .into_iter()
+        .flatten()
+        .filter_map(|parameter| parameter.built_in.as_deref())
+    {
+        wanted.remove(built_in);
     }
-    Some(wanted)
+    wanted
 }
 
 // Fails when no HTTP client is set after every plugin is applied. A generated client finds a
@@ -327,28 +340,7 @@ fn store_service_facts(layer: &mut Layer, service: &ServiceView<'_>) {
     }
 }
 
-// The default plugins, then a plugin for the client's config, as generated clients build them.
-fn runtime_plugins(
-    components: RuntimeComponentsBuilder,
-    layer: Layer,
-    behavior_version: BehaviorVersion,
-    service_name: &str,
-) -> RuntimePlugins {
-    RuntimePlugins::new()
-        .with_client_plugins(default_plugins(
-            DefaultPluginParams::new()
-                .with_retry_partition_name(service_name.to_owned())
-                .with_behavior_version(behavior_version),
-        ))
-        .with_client_plugin(
-            StaticRuntimePlugin::new()
-                .with_config(layer.freeze())
-                .with_runtime_components(components),
-        )
-}
-
 const XML_NAMESPACE: ShapeId = ShapeId::from_static("smithy.api#xmlNamespace");
-const AWS_API_SERVICE: ShapeId = ShapeId::from_static("aws.api#service");
 
 // Picks the service specified by the builder, or the model's only service. A specified service
 // is looked up by ID, so only the default case walks the model's shapes.
@@ -403,7 +395,7 @@ mod tests {
     use aws_smithy_runtime_api::client::runtime_components::{
         RuntimeComponents, RuntimeComponentsBuilder,
     };
-    use aws_smithy_runtime_api::client::runtime_plugin::RuntimePlugin;
+    use aws_smithy_runtime_api::client::runtime_plugin::{RuntimePlugin, StaticRuntimePlugin};
     use aws_smithy_schema::protocol::{
         ServiceShapeName, ServiceShapeNamespace, ServiceVersion, ServiceXmlNamespace,
     };
@@ -435,6 +427,22 @@ mod tests {
                 .http_client(NeverClient::new())
                 .sleep_impl(sleep),
         )
+    }
+
+    // A builder for DynamoDB, with an endpoint resolver of its own. Without the `aws` feature,
+    // the client can't evaluate DynamoDB's endpoint rules, and `build()` fails without one.
+    fn dynamodb() -> super::DynamicClientBuilder {
+        use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
+        let endpoint = StaticRuntimePlugin::new().with_runtime_components(
+            RuntimeComponentsBuilder::new("TestEndpoint").with_endpoint_resolver(Some(
+                StaticUriEndpointResolver::uri("https://example.com"),
+            )),
+        );
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../aws/sdk/aws-models/dynamodb.json");
+        builder()
+            .model_file(path)
+            .config(Config::builder().runtime_plugin(endpoint))
     }
 
     fn build_error(file: &str, service: Option<&str>) -> BuildError {
@@ -504,9 +512,7 @@ mod tests {
 
     #[test]
     fn builds_schemas_lazily_for_dynamodb() {
-        let dynamodb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../aws/sdk/aws-models/dynamodb.json");
-        let client = builder().model_file(dynamodb).build().unwrap();
+        let client = dynamodb().build().unwrap();
         assert_eq!(Materialization::Lazy, client.schemas.materialization());
         assert_eq!(
             "com.amazonaws.dynamodb#DynamoDB_20120810",
@@ -545,9 +551,7 @@ mod tests {
 
     #[test]
     fn detects_the_protocol_from_the_service_trait() {
-        let dynamodb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../aws/sdk/aws-models/dynamodb.json");
-        let client = builder().model_file(dynamodb).build().unwrap();
+        let client = dynamodb().build().unwrap();
         assert_eq!("aws.protocols#awsJson1_0", client.protocol_id());
     }
 
@@ -994,7 +998,9 @@ mod tests {
         let model = Model::from_json_file(model(name)).unwrap();
         let service = model.services().next().unwrap();
         let keys = crate::config::Builder::from(config).puts;
-        super::unused_keys(&service, &keys)
+        let rules = crate::endpoint::ServiceEndpoints::configure(&service).unwrap();
+        let parameters = rules.map(|rules| rules.parameters);
+        super::unused_keys(&service, parameters.as_deref(), &keys)
     }
 
     #[test]
@@ -1032,7 +1038,9 @@ mod tests {
         let model = Model::from_json_file(model("endpoint-rules.json")).unwrap();
         let service = model.services().next().unwrap();
         let wanted = HashSet::from(["AWS::UseFIPS"]);
-        let missing = super::missing_built_ins(&service, wanted).expect("the rules decode");
+        let rules = crate::endpoint::ServiceEndpoints::configure(&service).unwrap();
+        let parameters = rules.map(|rules| rules.parameters);
+        let missing = super::missing_built_ins(parameters.as_deref(), wanted);
         assert!(missing.is_empty());
         let config = Config::builder().put(AppendKey(1)).build();
         assert!(unused("endpoint-rules.json", config).is_empty());

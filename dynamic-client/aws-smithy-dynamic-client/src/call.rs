@@ -96,7 +96,9 @@ impl CallBuilder {
             .clone()
             .with_operation_plugin(client.operation_plugin(index));
         if let Some(config) = self.config_override {
-            for plugin in per_call_plugins(&client, config) {
+            for plugin in
+                per_call_plugins(&client, config).map_err(SdkError::construction_failure)?
+            {
                 runtime_plugins = runtime_plugins.with_operation_plugin(plugin);
             }
         }

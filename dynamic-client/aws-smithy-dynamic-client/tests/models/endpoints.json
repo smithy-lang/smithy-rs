@@ -1,0 +1,696 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "smithy.example#Gauges": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Stage": {
+                            "type": "string",
+                            "required": true,
+                            "default": "prod"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://{Stage}.gauges.example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#Partitioned": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "aws.partition",
+                                    "argv": [
+                                        "us-west-2"
+                                    ],
+                                    "assign": "partition"
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://gauges.{partition#dnsSuffix}"
+                            }
+                        },
+                        {
+                            "type": "error",
+                            "conditions": [],
+                            "error": "no partition"
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetGauge": {
+            "type": "operation"
+        },
+        "smithy.example#Bound": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetWidget"
+                },
+                {
+                    "target": "smithy.example#GetCount"
+                },
+                {
+                    "target": "smithy.example#GetBucket"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Region": {
+                            "type": "string",
+                            "builtIn": "AWS::Region"
+                        },
+                        "Stage": {
+                            "type": "string",
+                            "required": true,
+                            "default": "prod"
+                        },
+                        "Name": {
+                            "type": "string"
+                        },
+                        "Accelerate": {
+                            "type": "boolean",
+                            "required": true,
+                            "default": false
+                        },
+                        "Flag": {
+                            "type": "string",
+                            "builtIn": "Example::Flag"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "Accelerate"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://accelerate.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Flag"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{Flag}.flag.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Name"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Region"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{Name}.{Stage}.{Region}.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Name"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{Name}.{Stage}.example.com"
+                            }
+                        },
+                        {
+                            "type": "error",
+                            "conditions": [],
+                            "error": "no name"
+                        }
+                    ]
+                },
+                "smithy.rules#clientContextParams": {
+                    "Accelerate": {
+                        "type": "boolean"
+                    }
+                }
+            }
+        },
+        "smithy.example#GetWidget": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetWidgetInput"
+            },
+            "traits": {
+                "smithy.rules#staticContextParams": {
+                    "Stage": {
+                        "value": "beta"
+                    },
+                    "Name": {
+                        "value": "static"
+                    }
+                }
+            }
+        },
+        "smithy.example#GetWidgetInput": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.rules#contextParam": {
+                            "name": "Name"
+                        }
+                    }
+                },
+                "other": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.rules#contextParam": {
+                            "name": "Missing"
+                        }
+                    }
+                }
+            }
+        },
+        "smithy.example#GetCount": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetCountInput"
+            },
+            "traits": {
+                "smithy.rules#staticContextParams": {
+                    "Name": {
+                        "value": "static"
+                    }
+                }
+            }
+        },
+        "smithy.example#GetCountInput": {
+            "type": "structure",
+            "members": {
+                "count": {
+                    "target": "smithy.api#Integer",
+                    "traits": {
+                        "smithy.rules#contextParam": {
+                            "name": "Name"
+                        }
+                    }
+                }
+            }
+        },
+        "smithy.example#AwsBuiltIns": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gauges"
+                },
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "UseFIPS": {
+                            "type": "boolean",
+                            "builtIn": "AWS::UseFIPS",
+                            "required": true,
+                            "default": false
+                        },
+                        "UseDualStack": {
+                            "type": "boolean",
+                            "builtIn": "AWS::UseDualStack",
+                            "required": true,
+                            "default": false
+                        },
+                        "AccountIdEndpointMode": {
+                            "type": "string",
+                            "builtIn": "AWS::Auth::AccountIdEndpointMode"
+                        },
+                        "AccountId": {
+                            "type": "string",
+                            "builtIn": "AWS::Auth::AccountId"
+                        },
+                        "Endpoint": {
+                            "type": "string",
+                            "builtIn": "SDK::Endpoint"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Endpoint"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "{Endpoint}/rules"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountId"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountIdEndpointMode"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "not",
+                                    "argv": [
+                                        {
+                                            "fn": "stringEquals",
+                                            "argv": [
+                                                {
+                                                    "ref": "AccountIdEndpointMode"
+                                                },
+                                                "disabled"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{AccountId}.account.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseFIPS"
+                                        },
+                                        true
+                                    ]
+                                },
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseDualStack"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://fips.dualstack.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseFIPS"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://fips.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "booleanEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "UseDualStack"
+                                        },
+                                        true
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://dualstack.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountIdEndpointMode"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fn": "stringEquals",
+                                    "argv": [
+                                        {
+                                            "ref": "AccountIdEndpointMode"
+                                        },
+                                        "required"
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{AccountIdEndpointMode}.mode.example.com"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://plain.example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "aws.auth#sigv4": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#trait": {
+                    "selector": "service"
+                },
+                "smithy.api#authDefinition": {}
+            }
+        },
+        "smithy.example#Unruled": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "smithy.example#CustomEndpoint": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Endpoint": {
+                            "type": "string",
+                            "builtIn": "SDK::Endpoint"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Endpoint"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "{Endpoint}/rules"
+                            }
+                        },
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://default.example.com"
+                            }
+                        }
+                    ]
+                },
+                "aws.api#service": {
+                    "sdkId": "Custom Endpoint"
+                }
+            }
+        },
+        "smithy.example#Prefixed": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetData"
+                },
+                {
+                    "target": "smithy.example#GetNamed"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Stage": {
+                            "type": "string",
+                            "required": true,
+                            "default": "prod"
+                        }
+                    },
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [],
+                            "endpoint": {
+                                "url": "https://{Stage}.gauges.example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetData": {
+            "type": "operation",
+            "traits": {
+                "smithy.api#endpoint": {
+                    "hostPrefix": "data."
+                }
+            }
+        },
+        "smithy.example#GetNamed": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetNamedInput"
+            },
+            "traits": {
+                "smithy.api#endpoint": {
+                    "hostPrefix": "{name}-api."
+                }
+            }
+        },
+        "smithy.example#GetNamedInput": {
+            "type": "structure",
+            "members": {
+                "name": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#hostLabel": {}
+                    }
+                }
+            }
+        },
+        "smithy.example#Custom": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "example.lookup",
+                                    "argv": [
+                                        "x"
+                                    ],
+                                    "assign": "host"
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://{host}"
+                            }
+                        },
+                        {
+                            "type": "error",
+                            "conditions": [],
+                            "error": "no host"
+                        }
+                    ]
+                }
+            }
+        },
+        "smithy.example#GetBucket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#GetBucketInput"
+            }
+        },
+        "smithy.example#GetBucketInput": {
+            "type": "structure",
+            "members": {
+                "bucket": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.rules#contextParam": {
+                            "name": "Name"
+                        }
+                    }
+                }
+            }
+        },
+        "smithy.example#BadRules": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetGauge"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {},
+                    "rules": [
+                        {
+                            "type": "endpoint",
+                            "conditions": [
+                                {
+                                    "fn": "isSet",
+                                    "argv": [
+                                        {
+                                            "ref": "Missing"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "endpoint": {
+                                "url": "https://example.com"
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    }
+}

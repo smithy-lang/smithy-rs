@@ -67,6 +67,8 @@ pub struct DynamicClient {
     // Whether the service never uses each config key set by `put`, keyed by the key's type.
     // Each key is looked up on its first use, at `build()` or in a call's config override.
     pub(crate) unused_keys: Arc<Mutex<HashMap<TypeId, bool>>>,
+    // The parameters of the service's endpoint rules. `None` when the service has no rules.
+    pub(crate) endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
     // The default plugins, then the plugin for the client's config, in the order generated
     // clients apply them. The protocol and the service facts are stored in the config plugin's
     // layer.
@@ -77,6 +79,26 @@ impl DynamicClient {
     /// Returns a builder for a dynamic client.
     pub fn builder() -> DynamicClientBuilder {
         DynamicClientBuilder::default()
+    }
+
+    // Creates the client of `service`, and sorts the client's operations by shape name.
+    pub(crate) fn new(
+        schemas: RuntimeSchemaSet,
+        service: &ServiceView<'_>,
+        endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
+        runtime_plugins: RuntimePlugins,
+    ) -> Self {
+        let mut operations: Vec<ShapeId> = schemas.operation_ids().cloned().collect();
+        operations.sort_by(|a, b| a.name().cmp(b.name()));
+        Self {
+            schemas: Arc::new(schemas),
+            operation_plugins: operations.iter().map(|_| OnceLock::new()).collect(),
+            operations: operations.into(),
+            sdk_id: sdk_id(service).into(),
+            unused_keys: Arc::default(),
+            endpoint_parameters,
+            runtime_plugins,
+        }
     }
 
     /// Returns a call to the operation with the shape name `operation`, such as `"GetForecast"`.
@@ -216,4 +238,23 @@ impl DynamicClient {
             .protocol_id()
             .to_string()
     }
+}
+
+const AWS_API_SERVICE: ShapeId = ShapeId::from_static("aws.api#service");
+
+// Returns the `sdkId` of the service's `aws.api#service` trait, or the service's shape name when
+// the trait is absent. Generated clients use the same service name.
+fn sdk_id(service: &ServiceView<'_>) -> String {
+    modeled_sdk_id(service)
+        .unwrap_or(service.id().name())
+        .to_owned()
+}
+
+// Returns the `sdkId` of the service's `aws.api#service` trait, or `None` when the trait is absent.
+pub(crate) fn modeled_sdk_id<'a>(service: &ServiceView<'a>) -> Option<&'a str> {
+    service
+        .get_trait(&AWS_API_SERVICE)
+        .and_then(|value| value.as_object())
+        .and_then(|value| value.get("sdkId"))
+        .and_then(|value| value.as_str())
 }

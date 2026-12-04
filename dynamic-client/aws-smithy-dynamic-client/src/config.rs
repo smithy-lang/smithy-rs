@@ -6,6 +6,9 @@
 //! Configuration for a dynamic client.
 
 pub use aws_smithy_dynamic_client_api::config_key::{Applies, ConfigKey, EndpointBuiltIn};
+pub use aws_smithy_dynamic_client_api::endpoint::{
+    EndpointParam, EndpointParamValue, EndpointParams, ParamValue,
+};
 
 pub use crate::auth::AuthSchemeParams;
 pub use aws_smithy_runtime::client::identity::IdentityCache;
@@ -16,14 +19,18 @@ pub use aws_smithy_runtime_api::client::stalled_stream_protection::StalledStream
 pub use aws_smithy_types::retry::RetryConfig;
 pub use aws_smithy_types::timeout::TimeoutConfig;
 #[cfg(feature = "aws")]
+pub use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
+#[cfg(feature = "aws")]
 pub use aws_types::region::Region;
 
+use crate::endpoint::Outer;
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep};
 use aws_smithy_async::time::{SharedTimeSource, TimeSource};
 use aws_smithy_runtime::client::auth::no_auth::NoAuthRuntimePluginV2;
 use aws_smithy_runtime_api::client::auth::{
     AuthScheme, ResolveAuthSchemeOptions, SharedAuthScheme, SharedAuthSchemeOptionResolver,
 };
+use aws_smithy_runtime_api::client::endpoint::{ResolveEndpoint, SharedEndpointResolver};
 use aws_smithy_runtime_api::client::http::{HttpClient, SharedHttpClient};
 use aws_smithy_runtime_api::client::identity::{
     ResolveCachedIdentity, ResolveIdentity, SharedIdentityCache, SharedIdentityResolver,
@@ -86,6 +93,8 @@ pub struct Builder {
     pub(crate) auth_schemes: Vec<SharedAuthScheme>,
     pub(crate) auth_scheme_resolver: Option<SharedAuthSchemeOptionResolver>,
     pub(crate) auth_scheme_preference: Option<AuthSchemePreference>,
+    pub(crate) endpoint_url: Option<EndpointUrl>,
+    pub(crate) endpoint_resolver: Option<SharedEndpointResolver>,
     pub(crate) stalled_stream_protection: Option<StalledStreamProtectionConfig>,
     pub(crate) retry_classifiers: Vec<SharedRetryClassifier>,
     pub(crate) interceptors: Vec<SharedInterceptor>,
@@ -365,6 +374,36 @@ impl Builder {
         self
     }
 
+    /// Sets the endpoint URL to send requests to.
+    ///
+    /// A parameter of the endpoint rules with the `SDK::Endpoint` built-in gets the URL as its
+    /// value, as the Smithy rules engine requires. The rules then run with that value, so they
+    /// can add a host prefix or a path. Otherwise, the URL replaces the endpoint rules, and every
+    /// request goes to it.
+    ///
+    /// [`build()`](crate::client::DynamicClientBuilder::build) fails when the URL replaces the
+    /// rules and has no scheme or no host. A per-call URL with the same problem fails the call
+    /// before it sends.
+    pub fn endpoint_url(mut self, endpoint_url: impl Into<String>) -> Self {
+        self.endpoint_url = Some(EndpointUrl::Set(endpoint_url.into()));
+        self
+    }
+
+    /// Sets the endpoint resolver, in place of the resolver made from the service's endpoint
+    /// rules.
+    ///
+    /// The resolver reads the endpoint rule-set parameter values of each call from
+    /// [`BoundEndpointParams`](crate::BoundEndpointParams). The `BoundEndpointParams` docs have an
+    /// example.
+    ///
+    /// An [`endpoint_url`](Self::endpoint_url) does not replace this resolver. When a parameter of
+    /// the rules has the `SDK::Endpoint` endpoint rule-set built-in, the resolver reads the URL as
+    /// that parameter's value.
+    pub fn endpoint_resolver(mut self, endpoint_resolver: impl ResolveEndpoint + 'static) -> Self {
+        self.endpoint_resolver = Some(Outer(endpoint_resolver).into_shared());
+        self
+    }
+
     /// Sets the AWS region.
     #[cfg(feature = "aws")]
     pub fn region(mut self, region: Region) -> Self {
@@ -447,6 +486,11 @@ impl Builder {
             auth_schemes: self.auth_schemes,
             auth_scheme_resolver: later.auth_scheme_resolver.or(self.auth_scheme_resolver),
             auth_scheme_preference: later.auth_scheme_preference.or(self.auth_scheme_preference),
+            endpoint_url: match later.endpoint_url {
+                Some(later) => Some(later.over(self.endpoint_url)),
+                None => self.endpoint_url,
+            },
+            endpoint_resolver: later.endpoint_resolver.or(self.endpoint_resolver),
             stalled_stream_protection: later
                 .stalled_stream_protection
                 .or(self.stalled_stream_protection),
@@ -481,6 +525,7 @@ impl Builder {
         components.set_time_source(self.time_source);
         components.set_identity_cache(self.identity_cache);
         components.set_auth_scheme_option_resolver(self.auth_scheme_resolver);
+        components.set_endpoint_resolver(self.endpoint_resolver);
         for retry_classifier in self.retry_classifiers {
             components.push_retry_classifier(retry_classifier);
         }
@@ -583,6 +628,76 @@ impl fmt::Debug for Put {
     }
 }
 
+// Where the endpoint URL of a config comes from. An `SdkConfig` URL depends on the service, so the
+// client resolves it once the client knows the service.
+#[derive(Clone, Debug)]
+pub(crate) enum EndpointUrl {
+    // Set by `endpoint_url(..)`.
+    Set(String),
+    // From an `SdkConfig`. Its service config loader can hold a URL for each service, from the
+    // environment or the profile. `earlier` is the URL of the config this one is layered over.
+    // The client uses it when the `SdkConfig` has no URL for the service.
+    #[cfg(feature = "aws")]
+    FromSdkConfig {
+        sdk_config: Box<SdkConfig>,
+        earlier: Option<Box<EndpointUrl>>,
+    },
+}
+
+impl EndpointUrl {
+    // Layers `self` over `_earlier`, the URL of an earlier config.
+    fn over(self, _earlier: Option<EndpointUrl>) -> Self {
+        match self {
+            EndpointUrl::Set(url) => EndpointUrl::Set(url),
+            #[cfg(feature = "aws")]
+            EndpointUrl::FromSdkConfig {
+                sdk_config,
+                earlier,
+            } => EndpointUrl::FromSdkConfig {
+                sdk_config,
+                earlier: match earlier {
+                    Some(earlier) => Some(Box::new(earlier.over(_earlier))),
+                    None => _earlier.map(Box::new),
+                },
+            },
+        }
+    }
+
+    // Returns the URL for the service with `_sdk_id`, the `sdkId` of the service's
+    // `@aws.api#service` trait. An `SdkConfig` URL set in code wins. A URL for the service comes
+    // next, then the `SdkConfig`'s shared URL. Generated clients pick the URL in the same order.
+    // Without any of them, the URL of the earlier config wins.
+    pub(crate) fn resolve(self, _sdk_id: Option<&str>) -> Option<String> {
+        match self {
+            EndpointUrl::Set(url) => Some(url),
+            #[cfg(feature = "aws")]
+            EndpointUrl::FromSdkConfig {
+                sdk_config,
+                earlier,
+            } => {
+                let shared = sdk_config.endpoint_url().map(str::to_owned);
+                let earlier = || earlier.and_then(|earlier| earlier.resolve(_sdk_id));
+                if sdk_config.get_origin("endpoint_url").is_client_config() {
+                    return shared.or_else(earlier);
+                }
+                let key = |sdk_id| {
+                    aws_types::service_config::ServiceConfigKey::builder()
+                        .service_id(sdk_id)
+                        .env("AWS_ENDPOINT_URL")
+                        .profile("endpoint_url")
+                        .build()
+                        .expect("every field is set")
+                };
+                _sdk_id
+                    .zip(sdk_config.service_config())
+                    .and_then(|(sdk_id, service_config)| service_config.load_config(key(sdk_id)))
+                    .or(shared)
+                    .or_else(earlier)
+            }
+        }
+    }
+}
+
 // How `put` stores a key: `StoreReplace` keys with `store_put`, and `StoreAppend` keys with
 // `store_append`. The trait is sealed, so new store kinds can be added without a breaking change.
 mod sealed {
@@ -624,8 +739,8 @@ impl From<Config> for Builder {
 /// sets win.
 #[cfg(feature = "aws")]
 impl From<&SdkConfig> for Builder {
-    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `endpoint_url`,
-    // `use_fips`, `use_dual_stack`, and `app_name`, when the config gets setters for them.
+    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `app_name`, when the
+    // config gets setters for them.
     fn from(sdk_config: &SdkConfig) -> Self {
         let builder = Builder {
             behavior_version: sdk_config.behavior_version(),
@@ -638,14 +753,30 @@ impl From<&SdkConfig> for Builder {
             identity_cache: sdk_config.identity_cache(),
             stalled_stream_protection: sdk_config.stalled_stream_protection(),
             auth_scheme_preference: sdk_config.auth_scheme_preference().cloned(),
+            endpoint_url: (sdk_config.endpoint_url().is_some()
+                || sdk_config.service_config().is_some())
+            .then(|| EndpointUrl::FromSdkConfig {
+                sdk_config: Box::new(sdk_config.clone()),
+                earlier: None,
+            }),
             region: sdk_config.region().cloned(),
             sigv4a_signing_region_set: sdk_config.sigv4a_signing_region_set().cloned(),
             disable_clock_skew_correction: sdk_config.disable_clock_skew_correction(),
             ..Default::default()
         };
-        match sdk_config.credentials_provider() {
+        let mut builder = match sdk_config.credentials_provider() {
             Some(credentials_provider) => builder.credentials_provider(credentials_provider),
             None => builder,
+        };
+        if let Some(use_fips) = sdk_config.use_fips() {
+            builder = builder.put(UseFips(use_fips));
         }
+        if let Some(use_dual_stack) = sdk_config.use_dual_stack() {
+            builder = builder.put(UseDualStack(use_dual_stack));
+        }
+        if let Some(mode) = sdk_config.account_id_endpoint_mode() {
+            builder = builder.put(mode.clone());
+        }
+        builder
     }
 }

@@ -4,8 +4,9 @@
  */
 
 use crate::auth;
-use crate::client::warn_unused_keys;
+use crate::client::{modeled_sdk_id, warn_unused_keys};
 use crate::config::{self, puts_plugin, ConfigParts};
+use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
 use crate::serde::{DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
@@ -17,8 +18,8 @@ use aws_smithy_runtime::client::retries::classifiers::{
     ModeledAsRetryableClassifier, TransientErrorClassifier,
 };
 use aws_smithy_runtime_api::client::auth::{AuthSchemeOptionResolverParams, SharedAuthScheme};
-use aws_smithy_runtime_api::client::endpoint::EndpointResolverParams;
 use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
+use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
 use aws_smithy_runtime_api::client::orchestrator::Metadata;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
 use aws_smithy_runtime_api::client::runtime_plugin::{SharedRuntimePlugin, StaticRuntimePlugin};
@@ -51,9 +52,10 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     #[cfg(feature = "aws")]
     auth::aws::store_operation_auth(&operation_view, auth_params.auth_schemes(), &mut layer);
     layer.store_put(AuthSchemeOptionResolverParams::new(auth_params));
-    // TODO(dynamic-client): Resolve the endpoint from the model's endpoint rules.
-    layer.store_put(EndpointResolverParams::new(()));
     let components = RuntimeComponentsBuilder::new("DynamicOperation")
+        .with_interceptor(SharedInterceptor::permanent(
+            EndpointParamsInterceptor::new(client.endpoint_parameters.clone(), &operation_view),
+        ))
         .with_retry_classifier(TransientErrorClassifier::<DynamicOperationError>::new())
         .with_retry_classifier(ModeledAsRetryableClassifier::<DynamicOperationError>::new())
         .with_auth_scheme(SharedAuthScheme::new(NoAuthScheme::new()))
@@ -76,18 +78,29 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
 
 // Returns the plugins of a per-call config override, in the order generated clients apply them.
 // The override's runtime plugins come first, then a plugin for the override's config. The
-// values set by `put` come last.
+// values set by `put` come last. Fails on an invalid `endpoint_url`.
 pub(super) fn per_call_plugins(
     client: &DynamicClient,
     mut config_override: config::Builder,
-) -> Vec<SharedRuntimePlugin> {
+) -> Result<Vec<SharedRuntimePlugin>, InvalidEndpointUrl> {
     let puts = std::mem::take(&mut config_override.puts);
-    warn_unused_keys(&client.service_view(), &puts, &client.unused_keys);
+    let endpoint_url = config_override.endpoint_url.take();
+    warn_unused_keys(
+        &client.service_view(),
+        client.endpoint_parameters.as_deref(),
+        &puts,
+        &client.unused_keys,
+    );
     let ConfigParts {
-        layer,
+        mut layer,
         mut components,
         runtime_plugins: mut plugins,
     } = config_override.into_parts("DynamicConfigOverride");
+    let service = client.service_view();
+    if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(&service))) {
+        let parameters = client.endpoint_parameters.as_deref();
+        apply_endpoint_url(url, parameters, &mut layer, &mut components)?;
+    }
     // An override with its own identity resolver gets a short-lived identity cache, so the
     // client's cache gains no partition for it. A plain lazy cache is enough, even for AWS. A
     // per-call identity lives only as long as the call, so it needs no static stability cache.
@@ -100,5 +113,5 @@ pub(super) fn per_call_plugins(
             .with_runtime_components(components),
     ));
     plugins.extend(puts_plugin(&puts).map(SharedRuntimePlugin::new));
-    plugins
+    Ok(plugins)
 }

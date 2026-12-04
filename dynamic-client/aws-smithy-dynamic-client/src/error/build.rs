@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use crate::endpoint::{EndpointParamsError, InvalidEndpointUrl};
 use aws_smithy_lang::runtime_schema::SchemaBuildError;
 use aws_smithy_lang::{LoadError, ShapeId};
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -44,6 +45,21 @@ pub(crate) enum BuildErrorKind {
     },
     InvalidConfig {
         source: BoxError,
+    },
+    InvalidEndpointRules {
+        service: ShapeId,
+        source: BoxError,
+    },
+    UnknownEndpointFunction {
+        service: ShapeId,
+        function: String,
+    },
+    InvalidEndpointParam {
+        service: ShapeId,
+        source: EndpointParamsError,
+    },
+    InvalidEndpointUrl {
+        source: InvalidEndpointUrl,
     },
 }
 
@@ -105,6 +121,30 @@ impl BuildError {
     pub(crate) fn invalid_config(source: BoxError) -> Self {
         Self {
             kind: BuildErrorKind::InvalidConfig { source },
+        }
+    }
+
+    pub(crate) fn invalid_endpoint_rules(service: ShapeId, source: BoxError) -> Self {
+        Self {
+            kind: BuildErrorKind::InvalidEndpointRules { service, source },
+        }
+    }
+
+    pub(crate) fn unknown_endpoint_function(service: ShapeId, function: String) -> Self {
+        Self {
+            kind: BuildErrorKind::UnknownEndpointFunction { service, function },
+        }
+    }
+
+    pub(crate) fn invalid_endpoint_param(service: ShapeId, source: EndpointParamsError) -> Self {
+        Self {
+            kind: BuildErrorKind::InvalidEndpointParam { service, source },
+        }
+    }
+
+    pub(crate) fn invalid_endpoint_url(source: InvalidEndpointUrl) -> Self {
+        Self {
+            kind: BuildErrorKind::InvalidEndpointUrl { source },
         }
     }
 
@@ -177,6 +217,24 @@ impl fmt::Display for BuildError {
                  version, but the service has no `version`"
             ),
             BuildErrorKind::InvalidConfig { .. } => write!(f, "invalid client configuration"),
+            BuildErrorKind::InvalidEndpointRules { service, .. } => {
+                write!(f, "the endpoint rules of service `{service}` are invalid")
+            }
+            BuildErrorKind::UnknownEndpointFunction { service, function } => {
+                write!(
+                    f,
+                    "the endpoint rules of service `{service}` call the function `{function}`, \
+                     and the client has no implementation of it"
+                )?;
+                if cfg!(not(feature = "aws")) && function.starts_with("aws.") {
+                    write!(f, "; the `aws.*` functions need the `aws` feature")?;
+                }
+                Ok(())
+            }
+            BuildErrorKind::InvalidEndpointParam { service, .. } => {
+                write!(f, "invalid `EndpointParams` for service `{service}`")
+            }
+            BuildErrorKind::InvalidEndpointUrl { .. } => write!(f, "invalid endpoint URL"),
         }
     }
 }
@@ -194,6 +252,10 @@ impl Error for BuildError {
             BuildErrorKind::MissingBehaviorVersion => None,
             BuildErrorKind::MissingServiceVersion { .. } => None,
             BuildErrorKind::InvalidConfig { source } => Some(source.as_ref()),
+            BuildErrorKind::InvalidEndpointRules { source, .. } => Some(source.as_ref()),
+            BuildErrorKind::UnknownEndpointFunction { .. } => None,
+            BuildErrorKind::InvalidEndpointParam { source, .. } => Some(source),
+            BuildErrorKind::InvalidEndpointUrl { source } => Some(source),
         }
     }
 }

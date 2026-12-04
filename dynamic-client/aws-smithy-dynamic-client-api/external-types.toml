@@ -1,4 +1,5 @@
 allowed_external_types = [
     "aws_smithy_lang::shape_id::ShapeId",
     "aws_smithy_types::config_bag::storable::Storable",
+    "aws_smithy_types::config_bag::storable::StoreAppend",
 ]

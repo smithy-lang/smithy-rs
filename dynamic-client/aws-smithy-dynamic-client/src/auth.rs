@@ -74,8 +74,23 @@ fn effective_auth(
     service: &ServiceView<'_>,
     operation: &OperationView<'_>,
 ) -> Vec<AuthSchemeId> {
-    let mut traits = auth_trait_values(service, operation.get_trait(&AUTH))
-        .or_else(|| auth_trait_values(service, service.get_trait(&AUTH)))
+    // A service with endpoint-based auth gets `@aws.auth#sigv4a`, and gets `sigv4a` last in its
+    // `@auth` trait. The generated clients of these services get the same traits from
+    // `Sigv4aAuthTraitBackfillDecorator`.
+    let backfill_sigv4a = uses_endpoint_based_auth(service);
+    let applied = |id: &ShapeId| service.has_trait(id) || (backfill_sigv4a && *id == SIGV4A);
+    let mut traits = auth_trait_values(&applied, operation.get_trait(&AUTH))
+        .or_else(|| {
+            let mut traits = auth_trait_values(&applied, service.get_trait(&AUTH));
+            if backfill_sigv4a {
+                let traits = traits
+                    .get_or_insert_with(|| [SIGV4].into_iter().filter(|id| applied(id)).collect());
+                if !traits.contains(&SIGV4A) {
+                    traits.push(SIGV4A);
+                }
+            }
+            traits
+        })
         .unwrap_or_else(|| service_auth_traits(model, service));
     if traits.is_empty() || operation.has_trait(&OPTIONAL_AUTH) {
         traits.push(NO_AUTH.clone());
@@ -83,18 +98,30 @@ fn effective_auth(
     traits.iter().map(scheme_id).collect()
 }
 
-// Returns the values of an `@auth` trait that the service applies, in the trait's order. Returns
-// `None` when the trait is absent.
-fn auth_trait_values(service: &ServiceView<'_>, auth: Option<&Node>) -> Option<Vec<ShapeId>> {
+// Returns the values of an `@auth` trait that the service applies, in the trait's order. The
+// `applied` check returns whether the service applies an auth trait. Returns `None` when the
+// `@auth` trait is absent.
+fn auth_trait_values(
+    applied: &impl Fn(&ShapeId) -> bool,
+    auth: Option<&Node>,
+) -> Option<Vec<ShapeId>> {
     let values = auth?.as_array().unwrap_or_default();
     Some(
         values
             .iter()
             .filter_map(|value| value.as_str())
             .filter_map(|value| ShapeId::new(value).ok())
-            .filter(|id| service.has_trait(id))
+            .filter(|id| applied(id))
             .collect(),
     )
+}
+
+// Returns whether the service's auth options follow the `authSchemes` of its endpoint.
+fn uses_endpoint_based_auth(_service: &ServiceView<'_>) -> bool {
+    #[cfg(feature = "aws")]
+    return aws::uses_endpoint_based_auth(_service);
+    #[cfg(not(feature = "aws"))]
+    false
 }
 
 // Returns the service's auth traits, sorted by shape ID as Smithy sorts them: case-insensitively
@@ -133,11 +160,14 @@ const AUTH_DEFINITION: ShapeId = ShapeId::from_static("smithy.api#authDefinition
 const NO_AUTH: ShapeId = ShapeId::from_static("smithy.api#noAuth");
 const OPTIONAL_AUTH: ShapeId = ShapeId::from_static("smithy.api#optionalAuth");
 
+const SIGV4: ShapeId = ShapeId::from_static("aws.auth#sigv4");
+const SIGV4A: ShapeId = ShapeId::from_static("aws.auth#sigv4a");
+
 // AWS models apply these auth traits without defining their shapes. A model with no shape for a
 // trait has no `@authDefinition` for it, so the client knows these traits by shape ID.
 const KNOWN_AUTH_TRAITS: &[ShapeId] = &[
-    ShapeId::from_static("aws.auth#sigv4"),
-    ShapeId::from_static("aws.auth#sigv4a"),
+    SIGV4,
+    SIGV4A,
     ShapeId::from_static("aws.auth#cognitoUserPools"),
 ];
 
@@ -161,11 +191,21 @@ impl ResolveAuthSchemeOptions for DefaultAuthSchemeResolver {
                     .iter()
                     .cloned()
                     .map(AuthSchemeOption::from)
-                    .collect()
+                    .collect::<Vec<_>>()
             })
             .ok_or_else(|| {
                 "the auth scheme params are not the dynamic client's `AuthSchemeParams`".into()
             });
+        #[cfg(feature = "aws")]
+        if _cfg.load::<aws::EndpointBasedAuth>().is_some() {
+            if let Ok(modeled) = options {
+                return AuthSchemeOptionsFuture::new(Box::pin(aws::endpoint_based_auth_options(
+                    modeled,
+                    _cfg,
+                    _runtime_components,
+                )));
+            }
+        }
         AuthSchemeOptionsFuture::ready(options)
     }
 }
