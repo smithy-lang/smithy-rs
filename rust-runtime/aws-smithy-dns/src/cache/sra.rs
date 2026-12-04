@@ -2429,7 +2429,7 @@ mod testing {
     }
 
     #[test]
-    fn host_entry_passive_resolve_sequence() {
+    fn host_entry_service_passive_resolve_sequence() {
         let mut context = HostEntryTestContext::default();
         initialize_resolution_test_context_single(&mut context);
 
@@ -2476,7 +2476,7 @@ mod testing {
     }
 
     #[test]
-    fn host_entry_passive_resolve_no_sequence_if_disabled() {
+    fn host_entry_service_passive_resolve_no_sequence_if_disabled() {
         let config = ResolverConfig::builder()
             .with_use_passive_resolution(false)
             .build();
@@ -2495,7 +2495,7 @@ mod testing {
         // vend count is 3 and there's only one address available, so passive resolution should
         // trigger every refresh delay.  But we've disabled it, so it won't.
 
-        for i in 0..4 {
+        for _ in 0..4 {
             // advance enough to trigger a background resolve if it wasn't already disabled
             context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
             now = context.mock_clock.get_current_time();
@@ -2509,7 +2509,7 @@ mod testing {
     }
 
     #[test]
-    fn host_entry_passive_resolve_no_sequence_if_cache_not_underfilled() {
+    fn host_entry_service_passive_resolve_no_sequence_if_cache_not_underfilled() {
         let mut context = HostEntryTestContext::default();
         initialize_resolution_test_context_single(&mut context);
 
@@ -2525,7 +2525,7 @@ mod testing {
         // vend count is 1 and there's only one address available, so passive resolution should
         // not trigger.
 
-        for i in 0..4 {
+        for _ in 0..4 {
             // advance enough to trigger a background resolve if it wasn't already disabled
             context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
             now = context.mock_clock.get_current_time();
@@ -2538,13 +2538,27 @@ mod testing {
         }
     }
 
-    // New tests
-    //
-    // passive resolution no pings if cache not underfilled
-    //
-    // service self-cleanup test
-    //
-    // cache: approximate passive resolution with true elapsed
-    // cache: no passive resolution if disabled with true elapsed
-    // cache: self-cleanup with and without passive resolution
+    #[test]
+    fn host_entry_service_terminate_flag_due_to_inactivity() {
+        let mut context = HostEntryTestContext::default();
+        initialize_resolution_test_context_single(&mut context);
+
+        submit_requests(&mut context, 1, 0);
+        assert_eq!(1, context.entry.pending_requests.len());
+
+        apply_mock_result_to_context(&mut context);
+
+        let mut now = context.mock_clock.get_current_time();
+
+        assert!(context
+            .entry
+            .service(now, &context.operation_handler_context));
+
+        context.mock_clock.advance_time(DEFAULT_RESOLUTION_INACTIVITY_PERIOD);
+        now = context.mock_clock.get_current_time();
+
+        assert!(!context
+            .entry
+            .service(now, &context.operation_handler_context));
+    }
 }

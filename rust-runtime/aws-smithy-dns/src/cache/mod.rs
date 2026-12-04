@@ -816,4 +816,11 @@ pub(crate) mod testing {
             }
         }
     }
+
+    // New tests
+    //
+    //
+    // cache: approximate passive resolution with true elapsed
+    // cache: no passive resolution if disabled with true elapsed
+    // cache: self-cleanup with and without passive resolution
 }
