@@ -11,6 +11,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
+import software.amazon.smithy.rust.codegen.client.smithy.customize.ClientCodegenDecorator
 import software.amazon.smithy.rust.codegen.client.testutil.clientIntegrationTest
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency
 import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
@@ -22,6 +23,7 @@ import software.amazon.smithy.rust.codegen.core.testutil.integrationTest
 import software.amazon.smithy.rust.codegen.core.testutil.testModule
 import software.amazon.smithy.rust.codegen.core.testutil.tokioTest
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.io.path.extension
 import kotlin.io.path.readText
 
@@ -763,6 +765,40 @@ class DocumentV2DecoratorTest {
                 }
             }
 
+        val sources = assertNoDocumentV2(crateDir)
+        // Structures with documents keep their `Debug` derive.
+        sources shouldContain Regex("""derive\([^)]*::std::fmt::Debug[^)]*\)]\s*pub struct FooData """)
+    }
+
+    @Test
+    fun `clients that a decorator keeps on legacy serde get no companions`() {
+        val legacySerde =
+            object : ClientCodegenDecorator {
+                override val name: String = "LegacySerde"
+                override val order: Byte = 0
+
+                override fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean = true
+            }
+        val crateDir =
+            clientIntegrationTest(
+                model(SCHEMA_SERDE_NAMESPACE),
+                params = IntegrationTestParams(cargoCommand = "cargo test --features behavior-version-latest"),
+                additionalDecorators = listOf(legacySerde),
+            ) { codegenContext, _ ->
+                check(!SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)) {
+                    "this test must generate a client without schema serde; check that `requiresLegacySerde` " +
+                        "still turns it off"
+                }
+            }
+
+        val sources = assertNoDocumentV2(crateDir)
+        // The symbol provider can't ask decorators, so it has already removed the `Debug` derive from structures
+        // with documents. They use the manual impl, which prints the same fields.
+        sources shouldContain Regex("""impl\s+::std::fmt::Debug for FooData\s+\{""")
+    }
+
+    /** Asserts that the crate at [crateDir] has no `DocumentV2` APIs, and returns its sources. */
+    private fun assertNoDocumentV2(crateDir: Path): String {
         val sources =
             Files.walk(crateDir.resolve("src")).use { paths ->
                 paths.filter { it.extension == "rs" }.map { it.readText() }.toList()
@@ -770,8 +806,7 @@ class DocumentV2DecoratorTest {
         sources shouldNotContain "DocumentV2"
         sources shouldNotContain "payload_v2"
         sources shouldNotContain "document_union_decode_mode"
-        // Structures with documents keep their `Debug` derive.
-        sources shouldContain Regex("""derive\([^)]*::std::fmt::Debug[^)]*\)]\s*pub struct FooData """)
+        return sources
     }
 
     private fun requireSchemaSerde(codegenContext: ClientCodegenContext) {

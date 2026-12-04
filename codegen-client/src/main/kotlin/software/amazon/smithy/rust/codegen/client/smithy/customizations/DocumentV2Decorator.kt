@@ -189,15 +189,26 @@ class DocumentV2Decorator : ClientCodegenDecorator {
     private val logger = Logger.getLogger(javaClass.name)
 }
 
-/** Whether [codegenContext]'s structures get `DocumentV2` companions. See [DocumentV2Decorator]. */
+/**
+ * Whether [codegenContext]'s structures get `DocumentV2` companions. See [DocumentV2Decorator].
+ *
+ * A decorator can keep an allowlisted client on legacy serde through `ClientCodegenDecorator.requiresLegacySerde`.
+ * The symbol provider can't ask decorators (see [companionsEnabled]), so for such a client it has already removed the
+ * `Debug` derive from structures with documents. They get no companions and use the manual `Debug` impl, which
+ * prints the same fields as the derive.
+ */
 internal fun documentV2CompanionsEnabled(codegenContext: ClientCodegenContext): Boolean {
-    val enabled = SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)
-    check(enabled == companionsEnabled(codegenContext.settings, codegenContext.model, codegenContext.serviceShape)) {
-        "`DocumentV2Decorator` decided whether `${codegenContext.serviceShape.id}` uses schema serde from the " +
+    val settings = codegenContext.settings
+    val service = codegenContext.serviceShape
+    check(
+        SchemaSerdeAllowlist.allowsSchemaSerde(settings, service, codegenContext.protocol) ==
+            companionsEnabled(settings, codegenContext.model, service),
+    ) {
+        "`DocumentV2Decorator` decided whether `${service.id}` uses schema serde from the " +
             "default protocol choice, which isn't `${codegenContext.protocol}`. Its symbol provider and its " +
             "customizations would disagree about which structures have `DocumentV2` companions."
     }
-    return enabled
+    return SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)
 }
 
 /**
@@ -232,7 +243,7 @@ fun documentV2UnionVariants(
 /**
  * [documentV2CompanionsEnabled] for the symbol provider, which exists before the codegen context. It picks the
  * protocol as `ClientCodegenVisitor` does, with the default protocols, and [documentV2CompanionsEnabled] checks that
- * the two agree.
+ * the two agree. It can't ask decorators whether they require legacy serde, because that needs a codegen context.
  */
 private fun companionsEnabled(
     settings: ClientRustSettings,
@@ -241,7 +252,7 @@ private fun companionsEnabled(
 ): Boolean {
     val serviceProtocols = ServiceIndex.of(model).getProtocols(service)
     val protocol = ClientProtocolLoader.DefaultProtocols.keys.firstOrNull { it in serviceProtocols }
-    return SchemaSerdeAllowlist.usesSchemaSerdeExclusively(settings, service, protocol)
+    return SchemaSerdeAllowlist.allowsSchemaSerde(settings, service, protocol)
 }
 
 /**
