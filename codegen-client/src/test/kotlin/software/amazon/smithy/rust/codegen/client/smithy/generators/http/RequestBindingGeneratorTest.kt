@@ -7,20 +7,28 @@ package software.amazon.smithy.rust.codegen.client.smithy.generators.http
 
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import software.amazon.smithy.model.shapes.OperationShape
 import software.amazon.smithy.model.shapes.ShapeId
 import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.traits.HttpTrait
+import software.amazon.smithy.rust.codegen.client.smithy.customizations.SchemaSerdeAllowlist
 import software.amazon.smithy.rust.codegen.client.testutil.clientIntegrationTest
 import software.amazon.smithy.rust.codegen.client.testutil.testClientCodegenContext
 import software.amazon.smithy.rust.codegen.client.testutil.testSymbolProvider
+import software.amazon.smithy.rust.codegen.core.rustlang.Attribute
+import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency
 import software.amazon.smithy.rust.codegen.core.rustlang.rust
 import software.amazon.smithy.rust.codegen.core.rustlang.rustBlock
+import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
 import software.amazon.smithy.rust.codegen.core.smithy.RustCrate
 import software.amazon.smithy.rust.codegen.core.smithy.generators.operationBuildError
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.RestJson
 import software.amazon.smithy.rust.codegen.core.smithy.transformers.OperationNormalizer
+import software.amazon.smithy.rust.codegen.core.testutil.ClientAdditionalSettings
+import software.amazon.smithy.rust.codegen.core.testutil.IntegrationTestParams
 import software.amazon.smithy.rust.codegen.core.testutil.TestRuntimeConfig
 import software.amazon.smithy.rust.codegen.core.testutil.TestWorkspace
 import software.amazon.smithy.rust.codegen.core.testutil.asSmithyModel
@@ -444,6 +452,128 @@ class RequestBindingGeneratorTest {
                             .query($moduleName::types::UnnamedEnum::from("b"));
                     }
                     """,
+                )
+            }
+        }
+    }
+
+    /**
+     * Runs once with the generated header serializer and once with the schema-based serializer,
+     * selected with the `disableSchemaSerde` codegen setting.
+     */
+    @ParameterizedTest(name = "disableSchemaSerde={0}")
+    @ValueSource(booleans = [true, false])
+    fun `sensitive header values are redacted from request logs`(disableSchemaSerde: Boolean) {
+        val testModel =
+            """
+            namespace smithy.rust.codegen.test.schemaheaders
+
+            use aws.protocols#restJson1
+
+            @restJson1
+            service TestService {
+                version: "2023-01-01",
+                operations: [PutSecret]
+            }
+
+            @optionalAuth
+            @http(method: "PUT", uri: "/secret", code: 200)
+            operation PutSecret {
+                input: PutSecretInput
+            }
+
+            @sensitive
+            string SecretString
+
+            list SecretStrings {
+                member: SecretString
+            }
+
+            @sensitive
+            list SecretKeys {
+                member: String
+            }
+
+            structure PutSecretInput {
+                @httpHeader("x-secret")
+                secret: SecretString,
+
+                @httpHeader("x-secret-list")
+                secretList: SecretStrings,
+
+                @httpHeader("x-secret-keys")
+                secretKeys: SecretKeys,
+
+                @httpHeader("x-plain")
+                plain: String,
+
+                secretBody: SecretString,
+            }
+            """.asSmithyModel()
+
+        clientIntegrationTest(
+            testModel,
+            params =
+                IntegrationTestParams(
+                    additionalSettings =
+                        ClientAdditionalSettings.builder()
+                            .disableSchemaSerde(disableSchemaSerde)
+                            .build()
+                            .toObjectNode(),
+                ),
+        ) { codegenContext, rustCrate ->
+            check(SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext) == !disableSchemaSerde) {
+                "disableSchemaSerde=$disableSchemaSerde must select the serializer this test is named for"
+            }
+            val moduleName = codegenContext.moduleUseName()
+            val rc = codegenContext.runtimeConfig
+            rustCrate.integrationTest("sensitive_request_headers") {
+                Attribute.TokioTest.render(this)
+                rustTemplate(
+                    """
+                    async fn sensitive_header_values_are_redacted_from_request_logs() {
+                        let (_logs, logs_rx) = #{capture_test_logs}();
+                        let (http_client, request) = #{capture_request}(None);
+                        // With stalled stream protection off, only the body wrapper that every
+                        // generated client installs for telemetry keeps body bytes out of the logs.
+                        let conf = $moduleName::Config::builder()
+                            .endpoint_url("http://localhost:1234")
+                            .http_client(http_client)
+                            .stalled_stream_protection($moduleName::config::StalledStreamProtectionConfig::disabled())
+                            .behavior_version_latest()
+                            .build();
+                        let client = $moduleName::Client::from_conf(conf);
+                        let _ = client.put_secret()
+                            .secret("SECRET_HEADER_VALUE")
+                            .secret_list("SECRET_LIST_VALUE")
+                            .secret_keys("SECRET_KEYS_VALUE")
+                            .plain("plain-value")
+                            .secret_body("SECRET_BODY_VALUE")
+                            .send()
+                            .await;
+
+                        let logs = logs_rx.contents();
+                        assert!(logs.contains("transmitting request"));
+                        assert!(logs.contains("plain-value"));
+                        for value in ["SECRET_HEADER_VALUE", "SECRET_LIST_VALUE", "SECRET_KEYS_VALUE", "SECRET_BODY_VALUE"] {
+                            assert!(!logs.contains(value), "a sensitive value was logged");
+                        }
+
+                        let request = request.expect_request().try_into_http1x().unwrap();
+                        for name in ["x-secret", "x-secret-list", "x-secret-keys"] {
+                            assert!(request.headers()[name].is_sensitive(), "{name} should be marked sensitive");
+                        }
+                        assert!(!request.headers()["x-plain"].is_sensitive());
+                        // The body does carry the value, so its absence from the logs is redaction.
+                        let body = #{ByteStream}::new(request.into_body()).collect().await.unwrap().into_bytes();
+                        assert!(body.windows(17).any(|w| w == b"SECRET_BODY_VALUE"));
+                    }
+                    """,
+                    "capture_test_logs" to
+                        CargoDependency.smithyRuntimeTestUtil(rc).toType()
+                            .resolve("test_util::capture_test_logs::capture_test_logs"),
+                    "capture_request" to RuntimeType.captureRequest(rc),
+                    "ByteStream" to RuntimeType.byteStream(rc),
                 )
             }
         }

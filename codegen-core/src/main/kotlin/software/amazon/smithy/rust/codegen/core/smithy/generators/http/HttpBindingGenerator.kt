@@ -63,6 +63,7 @@ import software.amazon.smithy.rust.codegen.core.util.isPrimitive
 import software.amazon.smithy.rust.codegen.core.util.isStreaming
 import software.amazon.smithy.rust.codegen.core.util.outputShape
 import software.amazon.smithy.rust.codegen.core.util.redactIfNecessary
+import software.amazon.smithy.rust.codegen.core.util.shouldRedact
 
 /**
  * The type of HTTP message from which we are (de)serializing the HTTP-bound data.
@@ -523,6 +524,8 @@ class HttpBindingGenerator(
                 )
             }
         }
+        // Values of `@sensitive` members are marked sensitive, which keeps them out of `Debug` output.
+        val sensitive = memberShape.shouldRedact(model)
 
         val memberSymbol = symbolProvider.toSymbol(memberShape)
         // If a header is of a primitive type and required (e.g. `bool`), we do not serialize it on the
@@ -541,6 +544,7 @@ class HttpBindingGenerator(
                     timestampFormat,
                     renderErrorMessage,
                     serializeEmptyHeaders,
+                    sensitive,
                 )
             } else {
                 renderHeaderValue(
@@ -553,6 +557,7 @@ class HttpBindingGenerator(
                     serializeIfDefault = memberSymbol.isOptional(),
                     memberShape,
                     serializeEmptyHeaders,
+                    sensitive,
                 )
             }
         }
@@ -566,6 +571,7 @@ class HttpBindingGenerator(
         timestampFormat: TimestampFormatTrait.Format,
         renderErrorMessage: (String) -> Writable,
         serializeEmptyHeaders: Boolean,
+        sensitive: Boolean,
     ) {
         val loopVariable = ValueExpression.Reference(safeName("inner"))
         val context = HeaderValueSerializationContext(value, shape)
@@ -596,6 +602,7 @@ class HttpBindingGenerator(
                     serializeIfDefault = true,
                     shape.member,
                     serializeEmptyHeaders,
+                    sensitive,
                 )
             }
         }
@@ -618,6 +625,7 @@ class HttpBindingGenerator(
         serializeIfDefault: Boolean,
         memberShape: MemberShape,
         serializeEmptyHeaders: Boolean,
+        sensitive: Boolean,
     ) {
         val context = HeaderValueSerializationContext(value, shape)
         for (customization in customizations) {
@@ -648,10 +656,10 @@ class HttpBindingGenerator(
                 rustTemplate(
                     """
                     let header_value = $safeName;
-                    let header_value: #{HeaderValue} = header_value.parse().map_err(|err| {
+                    let ${if (sensitive) "mut " else ""}header_value: #{HeaderValue} = header_value.parse().map_err(|err| {
                         #{invalid_field_error:W}
                     })?;
-                    builder = builder.header("$headerName", header_value);
+                    ${if (sensitive) "header_value.set_sensitive(true); " else ""}builder = builder.header("$headerName", header_value);
 
                     """,
                     "HeaderValue" to RuntimeType.http(runtimeConfig).resolve("HeaderValue"),

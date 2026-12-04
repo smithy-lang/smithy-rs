@@ -669,10 +669,33 @@ fn insert_header(
     member: &Schema<'_>,
     location: std::fmt::Arguments<'_>,
 ) -> Result<(), SerdeError> {
-    headers
-        .try_insert(name, value)
+    let inserted = match sensitive_header_value(member, &value) {
+        Some(value) => headers.try_insert(name, value),
+        None => headers.try_insert(name, value),
+    };
+    inserted
         .map(|_| ())
         .map_err(|err| header_error(member, location, err))
+}
+
+/// `value` marked sensitive, when `member` is `@sensitive` or binds a list or map of
+/// `@sensitive` values. Member schemas carry the `@sensitive` of their target. `Headers` keeps
+/// the mark, so the value stays out of `Debug` output such as the `transmitting request` TRACE
+/// event.
+///
+/// `None` when the member is not sensitive, or when `value` is not a valid header value, in
+/// which case the string path reports the error.
+fn sensitive_header_value(member: &Schema<'_>, value: &str) -> Option<http::HeaderValue> {
+    let sensitive = member.sensitive().is_some()
+        || member
+            .member()
+            .is_some_and(|element| element.sensitive().is_some());
+    if !sensitive {
+        return None;
+    }
+    let mut header_value = http::HeaderValue::from_str(value).ok()?;
+    header_value.set_sensitive(true);
+    Some(header_value)
 }
 
 #[cold]
@@ -713,10 +736,15 @@ fn insert_bound_header(
     value: String,
 ) -> Result<(), SerdeError> {
     match member.extension(&HTTP_HEADER_NAME) {
-        Some(name) => headers
-            .try_insert(name.clone(), value)
-            .map(|_| ())
-            .map_err(|err| header_error(member, format_args!("header `{}`", header.value()), err)),
+        Some(name) => {
+            let inserted = match sensitive_header_value(member, &value) {
+                Some(value) => headers.try_insert(name.clone(), value),
+                None => headers.try_insert(name.clone(), value),
+            };
+            inserted.map(|_| ()).map_err(|err| {
+                header_error(member, format_args!("header `{}`", header.value()), err)
+            })
+        }
         None => insert_header(
             headers,
             header_name(header),
@@ -3371,6 +3399,97 @@ mod tests {
             assert!(message.contains(expected), "{message}");
             assert!(!message.contains("secret"), "value leaked: {message}");
         }
+    }
+
+    /// Values of `@sensitive` members, and of lists and maps of `@sensitive` values, are marked
+    /// sensitive. That keeps them out of the request's `Debug` output, which the orchestrator
+    /// writes to TRACE logs.
+    #[test]
+    fn sensitive_header_values_are_marked_sensitive() {
+        static SECRET: Schema<'static> = Schema::new_member(
+            crate::shape_id!("test", "S", "secret"),
+            ShapeType::String,
+            "secret",
+            0,
+        )
+        .with_http_header("X-Secret")
+        .with_sensitive();
+        static SECRET_ELEMENT: Schema<'static> = Schema::new_member(
+            crate::shape_id!("test", "SecretList", "member"),
+            ShapeType::String,
+            "member",
+            0,
+        )
+        .with_sensitive();
+        static SECRET_LIST: Schema<'static> = Schema::new_member(
+            crate::shape_id!("test", "S", "secretList"),
+            ShapeType::List,
+            "secretList",
+            1,
+        )
+        .with_http_header("X-Secret-List")
+        .with_list_member(&SECRET_ELEMENT);
+        static SECRET_VALUE: Schema<'static> = Schema::new_member(
+            crate::shape_id!("test", "SecretMap", "value"),
+            ShapeType::String,
+            "value",
+            1,
+        )
+        .with_sensitive();
+        static SECRET_MAP: Schema<'static> = Schema::new_member(
+            crate::shape_id!("test", "S", "secretMap"),
+            ShapeType::Map,
+            "secretMap",
+            2,
+        )
+        .with_http_prefix_headers("X-Secret-Meta-")
+        .with_map_members(&STRING, &SECRET_VALUE);
+        static PLAIN: Schema<'static> = Schema::new_member(
+            crate::shape_id!("test", "S", "plain"),
+            ShapeType::String,
+            "plain",
+            3,
+        )
+        .with_http_header("X-Plain");
+        static SCHEMA: Schema<'static> = Schema::new_struct(
+            crate::shape_id!("test", "S"),
+            ShapeType::Structure,
+            &[&SECRET, &SECRET_LIST, &SECRET_MAP, &PLAIN],
+        );
+        struct Input;
+        impl SerializableStruct for Input {
+            fn schema(&self) -> &Schema<'_> {
+                &SCHEMA
+            }
+            fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                s.write_string(&SECRET, "SECRETMARKER")?;
+                s.write_list(&SECRET_LIST, &|e| {
+                    e.write_string(&SECRET_ELEMENT, "LISTMARKER")
+                })?;
+                s.write_map(&SECRET_MAP, &|e| {
+                    e.write_string(&STRING, "Key")?;
+                    e.write_string(&SECRET_VALUE, "MAPMARKER")
+                })?;
+                s.write_string(&PLAIN, "plain-value")
+            }
+        }
+
+        let request = make_protocol()
+            .serialize_request(&Input, &SCHEMA, "https://example.com", &ConfigBag::base())
+            .unwrap();
+        let output = format!("{request:?}");
+        for marker in ["SECRETMARKER", "LISTMARKER", "MAPMARKER"] {
+            assert!(!output.contains(marker), "{marker} is in the Debug output");
+        }
+        assert!(output.contains("x-secret-meta-key"));
+        assert!(output.contains("plain-value"));
+
+        let request = request.try_into_http1x().unwrap();
+        for name in ["x-secret", "x-secret-list", "x-secret-meta-key"] {
+            assert!(request.headers()[name].is_sensitive(), "{name}");
+        }
+        assert_eq!(request.headers()["x-secret"], "SECRETMARKER");
+        assert!(!request.headers()["x-plain"].is_sensitive());
     }
 
     /// A modeled header name that `http` rejects has no cached `HeaderName`, so the insert

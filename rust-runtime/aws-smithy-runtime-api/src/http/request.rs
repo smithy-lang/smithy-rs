@@ -456,6 +456,58 @@ mod test {
     }
 
     #[test]
+    fn debug_redacts_header_values_marked_sensitive() {
+        let mut converted = http_1x::HeaderValue::from_static("CONVERTEDMARKER");
+        converted.set_sensitive(true);
+        let req = http_1x::Request::builder()
+            .uri("http://foo.com")
+            .header("x-converted-credential", converted)
+            .header("x-plain", "plain-value")
+            .body(SdkBody::empty())
+            .unwrap();
+        let mut req = super::Request::try_from(req).unwrap();
+        let mut appended = http_1x::HeaderValue::from_static("APPENDEDMARKER");
+        appended.set_sensitive(true);
+        req.headers_mut().append("x-appended-credential", appended);
+
+        let output = format!("{req:?}");
+        assert!(!output.contains("CONVERTEDMARKER"));
+        assert!(!output.contains("APPENDEDMARKER"));
+        assert!(output.contains("x-appended-credential"));
+        assert!(output.contains("plain-value"));
+
+        // The HTTP client receives the values still marked sensitive.
+        let http1 = req.try_into_http1x().unwrap();
+        assert!(http1.headers()["x-converted-credential"].is_sensitive());
+        assert!(http1.headers()["x-appended-credential"].is_sensitive());
+        assert!(!http1.headers()["x-plain"].is_sensitive());
+    }
+
+    #[cfg(feature = "http-02x")]
+    #[test]
+    fn values_marked_sensitive_in_http_02x_requests_stay_sensitive() {
+        let mut legacy = http_02x::HeaderValue::from_static("LEGACYMARKER");
+        legacy.set_sensitive(true);
+        let req = http_02x::Request::builder()
+            .uri("http://foo.com")
+            .header("x-legacy-credential", legacy)
+            .header("x-plain", "plain-value")
+            .body(SdkBody::empty())
+            .unwrap();
+        let req = super::Request::try_from(req).unwrap();
+
+        let output = format!("{req:?}");
+        assert!(!output.contains("LEGACYMARKER"));
+        assert!(output.contains("x-legacy-credential"));
+        assert!(output.contains("plain-value"));
+
+        // Converting to `http` 1.x for the HTTP client keeps the flag.
+        let http1 = req.try_into_http1x().unwrap();
+        assert!(http1.headers()["x-legacy-credential"].is_sensitive());
+        assert!(!http1.headers()["x-plain"].is_sensitive());
+    }
+
+    #[test]
     fn uri_mutations() {
         let req = http_1x::Request::builder()
             .uri("http://foo.com")
