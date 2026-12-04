@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
