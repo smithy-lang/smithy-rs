@@ -7,7 +7,9 @@ use super::error::SigningError;
 use super::{PayloadChecksumKind, SignatureLocation};
 use crate::http_request::canonical_request::header;
 use crate::http_request::canonical_request::param;
-use crate::http_request::canonical_request::{CanonicalRequest, StringToSign};
+use crate::http_request::canonical_request::{
+    is_sensitive, write_redacted_query, CanonicalRequest, StringToSign,
+};
 use crate::http_request::error::CanonicalRequestError;
 use crate::http_request::SigningParams;
 use crate::sign::v4;
@@ -22,13 +24,73 @@ use std::str;
 const LOG_SIGNABLE_BODY: &str = "LOG_SIGNABLE_BODY";
 
 /// Represents all of the information necessary to sign an HTTP request.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct SignableRequest<'a> {
     method: &'a str,
     uri: Uri,
     headers: Vec<(&'a str, &'a str)>,
     body: SignableBody<'a>,
+}
+
+/// Formats the request with the values of sensitive headers and query params, such as
+/// `authorization`, the session token or the SSE-C customer key, redacted.
+impl Debug for SignableRequest<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignableRequest")
+            .field("method", &self.method)
+            .field("uri", &RedactedUri(&self.uri))
+            .field(
+                "headers",
+                &RedactedPairs {
+                    pairs: &self.headers,
+                    session_token_name_override: None,
+                },
+            )
+            .field("body", &self.body)
+            .finish()
+    }
+}
+
+/// Formats a URI with the values of sensitive query params redacted.
+struct RedactedUri<'a>(&'a Uri);
+
+impl Debug for RedactedUri<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let uri = self.0.to_string();
+        match uri.split_once('?') {
+            Some((before_query, query)) => {
+                write!(f, "{before_query}?")?;
+                write_redacted_query(f, query, None)
+            }
+            None => f.write_str(&uri),
+        }
+    }
+}
+
+/// Formats `(name, value)` pairs, such as headers or query params, with the values of sensitive
+/// names redacted.
+struct RedactedPairs<'a, V> {
+    pairs: &'a [(&'a str, V)],
+    session_token_name_override: Option<&'a str>,
+}
+
+impl<V: AsRef<str>> Debug for RedactedPairs<'_, V> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let mut list = f.debug_list();
+        for (name, value) in self.pairs {
+            let value = value.as_ref();
+            // Lowercase the name the same way the canonical request lowercases header names
+            if is_sensitive(&name.to_lowercase(), self.session_token_name_override) {
+                list.entry(&(
+                    name,
+                    format_args!("** redacted (length={}) **", value.len()),
+                ));
+            } else {
+                list.entry(&(name, value));
+            }
+        }
+        list.finish()
+    }
 }
 
 impl<'a> SignableRequest<'a> {
@@ -135,10 +197,27 @@ impl SignableBody<'_> {
 }
 
 /// Instructions for applying a signature to an HTTP request.
-#[derive(Debug)]
 pub struct SigningInstructions {
     headers: Vec<Header>,
     params: Vec<(&'static str, Cow<'static, str>)>,
+    // The name the session token param was signed under, if overridden, so `Debug` can redact it
+    session_token_name_override: Option<&'static str>,
+}
+
+/// Formats the instructions with the session token redacted.
+impl Debug for SigningInstructions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningInstructions")
+            .field("headers", &self.headers)
+            .field(
+                "params",
+                &RedactedPairs {
+                    pairs: &self.params,
+                    session_token_name_override: self.session_token_name_override,
+                },
+            )
+            .finish()
+    }
 }
 
 /// Header representation for use in [`SigningInstructions`]
@@ -152,7 +231,8 @@ impl Debug for Header {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let mut fmt = f.debug_struct("Header");
         fmt.field("key", &self.key);
-        let value = if self.sensitive {
+        // Also redact by name: the `authorization` header is not flagged `sensitive`
+        let value = if self.sensitive || is_sensitive(self.key, None) {
             "** REDACTED **"
         } else {
             &self.value
@@ -181,7 +261,11 @@ impl Header {
 
 impl SigningInstructions {
     fn new(headers: Vec<Header>, params: Vec<(&'static str, Cow<'static, str>)>) -> Self {
-        Self { headers, params }
+        Self {
+            headers,
+            params,
+            session_token_name_override: None,
+        }
     }
 
     /// Returns the headers and query params that should be applied to this request
@@ -271,11 +355,11 @@ pub fn sign<'a>(
             ))
         }
         SignatureLocation::QueryParams => {
+            let session_token_name_override = params.settings().session_token_name_override;
             let (params, signature) = calculate_signing_params(&request, params)?;
-            Ok(SigningOutput::new(
-                SigningInstructions::new(vec![], params),
-                signature,
-            ))
+            let mut instructions = SigningInstructions::new(vec![], params);
+            instructions.session_token_name_override = session_token_name_override;
+            Ok(SigningOutput::new(instructions, signature))
         }
     }
 }
@@ -530,6 +614,7 @@ mod tests {
     use proptest::proptest;
     use std::borrow::Cow;
     use std::iter;
+    use std::time::Duration;
 
     macro_rules! assert_req_eq {
         (http: $expected:expr, $actual:expr) => {
@@ -1065,6 +1150,129 @@ mod tests {
 
         let sut = SignableBody::StreamingUnsignedPayloadTrailer;
         assert_eq!("StreamingUnsignedPayloadTrailer", format!("{sut:?}"));
+    }
+
+    #[test]
+    fn test_debug_signable_request() {
+        let sut = SignableRequest::new(
+            "PUT",
+            "https://some-endpoint.some-region.amazonaws.com/key?x-id=PutObject&X-Amz-Security-Token=notarealsessiontoken",
+            [
+                ("content-type", "text/plain"),
+                (
+                    "x-amz-server-side-encryption-customer-key",
+                    "bm90LWEtcmVhbC1jdXN0b21lci1rZXk=",
+                ),
+                ("Authorization", "not-a-real-authorization"),
+                ("x-amz-s3session-token", "notarealsessiontoken"),
+                // KELVIN SIGN, which the canonical request lowercases to `k`
+                (
+                    "x-amz-server-side-encryption-customer-\u{212A}ey",
+                    "bm90LWEtcmVhbC1jdXN0b21lci1rZXk=",
+                ),
+            ]
+            .into_iter(),
+            SignableBody::UnsignedPayload,
+        )
+        .unwrap();
+        assert_eq!(
+            "SignableRequest { method: \"PUT\", \
+            uri: https://some-endpoint.some-region.amazonaws.com/key?x-id=PutObject&X-Amz-Security-Token=** redacted (length=20) **, \
+            headers: [(\"content-type\", \"text/plain\"), \
+            (\"x-amz-server-side-encryption-customer-key\", ** redacted (length=32) **), \
+            (\"Authorization\", ** redacted (length=24) **), \
+            (\"x-amz-s3session-token\", ** redacted (length=20) **), \
+            (\"x-amz-server-side-encryption-customer-\u{212A}ey\", ** redacted (length=32) **)], \
+            body: UnsignedPayload }",
+            format!("{sut:?}")
+        );
+    }
+
+    #[test]
+    fn test_debug_signing_instructions_redacts_session_token() {
+        let creds = Credentials::for_tests_with_session_token();
+        let identity = &creds.clone().into();
+        for (session_token_name_override, token_param) in [
+            (None, "X-Amz-Security-Token"),
+            (Some("X-Amz-S3session-Token"), "X-Amz-S3session-Token"),
+            (Some("X-Custom-Token"), "X-Custom-Token"),
+        ] {
+            let settings = SigningSettings {
+                signature_location: SignatureLocation::QueryParams,
+                session_token_name_override,
+                expires_in: Some(Duration::from_secs(300)),
+                ..Default::default()
+            };
+            let params = v4::SigningParams {
+                identity,
+                region: "us-east-1",
+                name: "s3",
+                time: parse_date_time("20150830T123600Z").unwrap(),
+                settings,
+            }
+            .into();
+            let request = SignableRequest::new(
+                "GET",
+                "https://bucket.s3.us-east-1.amazonaws.com/key",
+                iter::empty(),
+                SignableBody::UnsignedPayload,
+            )
+            .unwrap();
+            let output = sign(request, &params).unwrap();
+
+            let debug = format!("{output:?}");
+            assert!(
+                debug.contains(&format!("(\"{token_param}\", ** redacted (length=20) **)")),
+                "{token_param}: expected redaction"
+            );
+            assert!(
+                !debug.contains(creds.session_token().unwrap()),
+                "{token_param}: expected redaction"
+            );
+            assert!(debug.contains(
+                "(\"X-Amz-Credential\", \"ANOTREAL/20150830/us-east-1/s3/aws4_request\")"
+            ));
+            // The instructions still carry the token itself
+            assert!(output
+                .output()
+                .params()
+                .iter()
+                .any(|(name, value)| *name == token_param
+                    && *value == creds.session_token().unwrap()));
+        }
+    }
+
+    #[test]
+    fn test_debug_signing_instructions_redacts_authorization_header() {
+        let identity = &Credentials::for_tests().into();
+        let params = v4::SigningParams {
+            identity,
+            region: "us-east-1",
+            name: "s3",
+            time: parse_date_time("20150830T123600Z").unwrap(),
+            settings: SigningSettings::default(),
+        }
+        .into();
+        let request = SignableRequest::new(
+            "GET",
+            "https://bucket.s3.us-east-1.amazonaws.com/key",
+            iter::empty(),
+            SignableBody::UnsignedPayload,
+        )
+        .unwrap();
+        let output = sign(request, &params).unwrap();
+        let (_, authorization) = output
+            .output()
+            .headers()
+            .find(|(name, _)| *name == "authorization")
+            .unwrap();
+
+        let debug = format!("{:?}", output.output());
+        assert!(!debug.contains(authorization), "{debug}");
+        assert!(
+            debug.contains(r#"Header { key: "authorization", value: "** REDACTED **" }"#),
+            "{debug}"
+        );
     }
 
     // v4 test suite
