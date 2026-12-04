@@ -41,6 +41,10 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
  *
  * During phased rollout, protocols/services can be added incrementally.
  * Once all protocols are listed, the allowlist can be removed entirely.
+ *
+ * A [ClientCodegenDecorator] can turn schema serde on ahead of the allowlist through
+ * [ClientCodegenDecorator.requiresSchemaSerde], which is how a protocol that lives outside this
+ * repository opts its services in; see [usesSchemaSerdeExclusively].
  */
 object SchemaSerdeAllowlist {
     /**
@@ -113,23 +117,29 @@ object SchemaSerdeAllowlist {
     /**
      * Returns true if schema-based serde should be used exclusively (no fallback).
      *
-     * Two things can override the allowlist, both in one direction only: they can turn schema
-     * serde *off* for a client whose protocol or namespace is allowlisted, but never turn it on.
-     * - The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`. See
-     *   `ClientCodegenConfig.disableSchemaSerde`.
-     * - A decorator whose `ClientCodegenDecorator.requiresLegacySerde` returns true, because it
-     *   customizes the legacy serializers or parsers and has no schema-serde equivalent.
-     *
-     * The setting and the allowlist are checked first, so decorators are only asked when their
-     * answer can change the result.
+     * The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`, turns schema
+     * serde off for any client and is checked first (see `ClientCodegenConfig.disableSchemaSerde`).
+     * A decorator whose [ClientCodegenDecorator.requiresSchemaSerde] returns true turns it on ahead
+     * of the allowlist, which is how a protocol defined outside smithy-rs opts its services in.
+     * Otherwise the allowlist decides, and a decorator whose
+     * `ClientCodegenDecorator.requiresLegacySerde` returns true can still turn an allowlisted
+     * client off, because it customizes the legacy serializers or parsers and has no schema-serde
+     * equivalent. `requiresLegacySerde` is asked only when the allowlist would enable schema serde;
+     * `requiresSchemaSerde` is evaluated once per service.
      */
-    fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean =
-        !codegenContext.settings.codegenConfig.disableSchemaSerde &&
-            (
-                codegenContext.protocol in allowedProtocols ||
-                    codegenContext.serviceShape.id.namespace in allowedServiceNamespaces
-            ) &&
+    fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean {
+        if (codegenContext.settings.codegenConfig.disableSchemaSerde) {
+            return false
+        }
+        if (codegenContext.requiresSchemaSerde) {
+            return true
+        }
+        return (
+            codegenContext.protocol in allowedProtocols ||
+                codegenContext.serviceShape.id.namespace in allowedServiceNamespaces
+        ) &&
             !codegenContext.rootDecorator.requiresLegacySerde(codegenContext)
+    }
 
     /**
      * Returns true if schema-based serde is enabled for [protocol].
