@@ -18,8 +18,12 @@ use aws_smithy_runtime_api::client::endpoint::{
     EndpointFuture, EndpointResolverParams, ResolveEndpoint,
 };
 use aws_smithy_types::endpoint::{Endpoint, EndpointAuthScheme};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+// The name of a header or property of a resolved endpoint, with its values.
+type Named<T> = (Cow<'static, str>, T);
 
 #[derive(Debug)]
 struct Condition {
@@ -31,8 +35,8 @@ struct Condition {
 enum Outcome {
     Endpoint {
         url: Expr,
-        headers: Box<[(String, Box<[Expr]>)]>,
-        properties: Box<[(String, Expr)]>,
+        headers: Box<[Named<Box<[Expr]>>]>,
+        properties: Box<[Named<Expr>]>,
         // The schemes of the `authSchemes` property, when that property is a tuple of records.
         // Each scheme becomes a typed `EndpointAuthScheme`, as in generated resolvers. A typed
         // scheme stores its fields in a short `Vec`, which is cheaper to build than a `HashMap`.
@@ -43,9 +47,45 @@ enum Outcome {
 
 #[derive(Debug)]
 struct AuthScheme {
-    name: Expr,
+    name: AuthSchemeName,
     // The fields other than `name`, sorted by name, as generated resolvers sort them.
-    fields: Box<[(String, Expr)]>,
+    fields: Box<[Named<Expr>]>,
+}
+
+// The name of an auth scheme. Every name in the AWS models is a literal, so it is borrowed from
+// the table below instead of copied for each resolution. A name that a rule assigns stays an
+// expression, and is looked up at each resolution.
+#[derive(Debug)]
+enum AuthSchemeName {
+    Static(Cow<'static, str>),
+    Dynamic(Expr),
+}
+
+// The names that the endpoint rules of the AWS models use for auth schemes, their fields, and
+// endpoint headers and properties. A resolved endpoint borrows each of these as a `'static`
+// string instead of copying it.
+const KNOWN_NAMES: &[&str] = &[
+    "sigv4",
+    "sigv4a",
+    "sigv4-s3express",
+    "signingName",
+    "signingRegion",
+    "signingRegionSet",
+    "disableDoubleEncoding",
+    "x-amz-account-id",
+    "x-amz-outpost-id",
+    "authSchemes",
+    "backend",
+    "metricValues",
+];
+
+// Returns `name` as a `'static` string when it is one of the `KNOWN_NAMES`. Any other name is
+// owned. A `'static` name makes a resolved endpoint cheap to clone.
+fn known_name(name: &str) -> Cow<'static, str> {
+    match KNOWN_NAMES.iter().find(|known| **known == name) {
+        Some(known) => Cow::Borrowed(known),
+        None => Cow::Owned(name.to_owned()),
+    }
 }
 
 #[derive(Debug)]
@@ -123,7 +163,7 @@ impl DefaultResolver {
                                         .collect::<Option<Result<Box<[_]>, _>>>(),
                                 );
                             }
-                            _ => properties.push((name.to_owned(), lower.literal(value)?)),
+                            _ => properties.push((known_name(name), lower.literal(value)?)),
                         }
                     }
                     // A scheme that is not a record with a name keeps the whole property as a
@@ -135,7 +175,7 @@ impl DefaultResolver {
                                 .properties()
                                 .find(|(name, _)| *name == "authSchemes")
                                 .expect("the property was just read");
-                            properties.push((name.to_owned(), lower.literal(value)?));
+                            properties.push((known_name(name), lower.literal(value)?));
                             Box::default()
                         }
                         None => Box::default(),
@@ -149,7 +189,7 @@ impl DefaultResolver {
                                     .iter()
                                     .map(|value| lower.expression(value))
                                     .collect::<Result<_, _>>()?;
-                                Ok((name.to_owned(), values))
+                                Ok((known_name(name), values))
                             })
                             .collect::<Result<_, LowerError>>()?,
                         properties: properties.into(),
@@ -236,8 +276,14 @@ impl DefaultResolver {
                     }
                 }
                 for scheme in auth_schemes.iter() {
-                    let Some(name) = scope.string(&scheme.name) else {
-                        continue;
+                    let name = match &scheme.name {
+                        AuthSchemeName::Static(name) => name.clone(),
+                        AuthSchemeName::Dynamic(expr) => {
+                            let Some(name) = scope.string(expr) else {
+                                continue;
+                            };
+                            known_name(&name)
+                        }
                     };
                     let mut typed = EndpointAuthScheme::with_capacity(name, scheme.fields.len());
                     for (field, value) in scheme.fields.iter() {
@@ -264,14 +310,25 @@ fn auth_scheme(lower: &Lower<'_>, scheme: &Literal) -> Option<Result<AuthScheme,
     rest.sort_by(|(a, _), (b, _)| a.cmp(b));
     let fields = rest
         .into_iter()
-        .map(|(field, value)| Ok((field.clone(), lower.literal(value)?)))
+        .map(|(field, value)| Ok((known_name(field), lower.literal(value)?)))
         .collect::<Result<_, LowerError>>();
-    Some(lower.literal(name).and_then(|name| {
-        Ok(AuthScheme {
-            name,
-            fields: fields?,
-        })
-    }))
+    let name = match name {
+        Literal::String(template) => match template.as_static() {
+            Some(name) => AuthSchemeName::Static(known_name(name)),
+            None => match lower.literal(name) {
+                Ok(expr) => AuthSchemeName::Dynamic(expr),
+                Err(error) => return Some(Err(error)),
+            },
+        },
+        name => match lower.literal(name) {
+            Ok(expr) => AuthSchemeName::Dynamic(expr),
+            Err(error) => return Some(Err(error)),
+        },
+    };
+    match fields {
+        Ok(fields) => Some(Ok(AuthScheme { name, fields })),
+        Err(error) => Some(Err(error)),
+    }
 }
 
 // Evaluates a condition, and assigns its value when it has one. A condition holds when its value
