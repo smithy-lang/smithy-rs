@@ -28,8 +28,7 @@ hickory-resolver = {version = "0.26.3", optional = true}
 
 [dev-dependencies]
 criterion = "0.8.2"
-
-
+approx = "0.7.0"
 
 [package.metadata.docs.rs]
 all-features = true

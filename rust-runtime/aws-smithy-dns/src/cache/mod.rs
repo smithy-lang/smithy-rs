@@ -26,6 +26,20 @@ an error.
 
 ### Additional Behavior
 
+* For a given name, regardless of the number of pending resolution requests, at most one (background)
+  resolve will be in flight at a time.
+* If no requests have been made for a given name across a configurable
+  [inactivity period](ResolverConfigBuilder::with_resolution_inactivity_period), all state related
+  to that name (cached IPs plus passive/background resolution) will be dropped by the resolver.
+* By default, the caching resolver will conditionally perform "passive resolution" attempts at a
+  frequency tied to the [refresh delay](ResolverConfigBuilder::with_refresh_delay) it was configured
+  with.  A passive resolution only takes place if
+  1. No background resolution has taken place in the previous [refresh delay](ResolverConfigBuilder::with_refresh_delay) interval.
+  1. A heuristic threshold is exceeded that attempts to track the average # of times that cached
+     IP addresses have been vended to requests
+
+  This behavior can be disabled with
+  [ResolverConfigBuilder::with_passive_resolution](ResolverConfigBuilder::with_use_passive_resolution)
 * Addresses are removed (by TTL) on a lazy basis only after a background resolve completes
   successfully.  This means that in the event of an outage, the cache stays frozen and
   addresses continue to be served in spite of expiration, which is preferable to failing with
@@ -81,12 +95,14 @@ pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(60);
 pub const DEFAULT_REFRESH_DELAY: Duration = Duration::from_secs(6);
 
 /// The maximum amount of time a background resolution is allowed to run before the caching
-/// resolver fails the attempt.
+/// resolver fails the attempt.  Can be overridden by a setting in the resolver
+/// configuration.
 pub const DEFAULT_BACKGROUND_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The time interval which, if it passes with no resolution requests for a given name, causes
 /// the resolver to drop all state associated with that name, clearing the cache and halting
-/// any passive resolve attempts.
+/// any passive resolve attempts.  Can be overridden by a setting in the resolver
+/// configuration.
 pub const DEFAULT_RESOLUTION_INACTIVITY_PERIOD: Duration = Duration::from_secs(120);
 
 // it's useful to be able to override the resolver's notion of elapsed time when testing
@@ -101,6 +117,7 @@ pub struct ResolverConfig {
     resolution_ttl: Duration,
     refresh_delay: Duration,
     resolution_inactivity_period: Duration,
+    use_passive_resolution: bool,
     clock: ClockFn,
 }
 
@@ -120,6 +137,7 @@ impl Debug for ResolverConfig {
             "resolution_inactivity_period",
             &self.resolution_inactivity_period,
         );
+        formatter.field("use_passive_resolution", &self.use_passive_resolution);
         formatter.finish()
     }
 }
@@ -134,6 +152,7 @@ impl Default for ResolverConfig {
             resolution_ttl: DEFAULT_CACHE_TTL,
             refresh_delay: DEFAULT_REFRESH_DELAY,
             resolution_inactivity_period: DEFAULT_RESOLUTION_INACTIVITY_PERIOD,
+            use_passive_resolution: true,
             #[allow(clippy::disallowed_methods)] // we're currently in a no-wasm module, so this is ok
             clock: Arc::new(Instant::now),
         }
@@ -173,6 +192,10 @@ impl ResolverConfig {
 
     pub(crate) fn resolution_inactivity_period(&self) -> Duration {
         self.resolution_inactivity_period
+    }
+
+    pub(crate) fn use_passive_resolution(&self) -> bool {
+        self.use_passive_resolution
     }
 
     pub(crate) fn clock(&self) -> &ClockFn {
@@ -241,6 +264,14 @@ impl ResolverConfigBuilder {
         resolution_inactivity_period: Duration,
     ) -> Self {
         self.config.resolution_inactivity_period = resolution_inactivity_period;
+        self
+    }
+
+    /// Configures whether or not the resolver should use passive resolution (periodic background
+    /// resolves to refresh the cache even when no active requests for that name are taking place).
+    /// Defaults to true.
+    pub fn with_use_passive_resolution(mut self, use_passive_resolution: bool) -> Self {
+        self.config.use_passive_resolution = use_passive_resolution;
         self
     }
 
@@ -372,6 +403,7 @@ impl OperationHandlerContext {
 }
 
 pub(crate) trait CachingResolverState {
+
     fn handle_operation(
         &mut self,
         context: &OperationHandlerContext,
