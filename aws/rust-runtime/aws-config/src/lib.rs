@@ -37,7 +37,7 @@
 //! #   }
 //! # }
 //! # async fn docs() {
-//! let config = aws_config::load_defaults(BehaviorVersion::v2023_11_09()).await;
+//! let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
 //! let client = aws_sdk_dynamodb::Client::new(&config);
 //! # }
 //! ```
@@ -119,6 +119,8 @@ pub mod identity {
 #[allow(dead_code)]
 const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(any(feature = "sso", feature = "credentials-login"))]
+mod cache_file_permissions;
 mod http_credential_provider;
 mod json_credentials;
 #[cfg(test)]
@@ -197,7 +199,7 @@ pub async fn load_from_env() -> SdkConfig {
 /// ```no_run
 /// # async fn create_config() {
 /// use aws_config::BehaviorVersion;
-/// let config = aws_config::defaults(BehaviorVersion::v2023_11_09())
+/// let config = aws_config::defaults(BehaviorVersion::latest())
 ///     .region("us-east-1")
 ///     .load()
 ///     .await;
