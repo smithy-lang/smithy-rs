@@ -1574,6 +1574,9 @@ class SchemaGenerator(
      *    so a member can never carry it directly, and without propagation a
      *    combined member schema cannot distinguish a streaming payload from a
      *    buffered one at runtime.
+     *  - `@sensitive` propagated from the target shape, so the HTTP binding
+     *    protocol can mark the value of a header bound to a `@sensitive` shape
+     *    as sensitive.
      *
      * Used for struct/union members, list members, map keys, and map values —
      * any [MemberShape] that gets emitted as a `_MEMBER` / `_KEY` / `_VALUE`
@@ -1615,7 +1618,18 @@ class SchemaGenerator(
             } else {
                 ""
             }
-        return baseChain + targetTimestampFormat + targetMediaType + targetStreaming
+        val targetSensitive =
+            if (
+                !member.hasTrait(software.amazon.smithy.model.traits.SensitiveTrait::class.java) &&
+                target.hasTrait(software.amazon.smithy.model.traits.SensitiveTrait::class.java)
+            ) {
+                knownTraitSetter(
+                    target.expectTrait(software.amazon.smithy.model.traits.SensitiveTrait::class.java),
+                ) ?: ""
+            } else {
+                ""
+            }
+        return baseChain + targetTimestampFormat + targetMediaType + targetStreaming + targetSensitive
     }
 
     /**

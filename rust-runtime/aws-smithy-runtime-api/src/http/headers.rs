@@ -12,10 +12,22 @@ use std::str::FromStr;
 
 /// Header names whose values must be redacted in Debug output to prevent
 /// credential / session-token / customer-key leakage via tracing.
+///
+/// Values marked sensitive with `http::HeaderValue::set_sensitive` are redacted too, whatever
+/// their name.
 const DENYLIST: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "x-amz-security-token",
+    "x-amz-s3session-token",
+    "x-amz-sso_bearer_token",
+    "x-aws-ec2-metadata-token",
+    // Tokens that service models bind to headers (Connect Participant, WorkDocs, Managed
+    // Grafana), and the DPoP proof sent by the `aws-config` login credentials provider.
+    "x-amz-bearer",
+    "authentication",
+    "grafana-token",
+    "dpop",
     "cookie",
     "set-cookie",
     "x-amz-server-side-encryption-customer-key",
@@ -50,7 +62,7 @@ impl Debug for Headers {
         let mut map = f.debug_map();
         for (key, value) in self.headers.iter() {
             let name = key.as_str();
-            if is_sensitive(name) {
+            if is_sensitive(name) || value.is_sensitive() {
                 map.entry(
                     &name,
                     &format_args!("** redacted (length={}) **", value.as_bytes().len()),
@@ -239,7 +251,7 @@ impl Headers {
         value: impl AsHeaderComponent,
     ) -> Option<String> {
         let key = header_name(key, false).unwrap();
-        let value = header_value(value.into_maybe_static().unwrap(), false).unwrap();
+        let value = header_value(value, false).unwrap();
         self.headers
             .insert(key, value)
             .and_then(|old_value| old_value.try_as_str().map(str::to_string))
@@ -256,7 +268,7 @@ impl Headers {
         value: impl AsHeaderComponent,
     ) -> Result<Option<String>, HttpError> {
         let key = header_name(key, true)?;
-        let value = header_value(value.into_maybe_static()?, true)?;
+        let value = header_value(value, true)?;
         Ok(self
             .headers
             .insert(key, value)
@@ -269,7 +281,7 @@ impl Headers {
     /// If the key is not valid ASCII, or if the value is not valid UTF-8, this function will panic.
     pub fn append(&mut self, key: impl AsHeaderComponent, value: impl AsHeaderComponent) -> bool {
         let key = header_name(key.into_maybe_static().unwrap(), false).unwrap();
-        let value = header_value(value.into_maybe_static().unwrap(), false).unwrap();
+        let value = header_value(value, false).unwrap();
         self.headers.append(key, value)
     }
 
@@ -282,7 +294,7 @@ impl Headers {
         value: impl AsHeaderComponent,
     ) -> Result<bool, HttpError> {
         let key = header_name(key.into_maybe_static()?, true)?;
-        let value = header_value(value.into_maybe_static()?, true)?;
+        let value = header_value(value, true)?;
         Ok(self.headers.append(key, value))
     }
 
@@ -364,6 +376,11 @@ mod sealed {
         {
             Err(self)
         }
+
+        /// Whether this component is an `http` header value marked sensitive
+        fn is_sensitive(&self) -> bool {
+            false
+        }
     }
 
     impl AsHeaderComponent for &'static str {
@@ -416,6 +433,10 @@ mod sealed {
                 HttpError::non_utf8_header(NonUtf8Header::new(self.as_bytes().to_vec(), err))
             })
         }
+
+        fn is_sensitive(&self) -> bool {
+            http_02x::HeaderValue::is_sensitive(self)
+        }
     }
 
     #[cfg(feature = "http-02x")]
@@ -465,6 +486,10 @@ mod sealed {
                 HttpError::non_utf8_header(NonUtf8Header::new(self.as_bytes().to_vec(), err))
             })
         }
+
+        fn is_sensitive(&self) -> bool {
+            http_1x::HeaderValue::is_sensitive(self)
+        }
     }
 }
 
@@ -507,7 +532,13 @@ mod header_value {
         pub(crate) fn into_http02x(self) -> http_02x::HeaderValue {
             match self._private {
                 Inner::H0(v) => v,
-                Inner::H1(v) => http_02x::HeaderValue::from_maybe_shared(v).expect("unreachable"),
+                Inner::H1(v) => {
+                    let sensitive = v.is_sensitive();
+                    let mut value =
+                        http_02x::HeaderValue::from_maybe_shared(v).expect("unreachable");
+                    value.set_sensitive(sensitive);
+                    value
+                }
             }
         }
 
@@ -516,7 +547,23 @@ mod header_value {
             match self._private {
                 Inner::H1(v) => v,
                 #[cfg(feature = "http-02x")]
-                Inner::H0(v) => http_1x::HeaderValue::from_maybe_shared(v).expect("unreachable"),
+                Inner::H0(v) => {
+                    let sensitive = v.is_sensitive();
+                    let mut value =
+                        http_1x::HeaderValue::from_maybe_shared(v).expect("unreachable");
+                    value.set_sensitive(sensitive);
+                    value
+                }
+            }
+        }
+
+        /// Whether this value is marked sensitive, so its contents are kept out of `Debug`
+        /// output. See `http::HeaderValue::set_sensitive`.
+        pub(crate) fn is_sensitive(&self) -> bool {
+            match &self._private {
+                #[cfg(feature = "http-02x")]
+                Inner::H0(v) => v.is_sensitive(),
+                Inner::H1(v) => v.is_sensitive(),
             }
         }
     }
@@ -614,8 +661,18 @@ fn header_name(
     })
 }
 
-fn header_value(value: MaybeStatic, panic_safe: bool) -> Result<HeaderValue, HttpError> {
-    let header = match value {
+fn header_value(value: impl AsHeaderComponent, panic_safe: bool) -> Result<HeaderValue, HttpError> {
+    // An `http` header value marked sensitive stays sensitive once stored, and an error about it
+    // does not repeat it.
+    let sensitive = value.is_sensitive();
+    let value = value.into_maybe_static().map_err(|err| {
+        if sensitive {
+            err.redact_header_value()
+        } else {
+            err
+        }
+    })?;
+    let mut header = match value {
         Cow::Borrowed(b) if panic_safe => {
             http_1x::HeaderValue::try_from(b).map_err(HttpError::invalid_header_value)?
         }
@@ -624,7 +681,8 @@ fn header_value(value: MaybeStatic, panic_safe: bool) -> Result<HeaderValue, Htt
             http_1x::HeaderValue::try_from(s).map_err(HttpError::invalid_header_value)?
         }
     };
-    // `value` is a `Cow<'static, str>`, so the result is valid UTF-8 by construction.
+    header.set_sensitive(sensitive);
+    // `value` converted to a `Cow<'static, str>`, so the result is valid UTF-8 by construction.
     Ok(HeaderValue::from_http1x(header))
 }
 
@@ -1017,5 +1075,115 @@ mod redaction_tests {
         headers.insert("authorization", value);
         let output = format!("{:?}", headers);
         assert!(output.contains("length=20"));
+    }
+
+    #[test]
+    fn debug_redacts_sdk_credential_headers() {
+        for name in [
+            "x-amz-s3session-token",
+            "x-amz-sso_bearer_token",
+            "x-aws-ec2-metadata-token",
+            "x-amz-bearer",
+            "authentication",
+            "grafana-token",
+            "dpop",
+        ] {
+            let mut headers = Headers::new();
+            headers.insert(name, "TOKENMARKER_DO_NOT_LOG");
+            let output = format!("{:?}", headers);
+            assert!(!output.contains("TOKENMARKER_DO_NOT_LOG"));
+            assert!(output.contains(name));
+            assert!(output.contains("** redacted"));
+        }
+    }
+
+    fn sensitive_value(value: &'static str) -> http_1x::HeaderValue {
+        let mut value = http_1x::HeaderValue::from_static(value);
+        value.set_sensitive(true);
+        value
+    }
+
+    #[test]
+    fn debug_redacts_values_marked_sensitive() {
+        let mut headers = Headers::new();
+        headers.insert("x-inserted", sensitive_value("INSERTMARKER"));
+        headers.append("x-appended", sensitive_value("APPENDMARKER"));
+        headers
+            .try_insert("x-try-inserted", sensitive_value("TRYINSERTMARKER"))
+            .unwrap();
+        headers
+            .try_append("x-try-appended", sensitive_value("TRYAPPENDMARKER"))
+            .unwrap();
+        headers.insert("x-plain", http_1x::HeaderValue::from_static("plain-value"));
+        let output = format!("{:?}", headers);
+        for marker in [
+            "INSERTMARKER",
+            "APPENDMARKER",
+            "TRYINSERTMARKER",
+            "TRYAPPENDMARKER",
+        ] {
+            assert!(!output.contains(marker));
+        }
+        assert!(output.contains("x-try-appended"));
+        assert!(output.contains("length=15"));
+        assert!(output.contains("plain-value"));
+    }
+
+    #[cfg(feature = "http-1x")]
+    #[test]
+    fn values_marked_sensitive_stay_sensitive_in_http_1x_headers() {
+        let mut headers = Headers::new();
+        headers.insert("x-token", sensitive_value("value"));
+        headers.insert("x-plain", "value");
+        let converted = headers.http1_headermap();
+        assert!(converted["x-token"].is_sensitive());
+        assert!(!converted["x-plain"].is_sensitive());
+    }
+
+    #[cfg(feature = "http-02x")]
+    #[test]
+    fn values_marked_sensitive_stay_sensitive_in_http_02x_headers() {
+        let mut legacy = http_02x::HeaderValue::from_static("LEGACYMARKER");
+        legacy.set_sensitive(true);
+        let mut headers = Headers::new();
+        headers.insert("x-token", sensitive_value("value"));
+        headers.insert("x-legacy-token", legacy);
+        headers.insert("x-plain", "value");
+        let output = format!("{:?}", headers);
+        assert!(!output.contains("LEGACYMARKER"));
+        let converted = headers.http0_headermap();
+        assert!(converted["x-token"].is_sensitive());
+        assert!(converted["x-legacy-token"].is_sensitive());
+        assert!(!converted["x-plain"].is_sensitive());
+    }
+
+    #[test]
+    fn errors_do_not_repeat_values_marked_sensitive() {
+        let marker = b"NONUTF8MARKER";
+        let mut bytes = marker.to_vec();
+        bytes.push(0xff);
+        let mut value = http_1x::HeaderValue::from_bytes(&bytes).unwrap();
+        value.set_sensitive(true);
+
+        let err = Headers::new()
+            .try_insert("x-token", value.clone())
+            .unwrap_err();
+        let display = err.to_string();
+        assert!(!display.contains("NONUTF8MARKER"));
+        assert!(display.contains("length=14"));
+        // `Debug` would hold the value as a list of byte values.
+        let marker_bytes = format!("{:?}", &marker[..]);
+        let marker_bytes = marker_bytes.trim_end_matches(']');
+        assert!(!format!("{err:?}").contains(marker_bytes));
+
+        let err = Headers::new()
+            .try_append("x-token", value.clone())
+            .unwrap_err();
+        assert!(!err.to_string().contains("NONUTF8MARKER"));
+
+        // A value that is not marked sensitive is still reported.
+        value.set_sensitive(false);
+        let err = Headers::new().try_insert("x-token", value).unwrap_err();
+        assert!(err.to_string().contains("NONUTF8MARKER"));
     }
 }

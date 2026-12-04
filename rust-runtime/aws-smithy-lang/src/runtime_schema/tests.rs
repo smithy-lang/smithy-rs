@@ -275,8 +275,10 @@ fn member_traits_and_target_propagation() {
         "ex#Time": {"type": "timestamp", "traits": {"smithy.api#timestampFormat": "epoch-seconds"}},
         "ex#Json": {"type": "string", "traits": {"smithy.api#mediaType": "application/json"}},
         "ex#Stream": {"type": "blob", "traits": {"smithy.api#streaming": {}}},
+        "ex#Secret": {"type": "string", "traits": {"smithy.api#sensitive": {}}},
         "ex#S": {"type": "structure", "members": {
             "inherited": {"target": "ex#Time"},
+            "secret": {"target": "ex#Secret"},
             "own": {"target": "ex#Time", "traits": {"smithy.api#timestampFormat": "http-date"}},
             "json": {"target": "ex#Json"},
             "body": {"target": "ex#Stream", "traits": {"smithy.api#httpPayload": {}}},
@@ -315,6 +317,8 @@ fn member_traits_and_target_propagation() {
         );
         assert!(member("body").streaming());
         assert!(member("body").http_payload().is_some());
+        assert!(member("secret").sensitive().is_some());
+        assert!(member("json").sensitive().is_none());
 
         let all = member("all");
         assert!(all.sensitive().is_some());
