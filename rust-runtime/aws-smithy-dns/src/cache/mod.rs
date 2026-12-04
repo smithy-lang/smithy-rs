@@ -403,7 +403,6 @@ impl OperationHandlerContext {
 }
 
 pub(crate) trait CachingResolverState {
-
     fn handle_operation(
         &mut self,
         context: &OperationHandlerContext,

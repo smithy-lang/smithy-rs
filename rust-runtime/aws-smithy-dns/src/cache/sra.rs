@@ -672,11 +672,11 @@ impl CachingResolverState for SraCachingResolverState {
 #[cfg(test)]
 mod testing {
     use super::*;
+    use approx::assert_relative_eq;
     use aws_smithy_runtime_api::client::dns::{
         AddressPenaltyCategory, HostEventAddressPenalty, HostEventInformation,
     };
     use std::sync::Mutex;
-    use approx::assert_relative_eq;
 
     #[test]
     fn generational_address_set_newly_created_is_empty() {
@@ -1203,8 +1203,10 @@ mod testing {
         assert!(!context.entry.pending_requests.is_empty());
         assert!(result_target.lock().unwrap().take().is_none());
         assert!(context.entry.pending_resolution);
-        assert_eq!(            context.mock_clock.get_current_time(),
-                               context.entry.last_resolution_request_timepoint);
+        assert_eq!(
+            context.mock_clock.get_current_time(),
+            context.entry.last_resolution_request_timepoint
+        );
         let last_background_resolve_timepoint = context.entry.last_background_resolve_timepoint;
         assert!(last_background_resolve_timepoint.is_some());
         assert_eq!(
@@ -1400,7 +1402,10 @@ mod testing {
 
         let now = context.mock_clock.get_current_time();
         assert_eq!(now, context.entry.last_resolution_request_timepoint);
-        assert_eq!(now, context.entry.last_background_resolve_timepoint.unwrap());
+        assert_eq!(
+            now,
+            context.entry.last_background_resolve_timepoint.unwrap()
+        );
 
         // should have used the cached results, but also a resolve should be pending because enough
         // time has passed
@@ -2366,7 +2371,6 @@ mod testing {
 
     #[test]
     fn host_entry_cache_underfilled_single_address() {
-
         let mut context = HostEntryTestContext::default();
         initialize_resolution_test_context_single(&mut context);
 
@@ -2379,13 +2383,11 @@ mod testing {
         assert!(!context.entry.is_cache_underfilled());
 
         submit_requests(&mut context, 1, 0);
-        apply_mock_result_to_context(&mut context);
 
         // both vend counts should be 2
         assert!(!context.entry.is_cache_underfilled());
 
         submit_requests(&mut context, 1, 0);
-        apply_mock_result_to_context(&mut context);
 
         // both vend counts should be 3, crossing the threshold
         assert!(context.entry.is_cache_underfilled());
@@ -2395,19 +2397,149 @@ mod testing {
 
         assert!(!context.entry.is_cache_underfilled());
     }
-/*
+
     #[test]
     fn host_entry_cache_underfilled_multi_address() {
         let mut context = HostEntryTestContext::default();
+        initialize_resolution_test_context_multiple(&mut context);
+
+        submit_requests(&mut context, 1, 0);
+        assert_eq!(1, context.entry.pending_requests.len());
+
+        apply_mock_result_to_context(&mut context);
+
+        // both vend counts should be 1
+        assert!(!context.entry.is_cache_underfilled());
+
+        submit_requests(&mut context, 2, 0);
+        // both vend counts should be 3, crossing the threshold
+        assert!(context.entry.is_cache_underfilled());
+
+        // advance time enough to get a new background resolve, getting a second address
+        context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
+        submit_requests(&mut context, 1, 0);
+        apply_mock_result_to_context(&mut context);
+
+        // should barely not be underfilled now that we have two addresses and a total vend count of 4
+        assert!(!context.entry.is_cache_underfilled());
+
+        // but 1 more request should send us back over the threshold again
+        submit_requests(&mut context, 1, 0);
+        assert!(context.entry.is_cache_underfilled());
+    }
+
+    #[test]
+    fn host_entry_passive_resolve_sequence() {
+        let mut context = HostEntryTestContext::default();
         initialize_resolution_test_context_single(&mut context);
-    }*/
+
+        submit_requests(&mut context, 3, 0);
+        assert_eq!(3, context.entry.pending_requests.len());
+
+        apply_mock_result_to_context(&mut context);
+
+        let mut now = context.mock_clock.get_current_time();
+        assert_eq!(context.entry.last_passive_resolution_check_timepoint, now);
+        assert_eq!(
+            now + DEFAULT_REFRESH_DELAY,
+            context.entry.next_service_time().unwrap()
+        );
+        assert_eq!(1, context.mock_results.get_call_count());
+
+        // vend count is 3 and there's only one address available, so passive resolution should
+        // trigger every refresh delay
+
+        // nothing should happen if not enough time has passed
+        assert!(context.entry.service(
+            context.mock_clock.get_current_time(),
+            &context.operation_handler_context
+        ));
+        assert_eq!(1, context.mock_results.get_call_count());
+
+        for i in 0..4 {
+            // advance enough to trigger a background resolve if serviced
+            context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
+            now = context.mock_clock.get_current_time();
+            assert!(context
+                .entry
+                .service(now, &context.operation_handler_context));
+            assert_eq!(now, context.entry.last_passive_resolution_check_timepoint);
+            assert_eq!(
+                now,
+                context.entry.last_background_resolve_timepoint.unwrap()
+            );
+            assert_eq!(i + 2, context.mock_results.get_call_count());
+
+            // complete the pending resolution that we triggered
+            apply_mock_result_to_context(&mut context);
+        }
+    }
+
+    #[test]
+    fn host_entry_passive_resolve_no_sequence_if_disabled() {
+        let config = ResolverConfig::builder()
+            .with_use_passive_resolution(false)
+            .build();
+        let mut context = HostEntryTestContext::new(config);
+        initialize_resolution_test_context_single(&mut context);
+
+        submit_requests(&mut context, 3, 0);
+        assert_eq!(3, context.entry.pending_requests.len());
+
+        apply_mock_result_to_context(&mut context);
+
+        let mut now = context.mock_clock.get_current_time();
+        assert_eq!(context.entry.last_passive_resolution_check_timepoint, now);
+        assert_eq!(1, context.mock_results.get_call_count());
+
+        // vend count is 3 and there's only one address available, so passive resolution should
+        // trigger every refresh delay.  But we've disabled it, so it won't.
+
+        for i in 0..4 {
+            // advance enough to trigger a background resolve if it wasn't already disabled
+            context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
+            now = context.mock_clock.get_current_time();
+            assert!(context
+                .entry
+                .service(now, &context.operation_handler_context));
+
+            // nothing should have happened
+            assert_eq!(1, context.mock_results.get_call_count());
+        }
+    }
+
+    #[test]
+    fn host_entry_passive_resolve_no_sequence_if_cache_not_underfilled() {
+        let mut context = HostEntryTestContext::default();
+        initialize_resolution_test_context_single(&mut context);
+
+        submit_requests(&mut context, 1, 0);
+        assert_eq!(1, context.entry.pending_requests.len());
+
+        apply_mock_result_to_context(&mut context);
+
+        let mut now = context.mock_clock.get_current_time();
+        assert_eq!(context.entry.last_passive_resolution_check_timepoint, now);
+        assert_eq!(1, context.mock_results.get_call_count());
+
+        // vend count is 1 and there's only one address available, so passive resolution should
+        // not trigger.
+
+        for i in 0..4 {
+            // advance enough to trigger a background resolve if it wasn't already disabled
+            context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
+            now = context.mock_clock.get_current_time();
+            assert!(context
+                .entry
+                .service(now, &context.operation_handler_context));
+
+            // nothing should have happened
+            assert_eq!(1, context.mock_results.get_call_count());
+        }
+    }
 
     // New tests
     //
-    // underfilled checks
-    //
-    // passive resolution pings (mock time)
-    // passive resolution no pings if disabled
     // passive resolution no pings if cache not underfilled
     //
     // service self-cleanup test
