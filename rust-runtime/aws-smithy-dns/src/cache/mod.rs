@@ -378,11 +378,11 @@ pub(crate) trait CachingResolverState {
         operation: ResolverOperation,
     ) -> ();
 
-    fn next_passive_resolve(&self) -> Duration {
+    fn til_next_service_time(&self) -> Duration {
         Duration::MAX
     }
 
-    fn handle_passive_resolve(&mut self, _context: &OperationHandlerContext) {}
+    fn handle_service(&mut self, _context: &OperationHandlerContext) {}
 }
 
 /// Represents the centralized, recurrent task that handles ResolverOperation instances
@@ -469,7 +469,7 @@ where
 
         // runs until recv returns None implying all input queue Sender clones are gone
         loop {
-            let passive_resolve_timer = tokio::time::sleep(state.next_passive_resolve());
+            let service_timer = tokio::time::sleep(state.til_next_service_time());
 
             tokio::select! {
                 recv_result = receiver.recv() => {
@@ -482,8 +482,8 @@ where
                         }
                     }
                 }
-                _ = passive_resolve_timer => {
-                    state.handle_passive_resolve(context);
+                _ = service_timer => {
+                    state.handle_service(context);
                 }
             }
         }

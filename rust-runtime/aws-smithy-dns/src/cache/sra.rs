@@ -39,7 +39,7 @@ where
     /// move from unhealthy back to healthy
     unhealthy_addresses_by_expiration: PriorityQueue<T, Reverse<Instant>>,
 
-    /// Number of times a tracked address has completed a resolution request.
+    /// Number of times a tracked address has been used to complete a resolution request.
     address_vend_counts: HashMap<T, u64>,
 }
 
@@ -187,10 +187,22 @@ where
             None
         }
     }
+
+    #[cfg(test)]
+    fn get_vend_count(&self, address: T) -> u64 {
+        if let Some(count) = self.address_vend_counts.get(&address) {
+            *count
+        } else {
+            0
+        }
+    }
 }
 
 /// Per-host-name struct that tracks resolved addresses, pending resolution requests, and more.
 struct HostEntry {
+    /// host name this entry tracks
+    name: String,
+
     /// ordered queue of resolution requests that have not yet been completed
     pending_requests: VecDeque<ResolveRequestInternal>,
 
@@ -231,9 +243,10 @@ const MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION: f64 = 1.5;
 
 impl HostEntry {
     /// Create a new HostEntry instance
-    fn new(config: Arc<ResolverConfig>) -> HostEntry {
+    fn new(name: &str, config: Arc<ResolverConfig>) -> HostEntry {
         let now = config.clock()();
         HostEntry {
+            name: name.to_string(),
             pending_requests: VecDeque::new(),
             ipv4_addresses: GenerationalAddressSet::new(),
             ipv6_addresses: GenerationalAddressSet::new(),
@@ -488,6 +501,43 @@ impl HostEntry {
             || self.ipv6_addresses.compute_average_vend_ratio()
                 >= MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION
     }
+
+    fn next_service_time(&self) -> Option<Instant> {
+        let next_passive_resolution_check = self
+            .last_passive_resolution_check_timepoint
+            .checked_add(self.config.refresh_delay());
+        let next_inactivity_check = self
+            .last_resolution_request_timepoint
+            .checked_add(self.config.resolution_inactivity_period());
+
+        // awkward way of getting the minimum of optional timepoints
+        match (next_passive_resolution_check, next_inactivity_check) {
+            (Some(passive), Some(inactivity)) => Some(passive.min(inactivity)),
+            (passive_option, None) => passive_option,
+            (None, inactivity_option) => inactivity_option,
+        }
+    }
+
+    fn service(&mut self, now: Instant, context: &OperationHandlerContext) -> bool {
+        // have we exceeded the inactivity interval?
+        if let Some(expiration_timepoint) = self
+            .last_resolution_request_timepoint
+            .checked_add(self.config.resolution_inactivity_period())
+        {
+            if expiration_timepoint <= now {
+                return false;
+            }
+        }
+
+        // try a passive resolve
+        self.last_passive_resolution_check_timepoint = now;
+        if self.is_cache_underfilled() {
+            let passive_request = ResolveRequest::builder(&self.name).build();
+            self.check_for_background_resolve(now, &passive_request, context);
+        }
+
+        true
+    }
 }
 
 pub(crate) struct SraCachingResolverState {
@@ -495,7 +545,7 @@ pub(crate) struct SraCachingResolverState {
 
     config: Arc<ResolverConfig>,
 
-    passive_resolves: PriorityQueue<String, Reverse<Instant>>,
+    service_times: PriorityQueue<String, Reverse<Instant>>,
 }
 
 impl SraCachingResolverState {
@@ -503,7 +553,7 @@ impl SraCachingResolverState {
         SraCachingResolverState {
             hosts: HashMap::new(),
             config,
-            passive_resolves: PriorityQueue::new(),
+            service_times: PriorityQueue::new(),
         }
     }
 
@@ -512,14 +562,11 @@ impl SraCachingResolverState {
         context: &OperationHandlerContext,
         request: ResolveRequestInternal,
     ) {
-        if !self.hosts.contains_key(request.request().name()) {
-            let name = request.request().name();
-            let new_entry = HostEntry::new(self.config.clone());
+        let name = request.request().name();
+        if !self.hosts.contains_key(name) {
+            let new_entry = HostEntry::new(name, self.config.clone());
 
-            self.update_passive_resolve_timestamp(
-                new_entry.last_passive_resolution_check_timepoint,
-                name,
-            );
+            self.update_service_time(name);
             self.hosts.insert(name.to_string(), new_entry);
         }
 
@@ -528,18 +575,18 @@ impl SraCachingResolverState {
         host_entry.handle_resolve_request(request, context);
     }
 
-    fn update_passive_resolve_timestamp(
-        &mut self,
-        last_passive_resolution_check_timepoint: Instant,
-        name: &str,
-    ) {
-        let next_passive_resolve_option =
-            last_passive_resolution_check_timepoint.checked_add(self.config.refresh_delay());
-        if let Some(next_passive_resolve) = next_passive_resolve_option {
-            self.passive_resolves
-                .push(name.to_string(), Reverse(next_passive_resolve));
+    fn update_service_time(&mut self, name: &str) {
+        let next_service_time_option = if let Some(entry) = self.hosts.get(name) {
+            entry.next_service_time()
         } else {
-            self.passive_resolves.remove(name);
+            None
+        };
+
+        if let Some(next_service_time) = next_service_time_option {
+            self.service_times
+                .push(name.to_string(), Reverse(next_service_time));
+        } else {
+            self.service_times.remove(name);
         }
     }
 
@@ -571,44 +618,34 @@ impl CachingResolverState for SraCachingResolverState {
         }
     }
 
-    fn next_passive_resolve(&self) -> Duration {
-        if let Some(next_resolve_pair) = self.passive_resolves.peek() {
+    fn til_next_service_time(&self) -> Duration {
+        if let Some(next_service_time_entry) = self.service_times.peek() {
             let now = self.config.clock()();
-            let next_resolve_time = next_resolve_pair.1 .0;
-
-            return next_resolve_time.saturating_duration_since(now);
+            let next_service_time = next_service_time_entry.1 .0;
+            return next_service_time.saturating_duration_since(now);
         }
 
         Duration::MAX
     }
 
-    fn handle_passive_resolve(&mut self, context: &OperationHandlerContext) {
+    fn handle_service(&mut self, context: &OperationHandlerContext) {
         let now = (self.config.clock())();
-        while !self.passive_resolves.is_empty() {
-            if self.passive_resolves.peek().unwrap().1 .0 > now {
+        while !self.service_times.is_empty() {
+            if self.service_times.peek().unwrap().1 .0 > now {
                 return;
             }
 
-            let passive_resolve_entry = self.passive_resolves.pop().unwrap();
-            if let Some(entry) = self.hosts.get_mut(&passive_resolve_entry.0) {
-                // have we exceeded the inactivity interval?
-                if let Some(expiration_timepoint) = entry
-                    .last_resolution_request_timepoint
-                    .checked_add(self.config.resolution_inactivity_period())
-                {
-                    if expiration_timepoint <= now {
-                        self.hosts.remove(&passive_resolve_entry.0);
-                        continue;
-                    }
-                }
+            let service_entry = self.service_times.pop().unwrap();
+            let entry_name = &service_entry.0;
+            let mut is_entry_active = false;
+            if let Some(entry) = self.hosts.get_mut(entry_name) {
+                is_entry_active = entry.service(now, context);
+            }
 
-                // try a passive resolve
-                entry.last_resolution_request_timepoint = now;
-                if entry.is_cache_underfilled() {
-                    let passive_request = ResolveRequest::builder(&passive_resolve_entry.0).build();
-                    entry.check_for_background_resolve(now, &passive_request, context);
-                }
-                self.update_passive_resolve_timestamp(now, &passive_resolve_entry.0);
+            if is_entry_active {
+                self.update_service_time(entry_name);
+            } else {
+                self.hosts.remove(entry_name);
             }
         }
     }
@@ -628,6 +665,7 @@ mod testing {
 
         assert!(address_set.empty());
         assert!(!address_set.contains(&Ipv4Addr::new(127, 0, 0, 1)));
+        assert_eq!(0, address_set.get_vend_count(Ipv4Addr::new(127, 0, 0, 1)));
     }
 
     #[test]
@@ -640,6 +678,7 @@ mod testing {
         assert!(address_set.contains(&loopback));
         assert_eq!(Some(0), address_set.get_healthy_data(loopback));
         assert_eq!(None, address_set.get_unhealthy_timestamp(loopback));
+        assert_eq!(0, address_set.get_vend_count(loopback));
 
         let local = Ipv4Addr::new(192, 168, 0, 1);
         address_set.add_address(local);
@@ -647,6 +686,7 @@ mod testing {
         assert!(address_set.contains(&local));
         assert_eq!(Some(0), address_set.get_healthy_data(local));
         assert_eq!(None, address_set.get_unhealthy_timestamp(local));
+        assert_eq!(0, address_set.get_vend_count(local));
     }
 
     #[test]
@@ -696,6 +736,8 @@ mod testing {
         assert!(acquired_addresses.contains(&loopback));
         assert!(acquired_addresses.contains(&local));
         assert_eq!(1, address_set.current_generation());
+        assert_eq!(1, address_set.get_vend_count(loopback));
+        assert_eq!(1, address_set.get_vend_count(local));
     }
 
     #[test]
@@ -717,6 +759,7 @@ mod testing {
         }
 
         assert_eq!(3, address_set.current_generation());
+        assert_eq!(3, address_set.get_vend_count(loopback));
     }
 
     #[test]
@@ -748,6 +791,8 @@ mod testing {
         }
 
         assert_eq!(3, address_set.current_generation());
+        assert_eq!(3, address_set.get_vend_count(loopback));
+        assert_eq!(3, address_set.get_vend_count(local));
     }
 
     #[test]
@@ -992,7 +1037,7 @@ mod testing {
             let arc_config = Arc::new(config);
 
             Self {
-                entry: HostEntry::new(arc_config.clone()),
+                entry: HostEntry::new("fakehost.com", arc_config.clone()),
                 config: arc_config,
                 operation_handler_context: OperationHandlerContext {
                     resolution_function: mock_resolution_function,
