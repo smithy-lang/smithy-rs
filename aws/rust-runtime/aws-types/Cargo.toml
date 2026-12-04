@@ -1,6 +1,6 @@
 [package]
 name = "aws-types"
-version = "1.7.0"
+version = "1.8.0"
 authors = ["AWS Rust SDK Team <aws-sdk-rust@amazon.com>", "Russell Cohen <rcoh@amazon.com>"]
 description = "Cross-service types for the AWS SDK."
 edition = "2021"
@@ -32,6 +32,9 @@ tracing-test = "0.2.5"
 tokio = { version = "1.49.0", features = ["rt", "macros"] }
 aws-smithy-runtime-api = { path = "../../../rust-runtime/aws-smithy-runtime-api", features = ["http-02x"] }
 aws-smithy-runtime = { path = "../../../rust-runtime/aws-smithy-runtime", features = ["client"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [build-dependencies]
 rustc_version = "0.4.0"
