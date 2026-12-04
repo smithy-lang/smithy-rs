@@ -423,14 +423,24 @@ impl RuntimeEntries {
             .map(|(fqn, registration)| ResolvedEntry::from_runtime(fqn, registration))
     }
 
-    /// The first entry whose shape name is `shape_name`, as
-    /// [`TypeRegistry::entry_for_error_code`] matches static entries.
+    /// The entry with the smallest shape ID whose shape name is `shape_name`,
+    /// as [`TypeRegistry::entry_for_error_code`] matches static entries.
     fn resolve_shape_name(&self, shape_name: &str) -> Option<ResolvedEntry<'_>> {
-        self.by_fqn.iter().find_map(|(fqn, registration)| {
-            (shape_name_of(fqn) == shape_name)
-                .then(|| ResolvedEntry::from_runtime(fqn, registration))
-        })
+        self.by_fqn
+            .iter()
+            .filter(|(fqn, _)| shape_name_of(fqn) == shape_name)
+            .min_by_key(|&(fqn, _)| &**fqn)
+            .map(|(fqn, registration)| ResolvedEntry::from_runtime(fqn, registration))
     }
+}
+
+/// The shape ID a wire error code names, if it is fully qualified: the code
+/// without a trailing `:url` suffix, when that contains `#`.
+fn qualified_error_code(wire_code: &str) -> Option<&str> {
+    let code = wire_code
+        .split_once(':')
+        .map_or(wire_code, |(code, _)| code);
+    code.contains('#').then_some(code)
 }
 
 /// The shape name of a fully qualified shape ID, as [`ShapeId::shape_name`]
@@ -562,6 +572,14 @@ impl TypeRegistry {
     /// registered shape's name; per-operation and per-service error sets are
     /// small, so a linear scan is sufficient and needs no extra generated index.
     ///
+    /// Shape IDs are unique within a registry, but shape names are not. If
+    /// several entries have the code's shape name, a code that is a registered
+    /// shape ID (after removing a `:url` suffix) resolves to that entry, and
+    /// any other code resolves to the entry with the smallest shape ID, in
+    /// byte order. The result never depends on insertion order. To give one
+    /// set of errors precedence over another, layer their registries with
+    /// [`Self::or`].
+    ///
     /// Returns `None` if no registered shape's name matches the code.
     ///
     /// Sees only static entries; use [`Self::resolve_error_code`] to include
@@ -571,9 +589,23 @@ impl TypeRegistry {
     // carries that trait — awsQueryCompatible services can emit a custom error
     // code that differs from the shape name, which this name-based match would miss.
     pub fn entry_for_error_code(&self, wire_code: &str) -> Option<&RegistryEntry> {
-        let wire_code = sanitize_error_code(wire_code);
-        self.iter()
-            .find_map(|(id, entry)| (id.shape_name() == wire_code).then_some(entry))
+        if let Some(entry) = qualified_error_code(wire_code).and_then(|fqn| self.entries.get(fqn)) {
+            return Some(entry);
+        }
+        self.static_error_code_match(sanitize_error_code(wire_code))
+            .map(|(_, entry)| entry)
+    }
+
+    /// The static entry with the smallest shape ID whose shape name is
+    /// `shape_name`.
+    fn static_error_code_match(
+        &self,
+        shape_name: &str,
+    ) -> Option<(&ShapeId<'static>, &RegistryEntry)> {
+        self.entries
+            .iter()
+            .filter(|(id, _)| id.shape_name() == shape_name)
+            .min_by_key(|&(id, _)| id.as_str())
     }
 
     /// Look up the entry of either kind for `id`, or `None` if not registered.
@@ -607,28 +639,29 @@ impl TypeRegistry {
     /// code, or `None` if no registered shape's name matches the code.
     ///
     /// The code is sanitized and matched by shape name as in
-    /// [`Self::entry_for_error_code`]. This does not build a runtime entry's
-    /// schema.
-    ///
-    /// Shape IDs are unique within a registry, but shape names are not. If two
-    /// entries share the shape name the code matches, which one this returns is
-    /// unspecified. To give one set of errors precedence over another, layer
-    /// their registries with [`Self::or`].
+    /// [`Self::entry_for_error_code`], and entries that share a shape name are
+    /// chosen between the same way, whatever their kinds. This does not build
+    /// a runtime entry's schema.
     //
     // TODO(schema-error): honor an `@awsQueryError` code override here too, as
     // noted on `entry_for_error_code`.
     pub fn resolve_error_code(&self, wire_code: &str) -> Option<ResolvedEntry<'_>> {
-        let shape_name = sanitize_error_code(wire_code);
-        let resolve_static = || {
-            self.entries.iter().find_map(|(id, entry)| {
-                (id.shape_name() == shape_name).then(|| ResolvedEntry::from_static(id, entry))
-            })
-        };
-        match self.runtime.as_deref() {
-            None => resolve_static(),
-            Some(runtime) if self.entries.is_empty() => runtime.resolve_shape_name(shape_name),
-            Some(runtime) => resolve_static().or_else(|| runtime.resolve_shape_name(shape_name)),
+        if let Some(entry) = qualified_error_code(wire_code).and_then(|fqn| self.resolve_fqn(fqn)) {
+            return Some(entry);
         }
+        let shape_name = sanitize_error_code(wire_code);
+        let static_match = self
+            .static_error_code_match(shape_name)
+            .map(|(id, entry)| ResolvedEntry::from_static(id, entry));
+        let runtime_match = self
+            .runtime
+            .as_deref()
+            .and_then(|runtime| runtime.resolve_shape_name(shape_name));
+        // No shape ID is a key of both maps, so the smallest ID is unique.
+        static_match
+            .into_iter()
+            .chain(runtime_match)
+            .min_by_key(|entry| entry.shape_id())
     }
 
     /// Deserialize the given `document` into the shape pointed to by its
@@ -2179,6 +2212,125 @@ mod tests {
             shape_name_of(M_FOO_NAME.shape_id().as_str()),
             M_FOO_NAME.shape_id().shape_name()
         );
+    }
+
+    #[test]
+    fn error_codes_shared_by_several_entries_have_one_answer() {
+        static A_FOO_SCHEMA: Schema<'static> = Schema::new_struct(
+            shape_id!("a.example", "Foo"),
+            ShapeType::Structure,
+            &[&M_FOO_NAME],
+        );
+        static B_FOO_SCHEMA: Schema<'static> = Schema::new_struct(
+            shape_id!("b.example", "Foo"),
+            ShapeType::Structure,
+            &[&M_FOO_NAME],
+        );
+        fn runtime(id: ShapeId<'static>) -> OwnedRegistration {
+            owned(
+                Schema::new_struct(id, ShapeType::Structure, &FOO_MEMBERS),
+                "runtime",
+            )
+        }
+        let runtime_a = || runtime(shape_id!("a.example", "Foo"));
+        let runtime_b = || runtime(shape_id!("b.example", "Foo"));
+        let builder = TypeRegistry::builder;
+
+        // `a.example#Foo` and `b.example#Foo` as each combination of entry kinds, inserted in
+        // both orders, with the entry that the static-only `entry_for_error_code` returns.
+        type Build<'a> = Box<dyn Fn() -> TypeRegistry + 'a>;
+        let cases: Vec<(Build<'_>, Option<&str>)> = vec![
+            (
+                Box::new(|| {
+                    builder()
+                        .insert_shape(&A_FOO_SCHEMA, deserialize_foo)
+                        .insert_shape(&B_FOO_SCHEMA, deserialize_foo)
+                        .build()
+                }),
+                Some("a.example#Foo"),
+            ),
+            (
+                Box::new(|| {
+                    builder()
+                        .insert_shape(&B_FOO_SCHEMA, deserialize_foo)
+                        .insert_shape(&A_FOO_SCHEMA, deserialize_foo)
+                        .build()
+                }),
+                Some("a.example#Foo"),
+            ),
+            (
+                Box::new(|| {
+                    builder()
+                        .insert_runtime(runtime_a())
+                        .insert_runtime(runtime_b())
+                        .build()
+                }),
+                None,
+            ),
+            (
+                Box::new(|| {
+                    builder()
+                        .insert_runtime(runtime_b())
+                        .insert_runtime(runtime_a())
+                        .build()
+                }),
+                None,
+            ),
+            (
+                Box::new(|| {
+                    builder()
+                        .insert_shape(&A_FOO_SCHEMA, deserialize_foo)
+                        .insert_runtime(runtime_b())
+                        .build()
+                }),
+                Some("a.example#Foo"),
+            ),
+            (
+                Box::new(|| {
+                    builder()
+                        .insert_shape(&B_FOO_SCHEMA, deserialize_foo)
+                        .insert_runtime(runtime_a())
+                        .build()
+                }),
+                Some("b.example#Foo"),
+            ),
+        ];
+
+        for (build, static_entry) in &cases {
+            // Each registry has its own hash seed, so a result that depends on hash order
+            // differs between builds.
+            for _ in 0..32 {
+                let registry = build();
+                let resolve = |code: &str| {
+                    registry
+                        .resolve_error_code(code)
+                        .map(|entry| entry.shape_id().to_string())
+                };
+                // A bare name, or an ID that isn't registered, resolves to the smallest ID
+                // with that name, whatever the kinds and insertion order of the entries.
+                assert_eq!(resolve("Foo").as_deref(), Some("a.example#Foo"));
+                assert_eq!(resolve("c.example#Foo").as_deref(), Some("a.example#Foo"));
+                // A registered ID resolves to its own entry.
+                assert_eq!(resolve("b.example#Foo").as_deref(), Some("b.example#Foo"));
+                assert_eq!(
+                    resolve("b.example#Foo:http://internal.example.com/x").as_deref(),
+                    Some("b.example#Foo")
+                );
+
+                let static_resolve = |code: &str| {
+                    registry
+                        .entry_for_error_code(code)
+                        .map(|entry| entry.schema.shape_id().as_str().to_string())
+                };
+                assert_eq!(static_resolve("Foo").as_deref(), *static_entry);
+                if registry.runtime.is_none() {
+                    assert_eq!(
+                        static_resolve("b.example#Foo").as_deref(),
+                        Some("b.example#Foo")
+                    );
+                }
+            }
+        }
     }
 
     // -- Runtime insertion and composition tests ------------------------------------------------

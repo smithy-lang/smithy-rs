@@ -26,3 +26,8 @@ unchanged.
   kinds, and `len` and `is_empty` count both. A later insertion, or the argument
   of `compose`, replaces an entry with the same shape ID whatever the kinds of
   the two entries
+- **Error codes:** when several entries have the shape name in a wire error
+  code, `entry_for_error_code` and `resolve_error_code` return the entry whose
+  shape ID the code names, if there is one, and otherwise the entry with the
+  smallest shape ID. `entry_for_error_code` used to return whichever entry came
+  first in hash order
