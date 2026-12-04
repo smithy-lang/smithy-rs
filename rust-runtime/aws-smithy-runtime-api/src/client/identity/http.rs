@@ -5,7 +5,9 @@
 
 //! Identity types for HTTP auth
 
-use crate::client::identity::{Identity, IdentityFuture, ResolveIdentity};
+use crate::client::identity::{
+    Identity, IdentityFuture, OwnedIdentityFutureFactory, ResolveIdentity,
+};
 use crate::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::config_bag::ConfigBag;
 use std::fmt::Debug;
@@ -83,6 +85,16 @@ impl ResolveIdentity for Token {
     ) -> IdentityFuture<'a> {
         IdentityFuture::ready(Ok(self.into()))
     }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        _runtime_components: &RuntimeComponents,
+        _config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        Some(Box::new(move || {
+            IdentityFuture::ready(Ok(Identity::from(&*self)))
+        }))
+    }
 }
 
 impl From<&Token> for Identity {
@@ -157,5 +169,17 @@ impl ResolveIdentity for Login {
         _config_bag: &'a ConfigBag,
     ) -> IdentityFuture<'a> {
         IdentityFuture::ready(Ok(Identity::new(self.clone(), self.0.expiration)))
+    }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        _runtime_components: &RuntimeComponents,
+        _config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        Some(Box::new(move || {
+            let login = Login::clone(&self);
+            let expiration = login.0.expiration;
+            IdentityFuture::ready(Ok(Identity::new(login, expiration)))
+        }))
     }
 }

@@ -73,7 +73,7 @@ construct credentials from hardcoded values.
 
 use crate::Credentials;
 use aws_smithy_runtime_api::client::identity::{
-    Identity, IdentityCachePartition, IdentityFuture, ResolveIdentity,
+    Identity, IdentityCachePartition, IdentityFuture, OwnedIdentityFutureFactory, ResolveIdentity,
 };
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::config_bag::{ConfigBag, Storable, StoreReplace};
@@ -179,6 +179,19 @@ impl ResolveIdentity for SharedCredentialsProvider {
     fn cache_partition(&self) -> Option<IdentityCachePartition> {
         Some(self.1)
     }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        _runtime_components: &RuntimeComponents,
+        _config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        // The future owns the provider, so the identity cache can share one credentials load
+        // between concurrent requests.
+        let provider = self.0.clone();
+        Some(Box::new(move || {
+            IdentityFuture::new(async move { Ok(provider.provide_credentials().await?.into()) })
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +215,49 @@ mod tests {
         let identity_partition = identity_resolver.cache_partition();
 
         assert!(partition.unwrap() == identity_partition);
+    }
+
+    #[tokio::test]
+    async fn owned_resolution_calls_the_provider_when_started() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct Counting(AtomicUsize);
+        impl ProvideCredentials for Counting {
+            fn provide_credentials<'a>(&'a self) -> crate::provider::future::ProvideCredentials<'a>
+            where
+                Self: 'a,
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                crate::provider::future::ProvideCredentials::ready(Err(
+                    crate::provider::error::CredentialsError::not_loaded("not loaded"),
+                ))
+            }
+        }
+
+        let counting = Arc::new(Counting::default());
+        let provider =
+            SharedCredentialsProvider::from(counting.clone() as Arc<dyn ProvideCredentials>);
+        let resolver = SharedIdentityResolver::new(provider);
+        let start = resolver
+            .prepare_owned_resolution(
+                &RuntimeComponentsBuilder::for_tests().build().unwrap(),
+                &ConfigBag::base(),
+            )
+            .expect("credentials providers support owned resolutions");
+        assert_eq!(
+            0,
+            counting.0.load(Ordering::SeqCst),
+            "nothing runs until started"
+        );
+
+        let err = start().await.expect_err("the provider fails");
+        assert_eq!(1, counting.0.load(Ordering::SeqCst));
+        assert!(
+            err.downcast_ref::<crate::provider::error::CredentialsError>()
+                .is_some(),
+            "the provider's error keeps its type: {err:?}"
+        );
     }
 
     #[tokio::test]

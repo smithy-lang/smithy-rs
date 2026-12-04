@@ -166,10 +166,10 @@ impl TokenResolver {
     }
 
     async fn get_token(
-        &self,
+        refresh: Operation<(), TtlToken, TokenError>,
         time_source: SharedTimeSource,
     ) -> Result<(Token, SystemTime), ImdsError> {
-        let result = self.inner.refresh.invoke(()).await;
+        let result = refresh.invoke(()).await;
         let now = time_source.now();
         result
             .map(|token| {
@@ -230,9 +230,13 @@ impl ResolveIdentity for TokenResolver {
                 }
                 None => {
                     tracing::debug!("IMDS token cache miss");
+                    // The loader owns its inputs, so concurrent requests share one token load,
+                    // and any of them can drive it to completion. It holds the operation rather
+                    // than `self`, which owns the cache that holds the load.
+                    let refresh = self.inner.refresh.clone();
                     self.inner
                         .cache
-                        .get_or_load(|| async { self.get_token(time_source).await })
+                        .get_or_load_coalesced(move || Self::get_token(refresh, time_source))
                         .await
                 }
             }?;
