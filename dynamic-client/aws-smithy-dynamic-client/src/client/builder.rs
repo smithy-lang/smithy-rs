@@ -5,7 +5,7 @@
 
 // The builder for a dynamic client, and the steps of `build()`.
 
-use super::{modeled_sdk_id, DynamicClient};
+use super::{modeled_sdk_id, sdk_id, DynamicClient};
 use crate::auth::DefaultAuthSchemeResolver;
 use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
 use crate::endpoint::{apply_endpoint_url, RuleParameter, ServiceEndpoints};
@@ -16,13 +16,16 @@ use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_runtime::client::defaults::{default_plugins, DefaultPluginParams};
+use aws_smithy_runtime::client::http::connection_poisoning::ConnectionPoisoningInterceptor;
 use aws_smithy_runtime::client::orchestrator::AuthSchemeAndEndpointOrchestrationV2;
+use aws_smithy_runtime::client::retries::classifiers::HttpStatusCodeClassifier;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
+use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
 use aws_smithy_runtime_api::client::runtime_components::{
     RuntimeComponentsBuilder, SharedConfigValidator,
 };
-use aws_smithy_runtime_api::client::runtime_plugin::{RuntimePlugins, StaticRuntimePlugin};
+use aws_smithy_runtime_api::client::runtime_plugin::{Order, RuntimePlugins, StaticRuntimePlugin};
 use aws_smithy_runtime_api::shared::IntoShared;
 use aws_smithy_schema::protocol::{
     ServiceShapeName, ServiceShapeNamespace, ServiceVersion, ServiceXmlNamespace,
@@ -70,13 +73,20 @@ impl DynamicClientBuilder {
     ///
     /// # Errors
     ///
-    /// Fails when the builder has no model, or when the model file fails to load. Also fails
-    /// when the model has no service, or has several and none is specified. Also fails when
-    /// the model has no service with the given ID, or when the service's shapes are invalid.
-    /// Also fails when no protocol is set and no built-in protocol matches a protocol trait
-    /// of the service. Also fails when the config has no behavior version, or when the
-    /// awsQuery protocol is used and the service has no version. Also fails on an invalid
-    /// config, for example with retries and no sleep implementation, or with no HTTP client.
+    /// Returns a [`BuildError`] when one of these is wrong:
+    ///
+    /// - **Model.** No model file is set, the file fails to load, or the service's shapes are
+    ///   invalid.
+    /// - **Service.** The model has no service, the [`service`](Self::service) ID matches none,
+    ///   or the model has several services and no ID picks one.
+    /// - **Protocol.** No protocol is set, and the client supports none of the service's
+    ///   protocol traits. An awsQuery service also needs a `version`.
+    /// - **Config.** The behavior version is missing, or the config is invalid, such as no HTTP
+    ///   client, or retries with no sleep implementation.
+    /// - **Endpoint.** The endpoint rules are invalid, or reject an `EndpointParams` value. Rules
+    ///   that call a function the client lacks fail, unless a runtime plugin sets an endpoint
+    ///   resolver.
+    ///   An `endpoint_url` with no scheme or host also fails.
     pub fn build(self) -> Result<DynamicClient, BuildError> {
         let path = self.model_file.ok_or_else(BuildError::missing_model)?;
         let mut config = self.config;
@@ -112,8 +122,8 @@ impl DynamicClientBuilder {
 }
 
 // Returns the client's runtime plugins, in the order generated clients apply them: the default
-// plugins, a plugin for the client's config and the service's model, the `put` values, then the
-// config's own runtime plugins. Also returns the service's endpoint rules.
+// plugins, a plugin for the service's model, a plugin for the client's config, the `put` values,
+// then the config's own runtime plugins. Also returns the service's endpoint rules.
 fn client_plugins(
     mut config: config::Builder,
     behavior_version: BehaviorVersion,
@@ -127,16 +137,36 @@ fn client_plugins(
     config
         .auth_scheme_resolver
         .get_or_insert_with(|| DefaultAuthSchemeResolver.into_shared());
-    let auth_schemes = std::mem::take(&mut config.auth_schemes);
     let endpoint_url = config.endpoint_url.take();
+    // An AWS service gets the defaults of an AWS SDK client, such as standard retries.
+    let is_aws_sdk = cfg!(feature = "aws") && modeled_sdk_id(service).is_some();
+    // The retry partition is the `sdkId` in lower case with no spaces, as in generated clients.
+    // An AWS service adds the client's region. Clients with the same partition share one token
+    // bucket.
+    let retry_partition = sdk_id(service).to_lowercase().replace(' ', "");
+    #[cfg(feature = "aws")]
+    let retry_partition = match &config.region {
+        Some(region) if is_aws_sdk => format!("{retry_partition}-{region}"),
+        _ => retry_partition,
+    };
     let ConfigParts {
-        mut layer,
-        mut components,
+        layer: mut config_layer,
+        components: mut config_components,
         runtime_plugins: config_plugins,
     } = config.into_parts("DynamicClientConfig");
+    // The service plugin holds what a generated service runtime plugin holds. It has the
+    // `Defaults` order, so the config plugin runs after it. So the config's interceptors run
+    // after the service's interceptors, and a user's auth scheme replaces a modeled one with the
+    // same ID.
+    let mut layer = Layer::new("DynamicService");
+    let mut components = RuntimeComponentsBuilder::new("DynamicService");
     components.push_config_validator(SharedConfigValidator::base_client_config_fn(
         validate_http_client,
     ));
+    components.push_interceptor(SharedInterceptor::permanent(
+        ConnectionPoisoningInterceptor::new(),
+    ));
+    components.push_retry_classifier(HttpStatusCodeClassifier::default());
     layer.store_put(protocol);
     // Each attempt resolves the auth scheme, then the identity, then the endpoint, as in
     // generated clients. So the endpoint resolver gets the identity's account ID.
@@ -145,32 +175,86 @@ fn client_plugins(
     crate::auth::http::store_service_auth(service, &mut components);
     #[cfg(feature = "aws")]
     crate::auth::aws::store_service_auth(service, &mut layer, &mut components);
-    // Pushed after the modeled schemes, so a user's scheme replaces a modeled one with the
-    // same ID.
-    for auth_scheme in auth_schemes {
-        components.push_auth_scheme(auth_scheme);
+    #[cfg(feature = "aws")]
+    if let Some(sdk_id) = modeled_sdk_id(service) {
+        aws_sdk_interceptors(sdk_id, &mut layer, &mut components);
     }
     let endpoints = ServiceEndpoints::configure(service)?;
+    // `endpoint_url` is a config setting, so it goes in the config's parts. There,
+    // `apply_endpoint_url` sees a resolver from `endpoint_resolver(..)`.
     if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(service))) {
         let parameters = endpoints.as_ref().map(|endpoints| &*endpoints.parameters);
-        apply_endpoint_url(url, parameters, &mut layer, &mut components)
+        apply_endpoint_url(url, parameters, &mut config_layer, &mut config_components)
             .map_err(BuildError::invalid_endpoint_url)?;
     }
     let mut plugins = RuntimePlugins::new()
         .with_client_plugins(default_plugins(
             DefaultPluginParams::new()
-                .with_retry_partition_name(service.id().name().to_owned())
-                .with_behavior_version(behavior_version),
+                .with_retry_partition_name(retry_partition)
+                .with_behavior_version(behavior_version)
+                .with_is_aws_sdk(is_aws_sdk),
         ))
         .with_client_plugin(
             StaticRuntimePlugin::new()
+                .with_order(Order::Defaults)
                 .with_config(layer.freeze())
                 .with_runtime_components(components),
+        )
+        .with_client_plugin(
+            StaticRuntimePlugin::new()
+                .with_config(config_layer.freeze())
+                .with_runtime_components(config_components),
         );
     if let Some(puts) = puts_plugin(puts) {
         plugins = plugins.with_client_plugin(puts);
     }
     Ok((plugins.with_client_plugins(config_plugins), endpoints))
+}
+
+// Adds the interceptors of an AWS SDK client, in the order generated clients add them. Also stores
+// the API metadata of the user agent, made of the `sdkId` in lower case with no spaces and this
+// crate's version.
+#[cfg(feature = "aws")]
+fn aws_sdk_interceptors(
+    sdk_id: &str,
+    layer: &mut Layer,
+    components: &mut RuntimeComponentsBuilder,
+) {
+    use aws_runtime::{
+        invocation_id::InvocationIdInterceptor, recursion_detection::RecursionDetectionInterceptor,
+        request_info::RequestInfoInterceptor, service_clock_skew::ServiceClockSkewInterceptor,
+        user_agent::ApiMetadata, user_agent::UserAgentInterceptor,
+    };
+    let service_id = static_service_id(sdk_id.to_lowercase().replace(' ', ""));
+    layer.store_put(ApiMetadata::new(service_id, env!("CARGO_PKG_VERSION")));
+    components.push_interceptor(ServiceClockSkewInterceptor::new());
+    components.push_interceptor(RequestInfoInterceptor::new());
+    components.push_interceptor(UserAgentInterceptor::new());
+    components.push_interceptor(InvocationIdInterceptor::new());
+    components.push_interceptor(SharedInterceptor::permanent(
+        RecursionDetectionInterceptor::new(),
+    ));
+}
+
+// Returns `service_id` as a `&'static str`, for `ApiMetadata::new`. The function leaks each
+// distinct ID once, and every later client with the same ID reuses the leaked string.
+//
+// TODO(dynamic-client): Pass the owned ID once `aws-runtime` has a constructor that takes one:
+//
+//     layer.store_put(ApiMetadata::with_service_id(service_id, env!("CARGO_PKG_VERSION")));
+#[cfg(feature = "aws")]
+fn static_service_id(service_id: String) -> &'static str {
+    static IDS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut ids = IDS.lock().unwrap_or_else(PoisonError::into_inner);
+    let ids = ids.get_or_insert_with(HashSet::new);
+    match ids.get(service_id.as_str()) {
+        Some(id) => id,
+        None => {
+            let id: &'static str = service_id.leak();
+            ids.insert(id);
+            id
+        }
+    }
 }
 
 // Applies the runtime plugins, then runs the checks generated clients run when they are created.
@@ -801,7 +885,50 @@ mod tests {
         let client = builder().model_file(model("weather.json")).build().unwrap();
         let (cfg, _) = client.client_config();
         assert_eq!(
-            &RetryPartition::new("Weather"),
+            &RetryPartition::new("weather"),
+            cfg.load::<RetryPartition>().unwrap()
+        );
+    }
+
+    #[cfg(feature = "aws")]
+    #[test]
+    fn names_the_retry_partition_after_the_sdk_id_and_the_region() {
+        use crate::config::Region;
+        let build = |config: crate::config::Builder| {
+            builder()
+                .model_file(model("endpoints.json"))
+                .service(ShapeId::new("smithy.example#CustomEndpoint").unwrap())
+                .config(config)
+                .build()
+                .unwrap()
+        };
+        let partition = |client: DynamicClient| {
+            let (cfg, _) = client.client_config();
+            cfg.load::<RetryPartition>().unwrap().clone()
+        };
+        assert_eq!(
+            RetryPartition::new("customendpoint"),
+            partition(build(Config::builder()))
+        );
+        assert_eq!(
+            RetryPartition::new("customendpoint-us-west-2"),
+            partition(build(Config::builder().region(Region::new("us-west-2"))))
+        );
+    }
+
+    #[cfg(feature = "aws")]
+    #[test]
+    fn a_service_that_is_not_an_aws_service_has_no_region_in_its_retry_partition() {
+        use crate::config::Region;
+        let client = builder()
+            .model_file(model("endpoints.json"))
+            .service(ShapeId::new("smithy.example#Gauges").unwrap())
+            .config(Config::builder().region(Region::new("us-west-2")))
+            .build()
+            .unwrap();
+        let (cfg, _) = client.client_config();
+        assert_eq!(
+            &RetryPartition::new("gauges"),
             cfg.load::<RetryPartition>().unwrap()
         );
     }
@@ -1015,6 +1142,40 @@ mod tests {
         assert_eq!(
             vec![std::any::type_name::<WidgetKey>()],
             unused("weather.json", config)
+        );
+    }
+
+    #[test]
+    fn an_idempotency_token_provider_is_used_only_with_an_idempotency_token_member() {
+        use crate::config::IdempotencyTokenProvider;
+        let config = || {
+            Config::builder()
+                .put(IdempotencyTokenProvider::fixed("abcd"))
+                .build()
+        };
+        assert!(unused("sprockets.json", config()).is_empty());
+        assert_eq!(
+            vec![std::any::type_name::<IdempotencyTokenProvider>()],
+            unused("weather.json", config())
+        );
+    }
+
+    #[test]
+    fn request_compression_keys_are_used_only_with_request_compression() {
+        use crate::config::{DisableRequestCompression, RequestMinCompressionSizeBytes};
+        let config = || {
+            Config::builder()
+                .put(DisableRequestCompression(true))
+                .put(RequestMinCompressionSizeBytes::new(0).unwrap())
+                .build()
+        };
+        assert!(unused("sprockets.json", config()).is_empty());
+        assert_eq!(
+            vec![
+                std::any::type_name::<DisableRequestCompression>(),
+                std::any::type_name::<RequestMinCompressionSizeBytes>(),
+            ],
+            unused("weather.json", config())
         );
     }
 

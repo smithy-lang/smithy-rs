@@ -43,6 +43,11 @@ impl DynamicInput {
         &self.members
     }
 
+    // Returns the input members, for an interceptor of this crate to change.
+    pub(crate) fn members_mut(&mut self) -> &mut Document {
+        &mut self.members
+    }
+
     /// Returns the input members, consuming the input.
     pub fn into_members(self) -> Document {
         self.members

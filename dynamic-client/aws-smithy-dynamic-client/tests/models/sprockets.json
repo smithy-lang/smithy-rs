@@ -16,6 +16,18 @@
                 },
                 {
                     "target": "smithy.example#DescribeSprocket"
+                },
+                {
+                    "target": "smithy.example#StartSprocket"
+                },
+                {
+                    "target": "smithy.example#UploadSprocket"
+                },
+                {
+                    "target": "smithy.example#UploadZstdSprocket"
+                },
+                {
+                    "target": "smithy.example#GetSprocketSecret"
                 }
             ],
             "traits": {
@@ -346,6 +358,90 @@
             "traits": {
                 "smithy.api#error": "server",
                 "smithy.api#retryable": {}
+            }
+        },
+        "smithy.example#StartSprocket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#StartSprocketInput"
+            }
+        },
+        "smithy.example#StartSprocketInput": {
+            "type": "structure",
+            "members": {
+                "clientToken": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#idempotencyToken": {}
+                    }
+                }
+            }
+        },
+        "smithy.example#UploadSprocket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#UploadSprocketInput"
+            },
+            "traits": {
+                "smithy.api#requestCompression": {
+                    "encodings": [
+                        "zstd",
+                        "gzip"
+                    ]
+                }
+            }
+        },
+        "smithy.example#UploadZstdSprocket": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#UploadSprocketInput"
+            },
+            "traits": {
+                "smithy.api#requestCompression": {
+                    "encodings": [
+                        "zstd"
+                    ]
+                }
+            }
+        },
+        "smithy.example#UploadSprocketInput": {
+            "type": "structure",
+            "members": {
+                "data": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "smithy.example#GetSprocketSecret": {
+            "type": "operation",
+            "output": {
+                "target": "smithy.example#GetSprocketSecretOutput"
+            }
+        },
+        "smithy.example#GetSprocketSecretOutput": {
+            "type": "structure",
+            "members": {
+                "secrets": {
+                    "target": "smithy.example#SprocketSecrets"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "smithy.example#SprocketSecrets": {
+            "type": "list",
+            "member": {
+                "target": "smithy.example#SprocketSecret"
+            }
+        },
+        "smithy.example#SprocketSecret": {
+            "type": "string",
+            "traits": {
+                "smithy.api#sensitive": {}
             }
         }
     }

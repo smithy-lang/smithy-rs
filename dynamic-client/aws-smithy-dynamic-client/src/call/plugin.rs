@@ -5,11 +5,14 @@
 
 use crate::auth;
 use crate::client::{modeled_sdk_id, warn_unused_keys};
+use crate::compression::{self, RequestCompressionInterceptor};
 use crate::config::{self, puts_plugin, ConfigParts};
 use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
+use crate::idempotency::{self, IdempotencyTokenInterceptor};
 use crate::serde::{DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
+use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime::client::auth::no_auth::{NoAuthScheme, NO_AUTH_SCHEME_ID};
 use aws_smithy_runtime::client::identity::no_auth::NoAuthIdentityResolver;
@@ -20,11 +23,13 @@ use aws_smithy_runtime::client::retries::classifiers::{
 use aws_smithy_runtime_api::client::auth::{AuthSchemeOptionResolverParams, SharedAuthScheme};
 use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
 use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
-use aws_smithy_runtime_api::client::orchestrator::Metadata;
+use aws_smithy_runtime_api::client::orchestrator::{Metadata, SensitiveOutput};
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
 use aws_smithy_runtime_api::client::runtime_plugin::{SharedRuntimePlugin, StaticRuntimePlugin};
 use aws_smithy_runtime_api::client::ser_de::{SharedRequestSerializer, SharedResponseDeserializer};
 use aws_smithy_types::config_bag::Layer;
+
+const SENSITIVE: ShapeId = ShapeId::from_static("smithy.api#sensitive");
 
 // Returns the operation plugin of one call. The plugin stores the same config as a generated
 // operation plugin.
@@ -39,20 +44,27 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
         operation.name().to_owned(),
         client.sdk_id.to_string(),
     ));
-    // TODO(aws-smithy-lang): Store `SensitiveOutput` for an operation whose output reaches a
-    // `@sensitive` shape, as generated clients do, once a `SensitiveIndex` exists. Until then, the
-    // orchestrator logs the whole response body at trace level, with any sensitive values in it.
     let model = client.schemas.model();
     let operation_view = model
         .get_shape(operation)
         .and_then(|shape| shape.as_shape())
         .and_then(|shape| shape.as_operation())
         .expect("the client's operations are operation shapes of the model");
+    // Without `SensitiveOutput`, the orchestrator logs the whole response body at trace level.
+    // As in generated clients, the walk looks at each shape that the output structure reaches. It
+    // skips the output structure itself.
+    if Walker::new()
+        .walk(operation_view.output_shape())
+        .skip(1)
+        .any(|shape| shape.has_trait(&SENSITIVE))
+    {
+        layer.store_put(SensitiveOutput);
+    }
     let auth_params = auth::params(model, &client.service_view(), &operation_view);
     #[cfg(feature = "aws")]
     auth::aws::store_operation_auth(&operation_view, auth_params.auth_schemes(), &mut layer);
     layer.store_put(AuthSchemeOptionResolverParams::new(auth_params));
-    let components = RuntimeComponentsBuilder::new("DynamicOperation")
+    let mut components = RuntimeComponentsBuilder::new("DynamicOperation")
         .with_interceptor(SharedInterceptor::permanent(
             EndpointParamsInterceptor::new(client.endpoint_parameters.clone(), &operation_view),
         ))
@@ -63,14 +75,29 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
             NO_AUTH_SCHEME_ID,
             SharedIdentityResolver::new(NoAuthIdentityResolver::new()),
         );
-    // An AWS service marks throttling and transient errors by error code, such as
-    // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client.
+    if let Some(member) = idempotency::token_member(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(
+            IdempotencyTokenInterceptor::new(member),
+        ));
+    }
+    if compression::uses_gzip(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));
+    }
     #[cfg(feature = "aws")]
-    let components =
+    if modeled_sdk_id(&client.service_view()).is_some() {
+        // An AWS service marks throttling and transient errors by error code, such as
+        // `ThrottlingException`. An AWS SDK client retries those codes, and so does this client.
+        // A generated client for another service does not.
         components
-            .with_retry_classifier(aws_runtime::retries::classifiers::AwsErrorCodeClassifier::<
+            .push_retry_classifier(aws_runtime::retries::classifiers::AwsErrorCodeClassifier::<
                 DynamicOperationError,
             >::new());
+        // An AWS SDK client retries a clock skew error, such as `RequestTimeTooSkewed`, and signs
+        // the retry with the corrected time. This client does the same.
+        components.push_retry_classifier(aws_runtime::service_clock_skew::ServiceClockSkewClassifier::<
+            DynamicOperationError,
+        >::new());
+    }
     StaticRuntimePlugin::new()
         .with_config(layer.freeze())
         .with_runtime_components(components)

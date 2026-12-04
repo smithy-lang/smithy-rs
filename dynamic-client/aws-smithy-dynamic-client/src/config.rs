@@ -11,6 +11,8 @@ pub use aws_smithy_dynamic_client_api::endpoint::{
 };
 
 pub use crate::auth::AuthSchemeParams;
+pub use crate::compression::{DisableRequestCompression, RequestMinCompressionSizeBytes};
+pub use crate::idempotency::IdempotencyTokenProvider;
 pub use aws_smithy_runtime::client::identity::IdentityCache;
 pub use aws_smithy_runtime::client::retries::RetryPartition;
 pub use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemePreference};
@@ -22,6 +24,8 @@ pub use aws_smithy_types::timeout::TimeoutConfig;
 pub use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
 #[cfg(feature = "aws")]
 pub use aws_types::region::Region;
+#[cfg(feature = "aws")]
+pub use aws_types::{app_name::AppName, sdk_ua_metadata::FrameworkMetadata};
 
 use crate::endpoint::Outer;
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep};
@@ -109,6 +113,10 @@ pub struct Builder {
     pub(crate) invocation_id_generator: Option<SharedInvocationIdGenerator>,
     #[cfg(feature = "aws")]
     pub(crate) disable_clock_skew_correction: Option<bool>,
+    #[cfg(feature = "aws")]
+    pub(crate) app_name: Option<AppName>,
+    #[cfg(feature = "aws")]
+    pub(crate) framework_metadata: Vec<FrameworkMetadata>,
 }
 
 impl Builder {
@@ -450,6 +458,24 @@ impl Builder {
         self
     }
 
+    /// Sets the app name. The client sends it in the user agent of each request to an AWS
+    /// service.
+    #[cfg(feature = "aws")]
+    pub fn app_name(mut self, app_name: AppName) -> Self {
+        self.app_name = Some(app_name);
+        self
+    }
+
+    /// Adds framework metadata. The client sends it in the user agent of each request to an AWS
+    /// service.
+    ///
+    /// A library built on the client sets it to identify itself. Each call adds one more entry.
+    #[cfg(feature = "aws")]
+    pub fn framework_metadata(mut self, framework_metadata: FrameworkMetadata) -> Self {
+        self.framework_metadata.push(framework_metadata);
+        self
+    }
+
     /// Builds the config.
     pub fn build(self) -> Config {
         Config { builder: self }
@@ -464,6 +490,9 @@ impl Builder {
         self.identity_resolvers
             .append(&mut later.identity_resolvers);
         self.auth_schemes.append(&mut later.auth_schemes);
+        #[cfg(feature = "aws")]
+        self.framework_metadata
+            .append(&mut later.framework_metadata);
         Self {
             behavior_version: later.behavior_version.or(self.behavior_version),
             protocol: later.protocol.or(self.protocol),
@@ -512,6 +541,10 @@ impl Builder {
             disable_clock_skew_correction: later
                 .disable_clock_skew_correction
                 .or(self.disable_clock_skew_correction),
+            #[cfg(feature = "aws")]
+            app_name: later.app_name.or(self.app_name),
+            #[cfg(feature = "aws")]
+            framework_metadata: self.framework_metadata,
         }
     }
 
@@ -579,6 +612,14 @@ impl Builder {
                     disable_clock_skew_correction,
                 ),
             );
+        }
+        #[cfg(feature = "aws")]
+        if let Some(app_name) = self.app_name {
+            layer.store_put(app_name);
+        }
+        #[cfg(feature = "aws")]
+        for framework_metadata in self.framework_metadata {
+            layer.store_append(framework_metadata);
         }
         ConfigParts {
             layer,
@@ -739,8 +780,8 @@ impl From<Config> for Builder {
 /// sets win.
 #[cfg(feature = "aws")]
 impl From<&SdkConfig> for Builder {
-    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as `app_name`, when the
-    // config gets setters for them.
+    // TODO(dynamic-client): Copy the other `SdkConfig` settings, such as the checksum settings,
+    // when the config gets setters or keys for them.
     fn from(sdk_config: &SdkConfig) -> Self {
         let builder = Builder {
             behavior_version: sdk_config.behavior_version(),
@@ -762,6 +803,8 @@ impl From<&SdkConfig> for Builder {
             region: sdk_config.region().cloned(),
             sigv4a_signing_region_set: sdk_config.sigv4a_signing_region_set().cloned(),
             disable_clock_skew_correction: sdk_config.disable_clock_skew_correction(),
+            app_name: sdk_config.app_name().cloned(),
+            framework_metadata: sdk_config.framework_metadata().to_vec(),
             ..Default::default()
         };
         let mut builder = match sdk_config.credentials_provider() {
@@ -776,6 +819,14 @@ impl From<&SdkConfig> for Builder {
         }
         if let Some(mode) = sdk_config.account_id_endpoint_mode() {
             builder = builder.put(mode.clone());
+        }
+        if let Some(disable) = sdk_config.disable_request_compression() {
+            builder = builder.put(DisableRequestCompression(disable));
+        }
+        // As in generated clients, the request compression interceptor checks this minimum, and an
+        // invalid minimum fails each call with `@requestCompression`.
+        if let Some(bytes) = sdk_config.request_min_compression_size_bytes() {
+            builder = builder.put(RequestMinCompressionSizeBytes(bytes));
         }
         builder
     }
