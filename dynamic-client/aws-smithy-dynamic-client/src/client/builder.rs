@@ -96,9 +96,9 @@ impl DynamicClientBuilder {
             .build()
             .map_err(BuildError::schema_build_failed)?;
         let puts = std::mem::take(&mut config.puts);
-        let (runtime_plugins, endpoints) =
+        let (mut runtime_plugins, endpoints) =
             client_plugins(config, behavior_version, &model, &service, &puts)?;
-        let endpoint_parameters = validate(&runtime_plugins, service.id(), endpoints)?;
+        let endpoint_parameters = validate(&mut runtime_plugins, service.id(), endpoints)?;
         let client = DynamicClient::new(schemas, &service, endpoint_parameters, runtime_plugins);
         // Runs after the last step that can fail, so a failed build logs no warning.
         warn_unused_keys(
@@ -150,7 +150,7 @@ fn client_plugins(
     for auth_scheme in auth_schemes {
         components.push_auth_scheme(auth_scheme);
     }
-    let endpoints = ServiceEndpoints::configure(service, &mut components)?;
+    let endpoints = ServiceEndpoints::configure(service)?;
     if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(service))) {
         let parameters = endpoints.as_ref().map(|endpoints| &*endpoints.parameters);
         apply_endpoint_url(url, parameters, &mut layer, &mut components)
@@ -174,25 +174,32 @@ fn client_plugins(
 }
 
 // Applies the runtime plugins, then runs the checks generated clients run when they are created.
-// Then runs the endpoint checks. Returns the parameters of the endpoint rules.
+// Then runs the endpoint checks. Adds the default endpoint resolver to `runtime_plugins` when the
+// service's rules make one, and returns the parameters of the endpoint rules.
 fn validate(
-    runtime_plugins: &RuntimePlugins,
+    runtime_plugins: &mut RuntimePlugins,
     service: &ShapeId,
     endpoints: Option<ServiceEndpoints>,
 ) -> Result<Option<Arc<[RuleParameter]>>, BuildError> {
     let mut cfg = ConfigBag::base();
-    let components = runtime_plugins
+    let mut components = runtime_plugins
         .apply_client_configuration(&mut cfg)
         .map_err(BuildError::invalid_config)?;
     components
         .validate_base_client_config(&cfg)
         .map_err(BuildError::invalid_config)?;
-    endpoints
-        .map(|endpoints| {
-            endpoints.validate(service, &components, &cfg)?;
-            Ok(endpoints.parameters)
-        })
-        .transpose()
+    let Some(mut endpoints) = endpoints else {
+        return Ok(None);
+    };
+    let resolver = endpoints.install_resolver(service, &mut components)?;
+    endpoints.validate(service, &components, &cfg)?;
+    if let Some(resolver) = resolver {
+        let resolver = RuntimeComponentsBuilder::new("DynamicEndpointResolver")
+            .with_endpoint_resolver(Some(resolver));
+        *runtime_plugins = std::mem::take(runtime_plugins)
+            .with_client_plugin(StaticRuntimePlugin::new().with_runtime_components(resolver));
+    }
+    Ok(Some(endpoints.parameters))
 }
 
 // Logs one warning for each key set by `put` that the service never uses. Whether the service
@@ -991,11 +998,7 @@ mod tests {
         let model = Model::from_json_file(model(name)).unwrap();
         let service = model.services().next().unwrap();
         let keys = crate::config::Builder::from(config).puts;
-        let rules = crate::endpoint::ServiceEndpoints::configure(
-            &service,
-            &mut RuntimeComponentsBuilder::new("test"),
-        )
-        .unwrap();
+        let rules = crate::endpoint::ServiceEndpoints::configure(&service).unwrap();
         let parameters = rules.map(|rules| rules.parameters);
         super::unused_keys(&service, parameters.as_deref(), &keys)
     }
@@ -1035,11 +1038,7 @@ mod tests {
         let model = Model::from_json_file(model("endpoint-rules.json")).unwrap();
         let service = model.services().next().unwrap();
         let wanted = HashSet::from(["AWS::UseFIPS"]);
-        let rules = crate::endpoint::ServiceEndpoints::configure(
-            &service,
-            &mut RuntimeComponentsBuilder::new("test"),
-        )
-        .unwrap();
+        let rules = crate::endpoint::ServiceEndpoints::configure(&service).unwrap();
         let parameters = rules.map(|rules| rules.parameters);
         let missing = super::missing_built_ins(parameters.as_deref(), wanted);
         assert!(missing.is_empty());

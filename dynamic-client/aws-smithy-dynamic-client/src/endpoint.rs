@@ -34,6 +34,7 @@ use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
 use aws_smithy_runtime_api::box_error::BoxError;
+use aws_smithy_runtime_api::client::endpoint::SharedEndpointResolver;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
 use aws_smithy_types::config_bag::{ConfigBag, Layer, Storable, StoreReplace};
 use expression::LowerError;
@@ -44,19 +45,25 @@ use std::sync::Arc;
 // The endpoint rules of a service, as `build()` sets them up.
 pub(crate) struct ServiceEndpoints {
     pub(crate) parameters: Arc<[RuleParameter]>,
+    // The rules that make the default resolver, when the service has rules.
+    rules: Option<Rules>,
     // The name of a function the rules call and the client lacks. A runtime plugin can still set
     // an endpoint resolver, so `build()` fails only when none does.
     missing_function: Option<String>,
 }
 
+// The endpoint rules of a service, in the form the model holds.
+enum Rules {
+    Bdd(EndpointBdd),
+    RuleSet(EndpointRuleSet),
+}
+
 impl ServiceEndpoints {
-    // Reads the endpoint rules of `service`, and sets their resolver on `components` when the
-    // client has every function the rules call. Returns `None` when the service has no rules.
-    // Fails when the rules don't decode or compile.
-    pub(crate) fn configure(
-        service: &ServiceView<'_>,
-        components: &mut RuntimeComponentsBuilder,
-    ) -> Result<Option<Self>, BuildError> {
+    // Reads the endpoint rules of `service` and their parameters. Returns `None` when the
+    // service has no rules. Fails when the rules don't decode. `build()` makes the default
+    // resolver after it applies the runtime plugins, so a plugin resolver doesn't pay for rules
+    // it replaces.
+    pub(crate) fn configure(service: &ServiceView<'_>) -> Result<Option<Self>, BuildError> {
         let invalid =
             |source: BoxError| BuildError::invalid_endpoint_rules(service.id().clone(), source);
         let traits = service.traits();
@@ -78,37 +85,59 @@ impl ServiceEndpoints {
                 .get_as::<EndpointRuleSet>()
                 .map_err(|e| invalid(e.into()))?
             {
-                // `compile` rejects a function the client lacks, so the client looks for one
-                // first.
-                Some(rule_set) => match missing_function(&rule_set) {
-                    Some(function) => {
-                        return Ok(Some(Self {
-                            parameters: rule_set.parameters().iter().map(parameter).collect(),
-                            missing_function: Some(function),
-                        }))
-                    }
-                    None => rule_set
-                        .compile(&CompileOptions::default())
-                        .map_err(|e| invalid(e.into()))?,
-                },
+                Some(rule_set) => {
+                    let parameters = rule_set.parameters().iter().map(parameter).collect();
+                    let missing_function = missing_function(&rule_set);
+                    return Ok(Some(Self {
+                        parameters,
+                        rules: Some(Rules::RuleSet(rule_set)),
+                        missing_function,
+                    }));
+                }
                 None => return Ok(None),
             },
         };
         let parameters: Arc<[RuleParameter]> = bdd.parameters().iter().map(parameter).collect();
-        // A runtime plugin's endpoint resolver replaces this one, because `build()` applies the
-        // runtime plugins after the config.
-        let missing_function = match DefaultResolver::new(&bdd, parameters.clone()) {
-            Ok(resolver) => {
-                components.set_endpoint_resolver(Some(resolver));
-                None
-            }
-            Err(LowerError::UnknownFunction(function)) => Some(function),
-            Err(error) => return Err(invalid(error.into())),
-        };
         Ok(Some(Self {
             parameters,
-            missing_function,
+            rules: Some(Rules::Bdd(bdd)),
+            missing_function: None,
         }))
+    }
+
+    // Builds the default resolver when no runtime plugin or `endpoint_url` set one, stores it on
+    // `components`, and returns it so `build()` can add it to the runtime plugins of each call.
+    pub(crate) fn install_resolver(
+        &mut self,
+        service: &ShapeId,
+        components: &mut RuntimeComponentsBuilder,
+    ) -> Result<Option<SharedEndpointResolver>, BuildError> {
+        if self.missing_function.is_some() || components.endpoint_resolver().is_some() {
+            return Ok(None);
+        }
+        let Some(rules) = self.rules.take() else {
+            return Ok(None);
+        };
+        let invalid =
+            |source: BoxError| BuildError::invalid_endpoint_rules(service.clone(), source);
+        let bdd = match rules {
+            Rules::Bdd(bdd) => bdd,
+            Rules::RuleSet(rule_set) => rule_set
+                .compile(&CompileOptions::default())
+                .map_err(|e| invalid(e.into()))?,
+        };
+        match DefaultResolver::new(&bdd, self.parameters.clone()) {
+            Ok(resolver) => {
+                let resolver = SharedEndpointResolver::new(resolver);
+                components.set_endpoint_resolver(Some(resolver.clone()));
+                Ok(Some(resolver))
+            }
+            Err(LowerError::UnknownFunction(function)) => {
+                self.missing_function = Some(function);
+                Ok(None)
+            }
+            Err(error) => Err(invalid(error.into())),
+        }
     }
 
     // Checks the config once `build()` has applied the runtime plugins. Rules that call a
@@ -331,6 +360,35 @@ mod tests {
         );
         let config = Config::builder().runtime_plugin(plugin);
         let (client, sent) = build("smithy.example#Custom", config).unwrap();
+        client.call("GetGauge").send().await.unwrap();
+        assert_eq!(vec!["https://override.example.com/"], *sent.lock().unwrap());
+    }
+
+    #[test]
+    fn a_rule_set_that_does_not_compile_fails_build() {
+        use crate::error::BuildErrorKind;
+        let error = build("smithy.example#BadRules", Config::builder())
+            .err()
+            .unwrap();
+        assert!(
+            matches!(error.kind(), BuildErrorKind::InvalidEndpointRules { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plugin_resolver_skips_the_rule_set_compile() {
+        use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
+        use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
+        use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
+        // The rule set of `BadRules` doesn't compile, but this resolver replaces it.
+        let plugin = StaticRuntimePlugin::new().with_runtime_components(
+            RuntimeComponentsBuilder::new("TestEndpoint").with_endpoint_resolver(Some(
+                StaticUriEndpointResolver::uri("https://override.example.com"),
+            )),
+        );
+        let config = Config::builder().runtime_plugin(plugin);
+        let (client, sent) = build("smithy.example#BadRules", config).unwrap();
         client.call("GetGauge").send().await.unwrap();
         assert_eq!(vec!["https://override.example.com/"], *sent.lock().unwrap());
     }
