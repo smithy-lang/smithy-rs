@@ -16,6 +16,7 @@
 use super::JsonDeserializer;
 use aws_smithy_schema::serde::{SerdeError, ShapeDeserializer};
 use aws_smithy_schema::Schema;
+use aws_smithy_types::big_number::BigNumberError;
 use aws_smithy_types::document::DocumentObject;
 use aws_smithy_types::primitive::Encoder;
 use aws_smithy_types::{
@@ -180,6 +181,9 @@ impl<'a> JsonDeserializer<'a> {
 ///   `1e300` read as floats, while `1e400` (beyond the `f64` range), `1e-400` (closer to zero
 ///   than any `f64` but zero), and `3.14159265358979323846` (more digits than an `f64` holds)
 ///   read as big decimals.
+/// - Text whose exponent is beyond what `BigDecimal` holds, such as `1e9223372036854775808`,
+///   reads as the nearest `f64`, which is infinity or zero. `read_document` reads it the same
+///   way.
 ///
 /// `read_document` reads integers the same way when they fit, and everything else through
 /// `f64`.
@@ -187,7 +191,15 @@ fn document_v2_number(text: &str) -> Result<DocumentV2, SerdeError> {
     let invalid = |e: &dyn std::fmt::Display| SerdeError::invalid_input(e.to_string());
     if text.contains(['.', 'e', 'E']) {
         let value: f64 = text.parse().map_err(|e| invalid(&e))?;
-        let exact = BigDecimal::from_str(text).map_err(|e| invalid(&e))?;
+        let exact = match BigDecimal::from_str(text) {
+            Ok(exact) => exact,
+            // `BigDecimal` limits its scale to the `i64` range. The token is valid JSON, so read
+            // it as `read_document` does instead of failing the whole document.
+            Err(BigNumberError::ExponentOutOfRange(_)) => {
+                return Ok(DocumentV2::Number(Number::Float(value)));
+            }
+            Err(e) => return Err(invalid(&e)),
+        };
         // `Encoder` writes the shortest text that reads back as `value`, which is what
         // `write_document_v2` writes. `BigDecimal` compares numeric values, so `1e2` and
         // `100.0` are equal.
@@ -325,6 +337,12 @@ mod tests {
             r#""unterminated"#,
             "\"raw\ncontrol\"",
             r#"{"a":[1,{"b":null}],"c":"d"}"#,
+            // Exponents beyond `BigDecimal`'s range.
+            "1e9223372036854775808",
+            "-1e9223372036854775808",
+            "1e-9223372036854775809",
+            "1E99999999999999999999",
+            r#"{"a":1e99999999999999999999}"#,
         ];
         for settings in strictness() {
             for input in inputs {
@@ -434,6 +452,12 @@ mod tests {
             "1e-400",
             "3.14159265358979323846264338327950288",
             "9007199254740993.0",
+            "1e9223372036854775808",
+            "-1e9223372036854775808",
+            "1e-9223372036854775809",
+            "-1e-9223372036854775809",
+            "1E99999999999999999999",
+            r#"{"a":1e99999999999999999999}"#,
             r#"{"a":[18446744073709551616,{"b":1e400}],"c":0.1234567890123456789}"#,
         ];
         for settings in strictness() {
@@ -484,17 +508,37 @@ mod tests {
         }
     }
 
-    /// `BigDecimal` limits its exponent, so a number it can't hold is an error. `read_document`
-    /// reads this one as infinity.
+    /// `BigDecimal` limits its scale to the `i64` range. A number beyond it reads as the nearest
+    /// `f64`, as `read_document` reads it, instead of failing the document.
     #[test]
-    fn rejects_an_exponent_big_decimal_cannot_hold() {
-        let text = "1e99999999999999999999999999999999999999999";
-        let error = read_with(JsonCodecSettings::default(), text).unwrap_err();
-        assert!(
-            matches!(error, SerdeError::InvalidInput { .. }),
-            "{error:?}"
-        );
-        assert!(read_v1(JsonCodecSettings::default(), text).is_ok());
+    fn reads_an_exponent_big_decimal_cannot_hold_as_the_nearest_float() {
+        for (text, expected) in [
+            ("1e9223372036854775808", f64::INFINITY),
+            ("-1e9223372036854775808", f64::NEG_INFINITY),
+            ("1E99999999999999999999999999999999999999999", f64::INFINITY),
+            ("1e-9223372036854775809", 0.0),
+            ("-1e-9223372036854775809", -0.0),
+            ("0e99999999999999999999", 0.0),
+        ] {
+            for settings in strictness() {
+                match read_with(settings(), text).unwrap() {
+                    DocumentV2::Number(Number::Float(value)) => {
+                        assert_eq!(value, expected, "{text}");
+                        assert_eq!(
+                            value.is_sign_negative(),
+                            expected.is_sign_negative(),
+                            "{text}"
+                        );
+                    }
+                    other => panic!("{text}: expected Float, got {other:?}"),
+                }
+                assert_eq!(
+                    read_with(settings(), text).unwrap().to_document_lossy(),
+                    read_v1(settings(), text).unwrap(),
+                    "{text}"
+                );
+            }
+        }
     }
 
     /// Every value counts as a level, including scalars, as in `read_document`.

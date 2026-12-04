@@ -390,9 +390,13 @@ impl DocumentV2 {
     ///
     /// Accepts every numeric variant. A fractional value is truncated toward zero. Returns
     /// [`DocumentError::InvalidInput`] for a non-finite float,
-    /// [`DocumentError::NumericCoercionOverflow`] for a decimal whose integer part has more
-    /// than 2<sup>20</sup> digits, and [`DocumentError::TypeMismatch`] for a non-numeric
-    /// variant.
+    /// [`DocumentError::NumericCoercionOverflow`] for a [`DocumentV2::BigDecimal`] whose
+    /// exponent adds more than 400 zeros past its written digits, and
+    /// [`DocumentError::TypeMismatch`] for a non-numeric variant.
+    ///
+    /// The limit keeps a short value such as `1e1000000000` from allocating a billion digits.
+    /// Every magnitude an `f64` can hold is within it, so `1.5e308` converts, but `1e401`
+    /// doesn't.
     pub fn coerce_big_integer(&self) -> Result<BigInteger, DocumentError> {
         coercion::to_big_integer(self)
     }

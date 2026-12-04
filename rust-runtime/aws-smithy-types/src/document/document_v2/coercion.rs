@@ -14,10 +14,17 @@ use super::{variant_name, DocumentV2};
 use crate::{BigDecimal, BigInteger, DocumentError, Number};
 use std::str::FromStr;
 
-/// The most integer digits [`truncate_decimal`] produces. A decimal exponent can describe an
-/// integer with billions of digits (`1e1000000000`); this limit stops such a value from causing
-/// a huge allocation. About a million digits is far beyond any practical value.
-const MAX_INTEGER_DIGITS: usize = 1 << 20;
+/// How many zeros a decimal exponent may add past a number's written digits when
+/// [`truncate_decimal`] writes out its integer part. A larger exponent is an overflow.
+///
+/// This ties the output's size to the input's. Without it, a short token such as `1e1000000000`
+/// would describe an integer with a billion digits. 400 is past the `f64` range (below about
+/// `1.8e308`), so a decimal holding any magnitude an `f64` can hold converts, at any precision.
+const MAX_EXPONENT_ZEROS: usize = 400;
+
+/// The number of digits in `i128::MAX`. [`to_signed`] parses through `i128`, so an integer
+/// part with more significant digits overflows every target.
+const I128_DIGITS: usize = 39;
 
 /// Converts a numeric document to a signed integer type no wider than `i64`.
 pub(super) fn to_signed<T>(document: &DocumentV2, target: &'static str) -> Result<T, DocumentError>
@@ -38,9 +45,8 @@ where
             // The `BigInteger` grammar guarantees digits, so parsing only fails on overflow.
             i128::from_str(v.as_ref()).map_err(|_| overflow(target, document))?
         }
-        DocumentV2::BigDecimal(v) => {
-            i128::from_str(&truncate_decimal(v, target)?).map_err(|_| overflow(target, document))?
-        }
+        DocumentV2::BigDecimal(v) => i128::from_str(&truncate_decimal(v, target, I128_DIGITS)?)
+            .map_err(|_| overflow(target, document))?,
         other => return Err(type_mismatch(target, other)),
     };
     T::try_from(value).map_err(|_| overflow(target, document))
@@ -94,7 +100,7 @@ pub(super) fn to_big_integer(document: &DocumentV2) -> Result<BigInteger, Docume
             // `0.0` turns `-0.0` into `0.0`, which prints as "0" rather than "-0".
             format!("{:.0}", v.trunc() + 0.0)
         }
-        DocumentV2::BigDecimal(v) => truncate_decimal(v, "bigInteger")?,
+        DocumentV2::BigDecimal(v) => truncate_decimal(v, "bigInteger", usize::MAX)?,
         other => return Err(type_mismatch("bigInteger", other)),
     };
     BigInteger::from_str(&text).map_err(|e| {
@@ -126,9 +132,14 @@ pub(super) fn to_big_decimal(document: &DocumentV2) -> Result<BigDecimal, Docume
 /// Returns the integer part of `value` as `-?[0-9]+`, truncating toward zero.
 ///
 /// The exponent is applied before truncating, so `1.23e10` gives `"12300000000"`, `1.23e1`
-/// gives `"12"`, and `-5e-3` gives `"0"`. Returns an overflow error if the integer part has
-/// more than [`MAX_INTEGER_DIGITS`] digits.
-fn truncate_decimal(value: &BigDecimal, target: &'static str) -> Result<String, DocumentError> {
+/// gives `"12"`, and `-5e-3` gives `"0"`. Returns an overflow error, before allocating, if the
+/// exponent adds more than [`MAX_EXPONENT_ZEROS`] zeros past the written digits, or if the
+/// integer part has more than `max_significant_digits` digits after its leading zeros.
+fn truncate_decimal(
+    value: &BigDecimal,
+    target: &'static str,
+    max_significant_digits: usize,
+) -> Result<String, DocumentError> {
     let text = value.as_ref();
     let too_large = || DocumentError::numeric_coercion_overflow(target, text);
     let malformed = || DocumentError::invalid_input(format!("{text:?} is not a decimal number"));
@@ -140,8 +151,8 @@ fn truncate_decimal(value: &BigDecimal, target: &'static str) -> Result<String, 
     let (coefficient, exponent) = match unsigned.split_once(['e', 'E']) {
         Some((coefficient, exponent)) => match exponent.parse::<i64>() {
             Ok(exponent) => (coefficient, exponent),
-            // `BigDecimal` limits the exponent's size, so these arms only guard against a
-            // future relaxation of its grammar.
+            // `BigDecimal` limits the scale, not the exponent, so `1.0e9223372036854775808`
+            // reaches the second arm. The first only guards against a future relaxation.
             Err(_) if exponent.starts_with('-') => return Ok("0".to_owned()),
             Err(_) => return Err(too_large()),
         },
@@ -156,6 +167,13 @@ fn truncate_decimal(value: &BigDecimal, target: &'static str) -> Result<String, 
     {
         return Err(malformed());
     }
+    let written = || integer_digits.chars().chain(fraction_digits.chars());
+    let leading_zeros = written().take_while(|c| *c == '0').count();
+    let written_len = integer_digits.len() + fraction_digits.len();
+    if leading_zeros == written_len {
+        // Zero, whatever the exponent.
+        return Ok("0".to_owned());
+    }
 
     // The number of digits before the decimal point once the exponent is applied.
     let point = (integer_digits.len() as i64).saturating_add(exponent);
@@ -164,11 +182,10 @@ fn truncate_decimal(value: &BigDecimal, target: &'static str) -> Result<String, 
     } else {
         let point = usize::try_from(point)
             .ok()
-            .filter(|point| *point <= MAX_INTEGER_DIGITS)
+            .filter(|point| *point <= written_len.saturating_add(MAX_EXPONENT_ZEROS))
+            .filter(|point| point.saturating_sub(leading_zeros) <= max_significant_digits)
             .ok_or_else(too_large)?;
-        integer_digits
-            .chars()
-            .chain(fraction_digits.chars())
+        written()
             .chain(std::iter::repeat('0'))
             .take(point)
             .collect()
@@ -209,7 +226,7 @@ fn type_mismatch(target: &'static str, found: &DocumentV2) -> DocumentError {
 
 #[cfg(test)]
 mod tests {
-    use super::{truncate_decimal, MAX_INTEGER_DIGITS};
+    use super::{truncate_decimal, I128_DIGITS, MAX_EXPONENT_ZEROS};
     use crate::{BigDecimal, BigInteger, DocumentError, DocumentV2, Number};
     use std::str::FromStr;
 
@@ -477,7 +494,7 @@ mod tests {
         ] {
             let value = BigDecimal::from_str(input).unwrap();
             assert_eq!(
-                truncate_decimal(&value, "test").unwrap(),
+                truncate_decimal(&value, "test", usize::MAX).unwrap(),
                 expected,
                 "{input}"
             );
@@ -485,16 +502,108 @@ mod tests {
     }
 
     #[test]
-    fn truncate_decimal_limits_the_number_of_digits() {
-        let at_limit = BigDecimal::from_str(&format!("1e{}", MAX_INTEGER_DIGITS - 1)).unwrap();
+    fn truncate_decimal_limits_how_far_the_exponent_extends_the_digits() {
+        let truncate =
+            |text: &str| truncate_decimal(&BigDecimal::from_str(text).unwrap(), "test", usize::MAX);
+        let is_too_large = |text: &str| {
+            matches!(
+                truncate(text),
+                Err(DocumentError::NumericCoercionOverflow { .. })
+            )
+        };
+        assert_eq!(MAX_EXPONENT_ZEROS, 400);
+
+        // The exponent may add 400 zeros past the written digits.
+        assert_eq!(truncate("1e400").unwrap(), format!("1{}", "0".repeat(400)));
         assert_eq!(
-            truncate_decimal(&at_limit, "test").unwrap().len(),
-            MAX_INTEGER_DIGITS
+            truncate("-12345e400").unwrap(),
+            format!("-12345{}", "0".repeat(400))
         );
-        let over_limit = BigDecimal::from_str(&format!("1e{MAX_INTEGER_DIGITS}")).unwrap();
+        assert_eq!(truncate("1.5e401").unwrap().len(), 402);
+        assert!(is_too_large("1e401"));
+        assert!(is_too_large("12345e401"));
+        assert!(is_too_large("1.5e402"));
+        assert!(is_too_large("1e1048575"));
+        assert!(is_too_large("1e1000000000"));
+        assert!(is_too_large("1.0e9223372036854775808"));
+
+        // Written digits count toward the bound, so a value with all its digits written out
+        // always converts.
+        let long = format!("1{}", "0".repeat(5000));
+        assert_eq!(truncate(&long).unwrap(), long);
+        assert_eq!(truncate(&format!("{long}e400")).unwrap().len(), 5401);
+
+        // The shortest text of the largest `f64` converts.
+        let max = truncate("1.7976931348623157e308").unwrap();
+        assert_eq!(max.len(), 309);
+        assert!(max.starts_with("17976931348623157"));
+
+        // Zero is zero whatever the exponent.
+        for text in ["0e1000000000", "-0.000e9000000000000000000", "00.0e500"] {
+            assert_eq!(truncate(text).unwrap(), "0", "{text}");
+        }
+    }
+
+    #[test]
+    fn truncate_decimal_limits_significant_digits_after_leading_zeros() {
+        let truncate = |text: &str, max: usize| {
+            truncate_decimal(&BigDecimal::from_str(text).unwrap(), "test", max)
+        };
+        let i128_max = i128::MAX.to_string();
+        assert_eq!(i128_max.len(), I128_DIGITS);
+        assert_eq!(truncate(&i128_max, I128_DIGITS).unwrap(), i128_max);
         assert!(matches!(
-            truncate_decimal(&over_limit, "test"),
+            truncate(&format!("{i128_max}0"), I128_DIGITS),
             Err(DocumentError::NumericCoercionOverflow { .. })
         ));
+        assert!(matches!(
+            truncate("1e39", I128_DIGITS),
+            Err(DocumentError::NumericCoercionOverflow { .. })
+        ));
+        assert_eq!(truncate("1e38", I128_DIGITS).unwrap().len(), 39);
+
+        // Leading zeros and fraction digits aren't significant integer digits.
+        let padded = format!("{}1", "0".repeat(42));
+        assert_eq!(truncate(&padded, I128_DIGITS).unwrap(), "1");
+        assert_eq!(
+            truncate(&format!("{padded}.{}", "9".repeat(50)), I128_DIGITS).unwrap(),
+            "1"
+        );
+        assert_eq!(truncate("0.000123e5", 2).unwrap(), "12");
+        assert!(matches!(
+            truncate("0.000123e6", 2),
+            Err(DocumentError::NumericCoercionOverflow { .. })
+        ));
+    }
+
+    /// The integer accessors stop at 39 significant digits, the digits of `i128::MAX`. Leading
+    /// zeros don't count.
+    #[test]
+    fn integer_accessors_limit_significant_digits() {
+        assert!(is_overflow(big_decimal("1e1048575").coerce_long()));
+        assert!(is_overflow(big_decimal("1e39").coerce_long()));
+        assert!(is_overflow(big_decimal("1e39").coerce_byte()));
+        let padded = format!("{}1", "0".repeat(42));
+        assert_eq!(big_decimal(&padded).coerce_long().unwrap(), 1);
+        assert_eq!(
+            big_decimal(&format!("-{padded}.5")).coerce_byte().unwrap(),
+            -1
+        );
+        assert_eq!(
+            big_decimal(&format!("{}{}e-1", "0".repeat(50), i64::MAX))
+                .coerce_long()
+                .unwrap(),
+            i64::MAX / 10
+        );
+    }
+
+    #[test]
+    fn coerce_big_integer_rejects_exponents_past_the_digit_bound() {
+        assert_eq!(
+            big_decimal("1e400").coerce_big_integer().unwrap().as_ref(),
+            format!("1{}", "0".repeat(400))
+        );
+        assert!(is_overflow(big_decimal("1e401").coerce_big_integer()));
+        assert!(is_overflow(big_decimal("1e1048575").coerce_big_integer()));
     }
 }

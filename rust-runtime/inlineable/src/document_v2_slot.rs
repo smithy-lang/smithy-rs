@@ -42,6 +42,12 @@ pub(crate) trait ToDocumentLossy {
     type Document;
 
     fn to_document_lossy(&self) -> Self::Document;
+
+    /// Returns the same result as `self.to_document_lossy() == *public`, without building the converted value.
+    ///
+    /// Getters and serializers call this through [`current_companion`] on every use, so it must not copy the
+    /// tree.
+    fn lossy_eq(&self, public: &Self::Document) -> bool;
 }
 
 impl ToDocumentLossy for DocumentV2 {
@@ -51,6 +57,40 @@ impl ToDocumentLossy for DocumentV2 {
         // Inherent methods take precedence, so this calls `DocumentV2`'s own conversion.
         DocumentV2::to_document_lossy(self)
     }
+
+    fn lossy_eq(&self, public: &Document) -> bool {
+        match (self, public) {
+            // `DocumentObject` and `HashMap` keys are unique, so equal lengths and a matching value for every
+            // key make the maps equal.
+            (DocumentV2::Object(object), Document::Object(map)) => {
+                object.len() == map.len()
+                    && object
+                        .iter()
+                        .all(|(key, value)| map.get(key).is_some_and(|p| value.lossy_eq(p)))
+            }
+            (DocumentV2::Array(values), Document::Array(publics)) => {
+                values.len() == publics.len()
+                    && values.iter().zip(publics).all(|(v, p)| v.lossy_eq(p))
+            }
+            (DocumentV2::Number(a), Document::Number(b)) => a == b,
+            (DocumentV2::String(a), Document::String(b)) => a == b,
+            (DocumentV2::Bool(a), Document::Bool(b)) => a == b,
+            (DocumentV2::Null, Document::Null) => true,
+            // These convert to the `Document` variant with the same name, so any other public value differs.
+            (
+                DocumentV2::Object(_)
+                | DocumentV2::Array(_)
+                | DocumentV2::Number(_)
+                | DocumentV2::String(_)
+                | DocumentV2::Bool(_)
+                | DocumentV2::Null,
+                _,
+            ) => false,
+            // Blobs, timestamps, big numbers, and any later variant are leaves. Comparing their own conversion
+            // keeps the encoding rules in one place, and only a blob's conversion allocates (its base64 text).
+            (leaf, public) => DocumentV2::to_document_lossy(leaf) == *public,
+        }
+    }
 }
 
 impl<T: ToDocumentLossy> ToDocumentLossy for Option<T> {
@@ -59,6 +99,14 @@ impl<T: ToDocumentLossy> ToDocumentLossy for Option<T> {
     fn to_document_lossy(&self) -> Self::Document {
         self.as_ref().map(T::to_document_lossy)
     }
+
+    fn lossy_eq(&self, public: &Self::Document) -> bool {
+        match (self, public) {
+            (Some(value), Some(public)) => value.lossy_eq(public),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 impl<T: ToDocumentLossy> ToDocumentLossy for Vec<T> {
@@ -66,6 +114,10 @@ impl<T: ToDocumentLossy> ToDocumentLossy for Vec<T> {
 
     fn to_document_lossy(&self) -> Self::Document {
         self.iter().map(T::to_document_lossy).collect()
+    }
+
+    fn lossy_eq(&self, public: &Self::Document) -> bool {
+        self.len() == public.len() && self.iter().zip(public).all(|(v, p)| v.lossy_eq(p))
     }
 }
 
@@ -76,6 +128,13 @@ impl<K: Clone + Eq + Hash, T: ToDocumentLossy> ToDocumentLossy for HashMap<K, T>
         self.iter()
             .map(|(key, value)| (key.clone(), value.to_document_lossy()))
             .collect()
+    }
+
+    fn lossy_eq(&self, public: &Self::Document) -> bool {
+        self.len() == public.len()
+            && self
+                .iter()
+                .all(|(key, value)| public.get(key).is_some_and(|p| value.lossy_eq(p)))
     }
 }
 
@@ -98,16 +157,17 @@ pub(crate) fn public_value<T: ToDocumentLossy>(
 /// A public value equal to the conversion can't be told apart from an unchanged one, so it keeps the companion,
 /// which is that value's exact form. A companion whose conversion doesn't equal itself, such as one holding a NaN
 /// float, is never current. The public field then holds the same value.
+///
+/// The check walks both values with [`ToDocumentLossy::lossy_eq`] and doesn't build the conversion.
 pub(crate) fn current_companion<'a, T>(
     companion: Option<&'a T>,
     public: Option<&T::Document>,
 ) -> Option<&'a T>
 where
     T: ToDocumentLossy,
-    T::Document: PartialEq,
 {
     let companion = companion?;
-    (public? == &companion.to_document_lossy()).then_some(companion)
+    companion.lossy_eq(public?).then_some(companion)
 }
 
 /// [`current_companion`] for an owned companion, as `into_builder()` moves it into the builder.
@@ -117,7 +177,6 @@ pub(crate) fn into_current_companion<T>(
 ) -> Option<T>
 where
     T: ToDocumentLossy,
-    T::Document: PartialEq,
 {
     let is_current = current_companion(companion.as_ref(), public).is_some();
     companion.filter(|_| is_current)
@@ -235,5 +294,197 @@ mod tests {
         let nan = DocumentV2::Number(aws_smithy_types::Number::Float(f64::NAN));
         let public = nan.to_document_lossy();
         assert_eq!(current_companion(Some(&nan), Some(&public)), None);
+    }
+
+    fn object<const N: usize>(entries: [(&str, DocumentV2); N]) -> DocumentV2 {
+        DocumentV2::Object(entries.map(|(k, v)| (k.to_owned(), v)).into())
+    }
+
+    /// Companions covering every variant, the leaves whose conversion changes variant, and nested trees that differ
+    /// in one place.
+    fn companions() -> Vec<DocumentV2> {
+        use aws_smithy_types::{BigDecimal, BigInteger, DateTime, Number};
+        use std::str::FromStr;
+        let big_integer = |s| DocumentV2::BigInteger(BigInteger::from_str(s).unwrap());
+        let big_decimal = |s| DocumentV2::BigDecimal(BigDecimal::from_str(s).unwrap());
+        vec![
+            DocumentV2::Null,
+            DocumentV2::Bool(true),
+            DocumentV2::Bool(false),
+            DocumentV2::from("AQID"),
+            DocumentV2::from(""),
+            DocumentV2::Number(Number::PosInt(1)),
+            DocumentV2::Number(Number::NegInt(-1)),
+            DocumentV2::Number(Number::Float(1.0)),
+            DocumentV2::Number(Number::Float(1.5)),
+            DocumentV2::Number(Number::Float(0.0)),
+            DocumentV2::Number(Number::Float(-0.0)),
+            DocumentV2::Number(Number::Float(f64::NAN)),
+            DocumentV2::Number(Number::Float(f64::INFINITY)),
+            blob(),
+            DocumentV2::Blob(vec![]),
+            DocumentV2::Blob(vec![1, 2, 4]),
+            DocumentV2::Timestamp(DateTime::from_secs(1)),
+            DocumentV2::Timestamp(DateTime::from_secs(-1)),
+            DocumentV2::Timestamp(DateTime::from_secs_and_nanos(1, 500_000_000)),
+            big_integer("1"),
+            big_integer("-1"),
+            big_integer("18446744073709551616"),
+            big_decimal("1.5"),
+            big_decimal("1e400"),
+            big_decimal("0.1234567890123456789"),
+            DocumentV2::Array(vec![]),
+            DocumentV2::Array(vec![DocumentV2::Null]),
+            DocumentV2::Array(vec![blob(), DocumentV2::Null]),
+            DocumentV2::Array(vec![DocumentV2::Null, blob()]),
+            DocumentV2::Array(vec![blob(), DocumentV2::Null, DocumentV2::Null]),
+            DocumentV2::Array(vec![DocumentV2::Number(Number::Float(f64::NAN))]),
+            object([]),
+            object([("a", blob())]),
+            object([("b", blob())]),
+            object([("a", DocumentV2::from("AQID"))]),
+            object([("a", blob()), ("b", DocumentV2::Null)]),
+            object([("a", blob()), ("c", DocumentV2::Null)]),
+            object([(
+                "a",
+                DocumentV2::Array(vec![object([("c", big_integer("18446744073709551616"))])]),
+            )]),
+            object([(
+                "a",
+                DocumentV2::Array(vec![object([("c", big_integer("18446744073709551617"))])]),
+            )]),
+            object([(
+                "a",
+                DocumentV2::Array(vec![object([("c", big_integer("1"))])]),
+            )]),
+        ]
+    }
+
+    /// `lossy_eq` agrees with comparing the conversion for every pair of a companion and a public value, including
+    /// each companion's own conversion.
+    #[test]
+    fn lossy_eq_matches_comparing_the_conversion() {
+        let companions = companions();
+        let publics: Vec<Document> = companions
+            .iter()
+            .map(DocumentV2::to_document_lossy)
+            .chain([Document::from("AQIE"), Document::from(2u64)])
+            .collect();
+        for companion in &companions {
+            for public in &publics {
+                assert_eq!(
+                    companion.lossy_eq(public),
+                    companion.to_document_lossy() == *public,
+                    "{companion:?} against {public:?}"
+                );
+            }
+        }
+
+        // The table has matches across variants: a blob is current against its base64 text, and a whole timestamp
+        // or a small big integer against its number.
+        assert!(blob().lossy_eq(&Document::from("AQID")));
+        assert!(
+            DocumentV2::Timestamp(aws_smithy_types::DateTime::from_secs(1))
+                .lossy_eq(&Document::from(1u64))
+        );
+        assert!(!DocumentV2::from("AQID").lossy_eq(&Document::from(true)));
+    }
+
+    #[test]
+    fn collection_lossy_eq_matches_comparing_the_conversion() {
+        let lists = [
+            vec![],
+            vec![blob()],
+            vec![blob(), DocumentV2::Null],
+            vec![DocumentV2::Null, blob()],
+        ];
+        for list in &lists {
+            for other in &lists {
+                let public = other.to_document_lossy();
+                assert_eq!(
+                    list.lossy_eq(&public),
+                    list.to_document_lossy() == public,
+                    "{list:?} {other:?}"
+                );
+            }
+        }
+
+        let options = [None, Some(blob()), Some(DocumentV2::Null)];
+        for option in &options {
+            for other in &options {
+                let public = other.to_document_lossy();
+                assert_eq!(
+                    option.lossy_eq(&public),
+                    option.to_document_lossy() == public,
+                    "{option:?} {other:?}"
+                );
+            }
+        }
+
+        let maps = [
+            HashMap::new(),
+            HashMap::from([("a".to_owned(), blob())]),
+            HashMap::from([("b".to_owned(), blob())]),
+            HashMap::from([("a".to_owned(), DocumentV2::Null)]),
+            HashMap::from([("a".to_owned(), blob()), ("b".to_owned(), DocumentV2::Null)]),
+        ];
+        for map in &maps {
+            for other in &maps {
+                let public = other.to_document_lossy();
+                assert_eq!(
+                    map.lossy_eq(&public),
+                    map.to_document_lossy() == public,
+                    "{map:?} {other:?}"
+                );
+            }
+        }
+    }
+
+    /// A large companion is checked in place. Its currency follows a change to one deep leaf of the public field.
+    #[test]
+    fn a_large_companion_is_current_until_a_deep_leaf_changes() {
+        let leaf = |i: u64| {
+            DocumentV2::Array(vec![
+                object([
+                    ("n", DocumentV2::from(i)),
+                    ("blob", blob()),
+                    (
+                        "nested",
+                        DocumentV2::Array(vec![DocumentV2::Null, DocumentV2::from("text")]),
+                    ),
+                ]),
+                DocumentV2::Bool(i.is_multiple_of(2)),
+            ])
+        };
+        let companion =
+            DocumentV2::Object((0..10_000).map(|i| (format!("key{i}"), leaf(i))).collect());
+        let mut public = companion.to_document_lossy();
+        assert_eq!(
+            current_companion(Some(&companion), Some(&public)),
+            Some(&companion)
+        );
+
+        fn deep(public: &mut Document) -> &mut Document {
+            let Document::Object(entries) = public else {
+                unreachable!()
+            };
+            let Document::Array(items) = entries.get_mut("key9999").unwrap() else {
+                unreachable!()
+            };
+            let Document::Object(fields) = &mut items[0] else {
+                unreachable!()
+            };
+            let Document::Array(nested) = fields.get_mut("nested").unwrap() else {
+                unreachable!()
+            };
+            &mut nested[1]
+        }
+        *deep(&mut public) = Document::from("changed");
+        assert_eq!(current_companion(Some(&companion), Some(&public)), None);
+        *deep(&mut public) = Document::from("text");
+        assert_eq!(
+            current_companion(Some(&companion), Some(&public)),
+            Some(&companion)
+        );
     }
 }

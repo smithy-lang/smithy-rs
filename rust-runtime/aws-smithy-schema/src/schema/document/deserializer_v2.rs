@@ -612,6 +612,56 @@ mod tests {
         ));
     }
 
+    /// Each `1e1048575` would write out a million digits as a `bigInteger`. The exponent may
+    /// add at most 400 zeros past a decimal's written digits, for decimals and for text.
+    #[test]
+    fn read_big_integer_bounds_how_far_an_exponent_extends_a_decimal() {
+        static MEMBER: Schema<'static> = Schema::new_member(
+            shape_id!("smithy.example", "BigIntegers", "member"),
+            ShapeType::BigInteger,
+            "member",
+            0,
+        );
+        static LIST: Schema<'static> =
+            Schema::new_list(shape_id!("smithy.example", "BigIntegers"), &MEMBER);
+        let read_all = |document: &DocumentV2| {
+            let mut values = Vec::new();
+            deser(document)
+                .read_list(&LIST, &mut |item| {
+                    values.push(item.read_big_integer(&MEMBER)?);
+                    Ok(())
+                })
+                .map(|()| values)
+        };
+
+        for item in [
+            DocumentV2::BigDecimal(big_decimal("1e1048575")),
+            DocumentV2::from("1e1048575"),
+            DocumentV2::BigDecimal(big_decimal("1e401")),
+            DocumentV2::from("1e401"),
+        ] {
+            let list = DocumentV2::Array(vec![item.clone(); 3000]);
+            let result = read_all(&list);
+            assert!(
+                matches!(result, Err(SerdeError::NumericCoercionOverflow { .. })),
+                "{item:?}: {result:?}"
+            );
+        }
+
+        let at_bound = big_integer(&format!("1{}", "0".repeat(400)));
+        for item in [
+            DocumentV2::BigDecimal(big_decimal("1e400")),
+            DocumentV2::from("1e400"),
+        ] {
+            let list = DocumentV2::Array(vec![item.clone(); 2]);
+            assert_eq!(
+                read_all(&list).unwrap(),
+                [at_bound.clone(), at_bound.clone()],
+                "{item:?}"
+            );
+        }
+    }
+
     #[test]
     fn blobs_are_native_or_decoded_strings() {
         let native = DocumentV2::Blob(b"raw".to_vec());

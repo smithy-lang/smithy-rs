@@ -322,7 +322,9 @@ fn coerce_float(doc: &Document) -> Result<f32, SerdeError> {
 /// legacy representation of an arbitrary-precision shape is its numeric
 /// text. A string holding a decimal point or exponent is truncated
 /// toward zero, expanding scientific notation so the integer magnitude
-/// is preserved.
+/// is preserved. The exponent may add at most [`MAX_EXPONENT_ZEROS`] zeros
+/// past the written digits, so `"1e400"` converts and `"1e401"` is an
+/// error.
 fn coerce_big_integer(doc: &Document) -> Result<BigInteger, SerdeError> {
     match doc {
         Document::Number(Number::PosInt(v)) => parse_big_integer(&v.to_string()),
@@ -461,17 +463,19 @@ fn is_unambiguous_decimal(text: &str) -> bool {
     mantissa_ok && exponent_ok
 }
 
-/// Upper bound on the length of the integer string
-/// [`big_decimal_to_integer_string`] will materialize. A
-/// scientific-notation exponent can request an arbitrarily long run of
-/// trailing zeros; this cap stops a pathological exponent (e.g.
-/// `1e1000000000`) from triggering a huge allocation. ~1M digits is far
-/// beyond any practical value.
-const MAX_INTEGER_DIGITS: usize = 1 << 20;
+/// How many zeros a scientific-notation exponent may add past a number's
+/// written digits when [`big_decimal_to_integer_string`] writes out its
+/// integer part.
+///
+/// This ties the output's size to the input's. Without it, a short string
+/// such as `1e1000000000` would describe an integer with a billion digits.
+/// 400 is past the `f64` range (below about `1.8e308`), so a decimal
+/// holding any magnitude an `f64` can hold converts, at any precision.
+const MAX_EXPONENT_ZEROS: usize = 400;
 
 /// Returns `bd` truncated toward zero as a plain integer string
-/// (`-?[0-9]+`), or `None` if the integer magnitude is too large to
-/// materialize (see [`MAX_INTEGER_DIGITS`]).
+/// (`-?[0-9]+`), or `None` if its exponent adds more than
+/// [`MAX_EXPONENT_ZEROS`] zeros past its written digits.
 ///
 /// Fractional digits are dropped — per the SEP, numeric coercion ignores
 /// loss of precision — and any scientific-notation exponent is expanded
@@ -536,8 +540,12 @@ fn big_decimal_to_integer_string(bd: &BigDecimal) -> Option<String> {
         digits.push_str(frac_digits);
 
         if point >= digits.len() {
-            // Decimal point at or beyond the last digit: pad with zeros.
-            if point > MAX_INTEGER_DIGITS {
+            // Decimal point at or beyond the last digit: pad with zeros, unless
+            // the value is zero.
+            if digits.bytes().all(|b| b == b'0') {
+                return Some("0".to_string());
+            }
+            if point - digits.len() > MAX_EXPONENT_ZEROS {
                 return None;
             }
             digits.push_str(&"0".repeat(point - digits.len()));
@@ -1562,14 +1570,25 @@ mod tests {
     #[test]
     fn read_big_integer_errors_on_unmaterializable_exponent() {
         // A pathological exponent must error, not allocate gigabytes or
-        // return a wrong value.
-        let doc = Document::String("1e1000000000".to_owned());
-        let err = DocumentShapeDeserializer::new(&doc)
-            .read_big_integer(&prelude::BIG_INTEGER)
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("too large"),
-            "expected a 'too large' error, got: {err}"
+        // return a wrong value. Each of the last two would write out a
+        // million digits under the old 2^20-digit cap.
+        for text in ["1e1000000000", "1e1048575", "1e401"] {
+            let doc = Document::String(text.to_owned());
+            let err = DocumentShapeDeserializer::new(&doc)
+                .read_big_integer(&prelude::BIG_INTEGER)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("too large"),
+                "{text}: expected a 'too large' error, got: {err}"
+            );
+        }
+        let doc = Document::String("1e400".to_owned());
+        assert_eq!(
+            DocumentShapeDeserializer::new(&doc)
+                .read_big_integer(&prelude::BIG_INTEGER)
+                .unwrap()
+                .as_ref(),
+            format!("1{}", "0".repeat(400))
         );
     }
 
@@ -1709,6 +1728,11 @@ mod tests {
             big_decimal_to_integer_string(&BigDecimal::from_str("1e1000000000").unwrap()),
             None
         );
+        // A short exponent within the old 2^20-digit cap is refused too.
+        assert_eq!(
+            big_decimal_to_integer_string(&BigDecimal::from_str("1e1048575").unwrap()),
+            None
+        );
         // The exponent overflows i64, while the fraction-adjusted scale is
         // still within the range accepted by BigDecimal.
         assert_eq!(
@@ -1719,6 +1743,30 @@ mod tests {
         );
         // An i64-underflowing negative exponent cannot reach this helper:
         // BigDecimal rejects it because its resulting scale is out of range.
+    }
+
+    #[test]
+    fn big_decimal_to_integer_string_bounds_zeros_past_the_written_digits() {
+        let convert =
+            |text: &str| big_decimal_to_integer_string(&BigDecimal::from_str(text).unwrap());
+        assert_eq!(MAX_EXPONENT_ZEROS, 400);
+        assert_eq!(convert("1e400"), Some(format!("1{}", "0".repeat(400))));
+        assert_eq!(
+            convert("-12345e400"),
+            Some(format!("-12345{}", "0".repeat(400)))
+        );
+        assert_eq!(convert("1.5e401").map(|s| s.len()), Some(402));
+        assert_eq!(convert("1e401"), None);
+        assert_eq!(convert("12345e401"), None);
+        assert_eq!(convert("1.5e402"), None);
+        // Written digits count toward the bound.
+        let long = format!("1{}", "0".repeat(5000));
+        assert_eq!(convert(&long), Some(long.clone()));
+        assert_eq!(convert(&format!("{long}e400")).map(|s| s.len()), Some(5401));
+        // Zero is zero whatever the exponent.
+        for text in ["0e1000000000", "-0.000e9000000000000000000", "00.0e500"] {
+            assert_eq!(convert(text).as_deref(), Some("0"), "{text}");
+        }
     }
 }
 
