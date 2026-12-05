@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use crate::connector_cache::ConnectorCache;
 use crate::hyper_legacy::timeout_middleware::HttpTimeoutError;
 use aws_smithy_async::future::timeout::TimedOutError;
 use aws_smithy_async::rt::sleep::{default_async_sleep, AsyncSleep, SharedAsyncSleep};
@@ -27,11 +28,8 @@ use aws_smithy_types::retry::ErrorKind;
 use h2_0_3::Reason;
 use hyper_0_14::client::connect::{capture_connection, CaptureConnection, Connection, HttpInfo};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::RwLock;
-use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[cfg(feature = "legacy-rustls-ring")]
@@ -434,23 +432,8 @@ fn find_source<'a, E: Error + 'static>(err: &'a (dyn Error + 'static)) -> Option
     None
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-struct CacheKey {
-    connect_timeout: Option<Duration>,
-    read_timeout: Option<Duration>,
-}
-
-impl From<&HttpConnectorSettings> for CacheKey {
-    fn from(value: &HttpConnectorSettings) -> Self {
-        Self {
-            connect_timeout: value.connect_timeout(),
-            read_timeout: value.read_timeout(),
-        }
-    }
-}
-
 struct HyperClient<F> {
-    connector_cache: RwLock<HashMap<CacheKey, SharedHttpConnector>>,
+    connector_cache: ConnectorCache,
     client_builder: hyper_0_14::client::Builder,
     tcp_connector_fn: F,
 }
@@ -478,31 +461,21 @@ where
         settings: &HttpConnectorSettings,
         components: &RuntimeComponents,
     ) -> SharedHttpConnector {
-        let key = CacheKey::from(settings);
-        let mut connector = self.connector_cache.read().unwrap().get(&key).cloned();
-        if connector.is_none() {
-            let mut cache = self.connector_cache.write().unwrap();
-            // Short-circuit if another thread already wrote a connector to the cache for this key
-            if !cache.contains_key(&key) {
-                let mut builder = HyperConnector::builder()
-                    .hyper_builder(self.client_builder.clone())
-                    .connector_settings(settings.clone());
-                builder.set_sleep_impl(components.sleep_impl());
-                let start = components.time_source().map(|ts| ts.now());
-                let tcp_connector = (self.tcp_connector_fn)();
-                let end = components.time_source().map(|ts| ts.now());
-                if let (Some(start), Some(end)) = (start, end) {
-                    if let Ok(elapsed) = end.duration_since(start) {
-                        tracing::debug!("new TCP connector created in {:?}", elapsed);
-                    }
+        self.connector_cache.get_or_insert_with(settings, || {
+            let mut builder = HyperConnector::builder()
+                .hyper_builder(self.client_builder.clone())
+                .connector_settings(settings.clone());
+            builder.set_sleep_impl(components.sleep_impl());
+            let start = components.time_source().map(|ts| ts.now());
+            let tcp_connector = (self.tcp_connector_fn)();
+            let end = components.time_source().map(|ts| ts.now());
+            if let (Some(start), Some(end)) = (start, end) {
+                if let Ok(elapsed) = end.duration_since(start) {
+                    tracing::debug!("new TCP connector created in {:?}", elapsed);
                 }
-                let connector = SharedHttpConnector::new(builder.build(tcp_connector));
-                cache.insert(key.clone(), connector);
             }
-            connector = cache.get(&key).cloned();
-        }
-
-        connector.expect("cache populated above")
+            SharedHttpConnector::new(builder.build(tcp_connector))
+        })
     }
 
     fn validate_base_client_config(
@@ -643,7 +616,7 @@ impl HyperClientBuilder {
         C::Error: Into<BoxError>,
     {
         SharedHttpClient::new(HyperClient {
-            connector_cache: RwLock::new(HashMap::new()),
+            connector_cache: ConnectorCache::default(),
             client_builder: self.client_builder.unwrap_or_default(),
             tcp_connector_fn,
         })

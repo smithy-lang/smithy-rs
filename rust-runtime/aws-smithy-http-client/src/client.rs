@@ -15,6 +15,7 @@ pub(crate) mod connect;
 
 use self::connect::ConnectPathInner;
 use crate::cfg::cfg_tls;
+use crate::connector_cache::ConnectorCache;
 use crate::tls::TlsContext;
 use aws_smithy_async::future::timeout::TimedOutError;
 use aws_smithy_async::rt::sleep::{default_async_sleep, AsyncSleep, SharedAsyncSleep};
@@ -51,10 +52,8 @@ use hyper_util::client::legacy::connect::{
 use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
 /// Optional timing for one complete HTTP connector call.
@@ -764,26 +763,8 @@ pub(crate) fn error_chain<'a>(
     })
 }
 
-// TODO(https://github.com/awslabs/aws-sdk-rust/issues/1090): CacheKey must also include ptr equality to any
-// runtime components that are used—sleep_impl as a base (unless we prohibit overriding sleep impl)
-// If we decide to put a DnsResolver in RuntimeComponents, then we'll need to handle that as well.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-struct CacheKey {
-    connect_timeout: Option<Duration>,
-    read_timeout: Option<Duration>,
-}
-
-impl From<&HttpConnectorSettings> for CacheKey {
-    fn from(value: &HttpConnectorSettings) -> Self {
-        Self {
-            connect_timeout: value.connect_timeout(),
-            read_timeout: value.read_timeout(),
-        }
-    }
-}
-
 struct HyperClient<F> {
-    connector_cache: RwLock<HashMap<CacheKey, SharedHttpConnector>>,
+    connector_cache: ConnectorCache,
     client_builder: hyper_util::client::legacy::Builder,
     connector_fn: F,
 }
@@ -813,31 +794,21 @@ where
         settings: &HttpConnectorSettings,
         components: &RuntimeComponents,
     ) -> SharedHttpConnector {
-        let key = CacheKey::from(settings);
-        let mut connector = self.connector_cache.read().unwrap().get(&key).cloned();
-        if connector.is_none() {
-            let mut cache = self.connector_cache.write().unwrap();
-            // Short-circuit if another thread already wrote a connector to the cache for this key
-            if !cache.contains_key(&key) {
-                let start = components.time_source().map(|ts| ts.now());
-                let connector = (self.connector_fn)(
-                    self.client_builder.clone(),
-                    Some(settings),
-                    Some(components),
-                );
-                let end = components.time_source().map(|ts| ts.now());
-                if let (Some(start), Some(end)) = (start, end) {
-                    if let Ok(elapsed) = end.duration_since(start) {
-                        tracing::debug!("new connector created in {:?}", elapsed);
-                    }
+        self.connector_cache.get_or_insert_with(settings, || {
+            let start = components.time_source().map(|ts| ts.now());
+            let connector = (self.connector_fn)(
+                self.client_builder.clone(),
+                Some(settings),
+                Some(components),
+            );
+            let end = components.time_source().map(|ts| ts.now());
+            if let (Some(start), Some(end)) = (start, end) {
+                if let Ok(elapsed) = end.duration_since(start) {
+                    tracing::debug!("new connector created in {:?}", elapsed);
                 }
-                let connector = SharedHttpConnector::new(connector);
-                cache.insert(key.clone(), connector);
             }
-            connector = cache.get(&key).cloned();
-        }
-
-        connector.expect("cache populated above")
+            SharedHttpConnector::new(connector)
+        })
     }
 
     fn validate_base_client_config(
@@ -1158,7 +1129,7 @@ where
     let client_builder = client_builder
         .unwrap_or_else(|| new_tokio_hyper_builder(pool_idle_timeout, pool_max_idle_per_host));
     SharedHttpClient::new(HyperClient {
-        connector_cache: RwLock::new(HashMap::new()),
+        connector_cache: ConnectorCache::default(),
         client_builder,
         connector_fn,
     })
