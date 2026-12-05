@@ -480,7 +480,9 @@ structure S {
     );
     assert!(json.contains(r#""smithy.api#default":"""#), "{json}");
 
-    // A value assignment conflicts with an explicit, different trait.
+    // A value assignment conflicts with an explicit, different trait. The reference
+    // implementation accepts this and keeps the written trait (see the known differences in
+    // `tests/fixtures/java/README.md`).
     let err = idl_err("namespace ex\nstructure S {\n    @default(2)\n    n: Integer = 1\n}\n");
     assert_eq!(codes(&err), [DiagnosticCode::TraitConflict]);
 }

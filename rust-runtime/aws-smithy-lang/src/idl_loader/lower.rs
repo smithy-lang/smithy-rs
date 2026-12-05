@@ -689,9 +689,11 @@ impl<'a> Lowerer<'a> {
                     self.elided_member(elided);
                 } else {
                     // The member has no target, so it isn't kept, but its written traits are still
-                    // checked, as in the reference implementation. Its value assignment isn't:
-                    // the reference implementation never applies one to a member without a
-                    // target.
+                    // checked, as in the reference implementation. Its value assignment is left
+                    // out, so it can't conflict with a written trait. The reference implementation
+                    // never reports that conflict, on any member, because a written trait replaces
+                    // the assignment. This crate still reports it for a declared member (see the
+                    // known differences in `tests/fixtures/java/README.md`).
                     self.traits(scope, &member.annotations, Vec::new(), &member_pointer);
                 }
                 continue;
