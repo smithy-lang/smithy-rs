@@ -23,11 +23,13 @@ use std::time::{Duration, SystemTime};
 ///
 /// # Liveness
 ///
-/// A caller never waits for another caller's future to be polled. Every caller that waits for a
-/// coalesced load polls the same shared future, so the load finishes as long as any of them is
-/// polled. Applications can stop polling a future without dropping it, for example a request
-/// buffered in `buffer_unordered` while the consumer awaits another request on the same client.
-/// If the cache made other callers wait for such a future, they would wait forever.
+/// `get_or_load_coalesced` never makes a caller wait for another caller's future to be polled.
+/// Every caller waiting for a coalesced load polls the same shared future, so the load finishes as
+/// long as any of them is polled. Applications can stop polling a future without dropping it, for
+/// example a request buffered in `buffer_unordered` while the consumer awaits another request on
+/// the same client. The legacy `get_or_load` method retains its caller-owned load for
+/// compatibility with published generated SDKs; new code should use `get_or_load_coalesced` or the
+/// non-blocking borrowed-loader fallback.
 pub struct ExpiringCache<T, E> {
     /// Amount of time before the actual expiration time
     /// when the value is considered expired.
@@ -44,6 +46,9 @@ struct State<T, E> {
     /// a strong [`LoadDriver`], so an upgrade only fails if the load has been cancelled and can't
     /// finish.
     load: Option<WeakLoadDriver<T, E>>,
+    /// Created only when published code calls the legacy `get_or_load` API. New code uses the
+    /// cooperative or independent-load paths and pays no allocation or clone cost for this gate.
+    legacy_load: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// The shared future that runs a coalesced load.
@@ -119,6 +124,7 @@ where
             state: Arc::new(Mutex::new(State {
                 value: None,
                 load: None,
+                legacy_load: None,
             })),
         }
     }
@@ -128,15 +134,43 @@ where
         lock(&self.state).cached()
     }
 
-    /// Returns the cached value, or loads one with the future that `f` returns.
+    /// Returns the cached value, or serializes concurrent loads and runs one of them.
     ///
-    /// This doesn't deduplicate loads: when several callers find no value at the same time,
-    /// each one calls its `f`. The first value to finish loading is cached, and every caller
-    /// whose load succeeds returns that value. A caller never waits for another caller's load.
-    ///
-    /// Use [`get_or_load_coalesced`](ExpiringCache::get_or_load_coalesced) to run one load for
-    /// concurrent callers. It needs a loader that owns its inputs.
+    /// This method retains its original behavior for compatibility with published generated SDKs.
+    /// The selected loader belongs to one caller, so another caller can wait for a request future
+    /// that has stopped being polled. New code with an owned loader should use
+    /// [`get_or_load_coalesced`](ExpiringCache::get_or_load_coalesced), which any waiter can drive.
     pub async fn get_or_load<F, Fut>(&self, f: F) -> Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(T, SystemTime), E>>,
+    {
+        let legacy_load = {
+            let mut state = lock(&self.state);
+            if let Some(value) = state.cached() {
+                return Ok(value);
+            }
+            state
+                .legacy_load
+                .get_or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+
+        let _load = legacy_load.lock().await;
+        if let Some(value) = lock(&self.state).cached() {
+            return Ok(value);
+        }
+
+        let (value, expiration) = f().await?;
+        Ok(lock(&self.state).commit(value, expiration))
+    }
+
+    /// Returns the cached value, or independently runs the borrowed loader.
+    ///
+    /// Concurrent calls can each run their loader. The first value to finish loading is cached,
+    /// and every successful caller returns that value. No caller waits for another caller's load.
+    #[cfg(any(test, all(feature = "client", feature = "http-auth")))]
+    pub(crate) async fn get_or_load_uncoalesced<F, Fut>(&self, f: F) -> Result<T, E>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(T, SystemTime), E>>,
@@ -507,6 +541,7 @@ mod tests {
         let counters = Counters::default();
         is_send(&cache.get_or_load_coalesced(counters.ready_loader(value("a", 100))));
         is_send(&cache.get_or_load(|| async { value("a", 100) }));
+        is_send(&cache.get_or_load_uncoalesced(|| async { value("a", 100) }));
         is_send(&cache.yield_or_clear_if_expired(epoch_secs(0)));
     }
 
@@ -519,6 +554,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!("borrowed", loaded);
+    }
+
+    #[tokio::test]
+    async fn legacy_get_or_load_still_deduplicates() {
+        let cache = Cache::new(Duration::from_secs(10));
+        let counters = Counters::default();
+        let tasks: Vec<_> = (0..32)
+            .map(|i| {
+                let cache = cache.clone();
+                let loader = counters.waiting_loader(
+                    tokio::time::sleep(Duration::from_millis(50)),
+                    value(&format!("value{i}"), 100),
+                );
+                tokio::spawn(async move { cache.get_or_load(loader).await })
+            })
+            .collect();
+
+        let mut values = Vec::new();
+        for task in tasks {
+            values.push(task.await.unwrap().unwrap());
+        }
+        assert!(values.windows(2).all(|w| w[0] == w[1]), "{values:?}");
+        assert_eq!(1, counters.calls());
     }
 
     // The scenario from smithy-rs#5089: the call that started a load stops being polled, but
@@ -547,10 +605,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_borrowed_load_does_not_wait_for_a_retained_load() {
+    async fn an_uncoalesced_borrowed_load_does_not_wait_for_a_retained_load() {
         let cache = Cache::new(Duration::from_secs(10));
         let (_release, released) = oneshot::channel::<()>();
-        let mut first = pin!(cache.get_or_load(|| async move {
+        let mut first = pin!(cache.get_or_load_uncoalesced(|| async move {
             let _ = released.await;
             value("a", 100)
         }));
@@ -558,7 +616,7 @@ mod tests {
 
         let second = tokio::time::timeout(
             Duration::from_secs(5),
-            cache.get_or_load(|| async { value("b", 100) }),
+            cache.get_or_load_uncoalesced(|| async { value("b", 100) }),
         )
         .await
         .expect("the second call must not wait for the first one");
@@ -845,7 +903,9 @@ mod tests {
         assert!(poll_once(&mut slow).is_pending());
 
         // A borrowed load doesn't join the coalesced one, so it finishes first and wins.
-        let fast = cache.get_or_load(|| async { value("winner", 100) }).await;
+        let fast = cache
+            .get_or_load_uncoalesced(|| async { value("winner", 100) })
+            .await;
         assert_eq!("winner", fast.unwrap());
 
         release.send(()).unwrap();

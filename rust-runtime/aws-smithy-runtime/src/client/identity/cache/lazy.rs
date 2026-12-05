@@ -486,7 +486,7 @@ impl ResolveCachedIdentity for LazyCache {
                         "identity resolver can't share a resolution; concurrent cache misses each resolve an identity"
                     );
                     cache
-                        .get_or_load(|| {
+                        .get_or_load_uncoalesced(|| {
                             let span = tracing::debug_span!("lazy_load_identity");
                             load.run(
                                 resolver.resolve_identity(runtime_components, config_bag),

@@ -19,9 +19,9 @@ consumer awaited another request on the same client.
 - **Custom `ResolveIdentity` implementations:** a request no longer waits for another request's
   identity resolution. Requests that miss the cache at the same time can each call the resolver,
   and the first identity to finish is cached.
-- **`ExpiringCache`:** `get_or_load_coalesced` shares one load between concurrent callers. It
-  requires a loader that owns its inputs. `get_or_load` no longer deduplicates loads: when
-  callers miss at the same time, each one runs its loader, and the first value to finish is
-  cached.
+- **`ExpiringCache`:** `get_or_load_coalesced` shares one owned load between concurrent
+  callers. The existing `get_or_load` method retains its original deduplication behavior for
+  compatibility with published generated SDKs. The lazy identity cache uses an independent-load,
+  first-winner fallback for borrowed identity resolvers so one request never waits for another.
 - **Load timeout:** the identity cache's load timeout now starts when the identity resolution
   starts, not when the request found the cache empty.
