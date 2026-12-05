@@ -1,0 +1,51 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "ex#E": {
+            "type": "enum",
+            "mixins": [
+                {
+                    "target": "ex#N"
+                }
+            ],
+            "members": {}
+        },
+        "ex#M": {
+            "type": "structure",
+            "members": {
+                "x": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#default": "a"
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#mixin": {}
+            }
+        },
+        "ex#N": {
+            "type": "enum",
+            "members": {
+                "A": {
+                    "target": "smithy.api#Unit",
+                    "traits": {
+                        "smithy.api#enumValue": "a"
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#mixin": {}
+            }
+        },
+        "ex#S": {
+            "type": "structure",
+            "mixins": [
+                {
+                    "target": "ex#M"
+                }
+            ],
+            "members": {}
+        }
+    }
+}

@@ -1379,6 +1379,74 @@ fn a_missing_mixin_is_located_at_an_elided_member_like_the_reference_impl() {
 }
 
 #[test]
+fn an_inherited_value_assignment_takes_its_location_and_ownership_from_a_later_equal_definition() {
+    // The reference implementation keeps the later of two equal definitions. So when the later
+    // one declares a member's value assignment that the kept one inherits, the value's location
+    // is the later definition's, and the value is the member's own trait; and when the later
+    // one inherits what the kept one declares, it is not.
+    let mixins =
+        "$version: \"2\"\nnamespace ex\n\n@mixin\nstructure M {\n    x: String = \"a\"\n}\n\n\
+                  @mixin\nenum N {\n    A = \"a\"\n}\n";
+    let inherits = format!("{mixins}\nstructure S with [M] {{}}\n\nenum E with [N] {{}}\n");
+    let declares =
+        "$version: \"2\"\nnamespace ex\n\nstructure S with [M] {\n    x: String = \"a\"\n}\n\n\
+                    enum E with [N] {\n    A = \"a\"\n}\n";
+    // `(file, line, column, is the member's own trait)` of a member's trait.
+    let trait_of = |model: &Model, member: (&str, &str), trait_id: &str| {
+        let shape = model
+            .expect_shape(&ShapeId::new(member.0).unwrap())
+            .unwrap();
+        let member = shape
+            .members()
+            .iter()
+            .find(|m| m.name() == member.1)
+            .unwrap();
+        let id = ShapeId::new(trait_id).unwrap();
+        let applied = member.traits().iter().find(|t| *t.id() == id).unwrap();
+        let location = applied.source_location();
+        let own = member.introduced_traits().any(|t| *t.id() == id);
+        (
+            location.source().to_owned(),
+            location.line(),
+            location.column(),
+            own,
+        )
+    };
+    let assemble = |first: &str, second: &str| {
+        Model::assembler()
+            .add_idl_str("a.smithy", first)
+            .add_idl_str("b.smithy", second)
+            .assemble()
+            .into_result()
+            .unwrap()
+    };
+    let default = "smithy.api#default";
+    let enum_value = "smithy.api#enumValue";
+
+    let model = assemble(&inherits, declares);
+    assert_eq!(
+        trait_of(&model, ("ex#S", "x"), default),
+        ("b.smithy".to_owned(), Some(5), Some(17), true)
+    );
+    assert_eq!(
+        trait_of(&model, ("ex#E", "A"), enum_value),
+        ("b.smithy".to_owned(), Some(9), Some(9), true)
+    );
+
+    // The reverse: the kept definition declares the value, the later one inherits it from the
+    // mixin, which `b.smithy` holds here (the mixin's value assignments are at 6:17 and 11:9).
+    let model = assemble(declares, &inherits);
+    assert_eq!(
+        trait_of(&model, ("ex#S", "x"), default),
+        ("b.smithy".to_owned(), Some(6), Some(17), false)
+    );
+    assert_eq!(
+        trait_of(&model, ("ex#E", "A"), enum_value),
+        ("b.smithy".to_owned(), Some(11), Some(9), false)
+    );
+}
+
+#[test]
 fn a_shape_with_mixins_built_in_code_replaces_an_earlier_one() {
     let mixins = Model::from_json_str(
         "m.json",

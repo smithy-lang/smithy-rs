@@ -1104,6 +1104,21 @@
             "errors": [],
             "dangers": []
         },
+        "valid/focused_mixins_value_assignment_declared_later": {
+            "accepted": true,
+            "errors": [],
+            "dangers": []
+        },
+        "valid/focused_mixins_value_assignment_elided_later": {
+            "accepted": true,
+            "errors": [],
+            "dangers": []
+        },
+        "valid/focused_mixins_value_assignment_inherited_later": {
+            "accepted": true,
+            "errors": [],
+            "dangers": []
+        },
         "valid/focused_no_version": {
             "accepted": true,
             "errors": [],

@@ -1228,6 +1228,17 @@ impl Merge {
         for duplicate in std::mem::take(&mut self.duplicates) {
             let id = duplicate.id().clone();
             let kept = &self.shapes[&id];
+            // Until the applied traits are added, the members hold only the definition's own
+            // value assignments.
+            let declared_value_assignment_traits: Vec<_> = duplicate
+                .members()
+                .flat_map(|member| {
+                    member
+                        .traits
+                        .keys()
+                        .map(|trait_id| (member.id.clone(), trait_id.clone()))
+                })
+                .collect();
             let duplicate = with_applied_traits(duplicate, kept, &self.definition_traits);
             if !kept.mixins().is_empty() && !duplicate.mixins().is_empty() {
                 // The reference implementation compares built shapes, so two definitions that
@@ -1241,6 +1252,7 @@ impl Merge {
                     .push(mixins::Duplicate {
                         shape: duplicate,
                         kept_member_traits,
+                        declared_value_assignment_traits,
                     });
                 continue;
             }
@@ -1251,9 +1263,10 @@ impl Merge {
     /// Compares a later definition with the kept one. Like the reference implementation, an equal
     /// definition replaces the kept one (so the last of equal definitions provides the source
     /// locations), with a note; a different one conflicts and is dropped.
-    /// `value_assignment_traits` are the `(member, trait)` pairs of `$name` value assignments
-    /// whose values the later definition provides, like definition traits: its own, and the kept
-    /// definition's that no applied trait replaced (see [`mixins::ResolvedDuplicate`]).
+    /// `value_assignment_traits` are the `(member, trait)` pairs of value assignments whose
+    /// values the later definition provides, like definition traits: the ones it declares, its own
+    /// `$name` ones, and the kept definition's `$name` ones that no applied trait replaced (see
+    /// [`mixins::ResolvedDuplicate`]).
     fn compare_duplicate(
         &mut self,
         duplicate: Shape,
@@ -1293,7 +1306,7 @@ impl Merge {
             .get_mut(&id)
             .expect("duplicates have a kept shape");
         let definition_traits = &self.definition_traits;
-        adopt_locations(kept, &duplicate, |member, id| {
+        adopt_later_definition(kept, &duplicate, |member, id| {
             let pair = (member.clone(), id.clone());
             definition_traits.contains(&pair) || value_assignment_traits.contains(&pair)
         });
@@ -1523,12 +1536,13 @@ fn first_trait_index(applied: &[AppliedTrait], first: Option<&FirstTrait>) -> us
     found.unwrap_or(0)
 }
 
-/// Gives `kept` the source locations of an equal later definition, which the reference
-/// implementation keeps instead: the shape's and its members' locations, and the values (with their
+/// Gives `kept` what an equal later definition provides, as the reference implementation keeps
+/// the later definition instead: the shape's and its members' locations, the values (with their
 /// locations) of the traits that belong to the definition, as `is_definition_trait(member, trait)`
-/// says: definition traits that no applied trait replaced, and the traits of `$name` value
-/// assignments.
-fn adopt_locations(
+/// says (definition traits that no applied trait replaced, and the traits of `$name` value
+/// assignments), and which traits each inherited member introduces (its own traits), which depend
+/// on whether the definition declares a value assignment or inherits it.
+fn adopt_later_definition(
     kept: &mut Shape,
     duplicate: &Shape,
     is_definition_trait: impl Fn(&ShapeId, &ShapeId) -> bool,
@@ -1539,6 +1553,9 @@ fn adopt_locations(
             continue;
         };
         member.source = other.source.clone();
+        if let (Some(kept), Some(later)) = (member.inherited.as_mut(), other.inherited.as_ref()) {
+            kept.introduced = later.introduced.clone();
+        }
         for (id, value) in &other.traits {
             if is_definition_trait(&member.id, id) {
                 if let Some(slot) = member.traits.get_mut(id) {

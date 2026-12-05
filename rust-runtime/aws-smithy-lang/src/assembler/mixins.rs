@@ -68,6 +68,9 @@ pub(super) struct Duplicate {
     /// The applied traits of the members the kept definition declares and this one does not, by
     /// member ID.
     pub(super) kept_member_traits: IndexMap<ShapeId, TraitMap>,
+    /// The `(member, trait)` pairs that the value assignments this definition declares apply,
+    /// as the traits its members held before the applied traits were added.
+    pub(super) declared_value_assignment_traits: Vec<(ShapeId, ShapeId)>,
 }
 
 /// The results of [`resolve`] that the assembler still has to act on.
@@ -81,9 +84,9 @@ pub(super) struct Outcome {
 /// A later definition of a shape with mixins, resolved so it can be compared with the kept one.
 pub(super) struct ResolvedDuplicate {
     pub(super) shape: Shape,
-    /// The `(member, trait)` pairs that the definition's `$name` value assignments apply (see
-    /// [`ElidedDeclaration::value_assignment`]). Like a declared member's, they belong to the
-    /// definition, so an equal later definition provides their values and locations.
+    /// The `(member, trait)` pairs that the definition's value assignments apply: the ones it
+    /// declares and its `$name` ones (see [`ElidedDeclaration::value_assignment`]). They belong to
+    /// the definition, so an equal later definition provides their values and locations.
     pub(super) value_assignment_traits: Vec<(ShapeId, ShapeId)>,
     /// The `(member, trait)` pairs that the kept definition's `$name` value assignments apply and
     /// that no held trait replaces. This definition is equal to the kept one, so its values for
@@ -174,6 +177,7 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
         for Duplicate {
             shape: mut duplicate,
             kept_member_traits,
+            declared_value_assignment_traits,
         } in duplicates.remove(&id).unwrap_or_default()
         {
             let value_assignment_traits = elided_members(&duplicate)
@@ -185,6 +189,7 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                         .keys()
                         .map(move |id| (member.clone(), id.clone()))
                 })
+                .chain(declared_value_assignment_traits)
                 .collect();
             let declared = Declared::take_from(&mut duplicate);
             let resolved = Inheritance {

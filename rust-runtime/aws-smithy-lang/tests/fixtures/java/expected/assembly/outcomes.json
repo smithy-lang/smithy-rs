@@ -191,6 +191,18 @@
                 "smithy.api#Foo": "a.smithy"
             }
         },
+        "inherited_value_assignment_location_declared_later": {
+            "accepted": true,
+            "errors": [],
+            "locations": {
+                "ex#S": "b.smithy",
+                "ex#S$x": "b.smithy",
+                "ex#S$x@smithy.api#default": "b.smithy",
+                "ex#E": "b.smithy",
+                "ex#E$A": "b.smithy",
+                "ex#E$A@smithy.api#enumValue": "b.smithy"
+            }
+        },
         "merged_trait_location": {
             "accepted": true,
             "errors": [],
