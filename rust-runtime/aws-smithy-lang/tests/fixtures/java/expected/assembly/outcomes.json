@@ -203,6 +203,30 @@
                 "ex#E$A@smithy.api#enumValue": "b.smithy"
             }
         },
+        "inherited_value_assignment_location_elided_between": {
+            "accepted": true,
+            "errors": [],
+            "locations": {
+                "ex#S": "c.smithy",
+                "ex#S$x": "a.smithy",
+                "ex#S$x@smithy.api#default": "a.smithy",
+                "ex#E": "c.smithy",
+                "ex#E$A": "a.smithy",
+                "ex#E$A@smithy.api#enumValue": "a.smithy"
+            }
+        },
+        "inherited_value_assignment_location_inherited_again": {
+            "accepted": true,
+            "errors": [],
+            "locations": {
+                "ex#S": "c.smithy",
+                "ex#S$x": "a.smithy",
+                "ex#S$x@smithy.api#default": "a.smithy",
+                "ex#E": "c.smithy",
+                "ex#E$A": "a.smithy",
+                "ex#E$A@smithy.api#enumValue": "a.smithy"
+            }
+        },
         "merged_trait_location": {
             "accepted": true,
             "errors": [],

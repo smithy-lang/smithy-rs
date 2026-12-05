@@ -1256,7 +1256,7 @@ impl Merge {
                     });
                 continue;
             }
-            self.compare_duplicate(duplicate, &[]);
+            self.compare_duplicate(duplicate, &HashSet::new());
         }
     }
 
@@ -1266,11 +1266,13 @@ impl Merge {
     /// `value_assignment_traits` are the `(member, trait)` pairs of value assignments whose
     /// values the later definition provides, like definition traits: the ones it declares, its own
     /// `$name` ones, and the kept definition's `$name` ones that no applied trait replaced (see
-    /// [`mixins::ResolvedDuplicate`]).
+    /// [`mixins::ResolvedDuplicate`]). Once the later definition has replaced the kept one, they
+    /// are definition traits of the kept definition, so a still later definition that inherits one
+    /// provides it in turn.
     fn compare_duplicate(
         &mut self,
         duplicate: Shape,
-        value_assignment_traits: &[(ShapeId, ShapeId)],
+        value_assignment_traits: &HashSet<(ShapeId, ShapeId)>,
     ) {
         let id = duplicate.id().clone();
         let kept = &self.shapes[&id];
@@ -1310,6 +1312,8 @@ impl Merge {
             let pair = (member.clone(), id.clone());
             definition_traits.contains(&pair) || value_assignment_traits.contains(&pair)
         });
+        self.definition_traits
+            .extend(value_assignment_traits.iter().cloned());
     }
 
     /// Drops document definitions of shapes the prelude defines: as in the reference
@@ -1342,7 +1346,7 @@ impl Merge {
             kept_value_assignment_traits,
         } in duplicates
         {
-            let traits: Vec<_> = value_assignment_traits
+            let traits: HashSet<_> = value_assignment_traits
                 .into_iter()
                 .chain(kept_value_assignment_traits)
                 .collect();

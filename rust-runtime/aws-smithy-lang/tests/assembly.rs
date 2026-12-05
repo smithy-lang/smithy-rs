@@ -1444,6 +1444,27 @@ fn an_inherited_value_assignment_takes_its_location_and_ownership_from_a_later_e
         trait_of(&model, ("ex#E", "A"), enum_value),
         ("b.smithy".to_owned(), Some(11), Some(9), false)
     );
+
+    // Three equal definitions: inherits, declares, inherits. The last one provides everything,
+    // so the values are the mixins' again.
+    let model = Model::assembler()
+        .add_idl_str("a.smithy", &inherits)
+        .add_idl_str("b.smithy", declares)
+        .add_idl_str(
+            "c.smithy",
+            "$version: \"2\"\nnamespace ex\n\nstructure S with [M] {}\n\nenum E with [N] {}\n",
+        )
+        .assemble()
+        .into_result()
+        .unwrap();
+    assert_eq!(
+        trait_of(&model, ("ex#S", "x"), default),
+        ("a.smithy".to_owned(), Some(6), Some(17), false)
+    );
+    assert_eq!(
+        trait_of(&model, ("ex#E", "A"), enum_value),
+        ("a.smithy".to_owned(), Some(11), Some(9), false)
+    );
 }
 
 #[test]
