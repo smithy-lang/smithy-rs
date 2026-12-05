@@ -89,10 +89,12 @@ Other known differences:
   assignment, so `@default("b") x: String = "a"` and `@enumValue("b") A = "a"` are accepted
   with `"b"`. This crate reports a `TraitConflict` for a declared member, because the
   specification says the assignment is exactly equivalent to applying the trait
-  (`documentation_and_value_assignments` in `tests/idl_coverage.rs`). A member whose target comes
-  from a mixin follows the reference implementation (`valid/focused_mixins_elided_value_assignment`),
-  and so does a member whose target can't be elided (`invalid/focused_elided_failed_value_assignment`
-  reports no conflict). Whether to match the reference implementation waits for the upstream
+  (`documentation_and_value_assignments` in `tests/idl_coverage.rs`). A `$name` member whose
+  target comes from a mixin follows the reference implementation
+  (`valid/focused_mixins_elided_value_assignment`), and so does a `$name` member whose target can't
+  be elided (`invalid/focused_elided_failed_value_assignment` reports no conflict). A member that
+  redeclares an inherited one, such as `@default("b") x: String = "a"` over a mixin's `x`, has its
+  own target and conflicts like any declared member. Whether to match the reference implementation waits for the upstream
   issue about how value assignments merge, smithy-lang/smithy#3382, because the reference
   implementation would conflict too if it treated the assignment as the trait it stands for.
 
