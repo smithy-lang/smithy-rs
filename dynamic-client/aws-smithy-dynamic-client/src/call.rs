@@ -7,13 +7,15 @@
 
 use crate::config;
 use crate::error::{DynamicOperationError, OperationNotFound};
-use crate::serde::check_input;
+use crate::serde::{check_input, streaming_blob};
 use crate::DynamicClient;
+use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime::client::orchestrator::invoke;
 use aws_smithy_runtime_api::client::interceptors::context::Input;
 use aws_smithy_runtime_api::client::orchestrator::HttpResponse;
 use aws_smithy_runtime_api::client::result::SdkError;
 use aws_smithy_schema::serde::SerializableStruct;
+use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::DocumentV2;
 pub(crate) use plugin::operation_plugin;
 use plugin::per_call_plugins;
@@ -43,6 +45,7 @@ pub struct CallBuilder {
     // The index of the operation in the client's operations.
     operation: Result<usize, OperationNotFound>,
     input: DocumentV2,
+    payload: Option<ByteStream>,
     config_override: Option<config::Builder>,
 }
 
@@ -52,6 +55,7 @@ impl CallBuilder {
             client,
             operation,
             input: DocumentV2::Object(Default::default()),
+            payload: None,
             config_override: None,
         }
     }
@@ -62,6 +66,24 @@ impl CallBuilder {
     /// [`DynamicInput`].
     pub fn input(mut self, input: impl Into<DocumentV2>) -> Self {
         self.input = input.into();
+        self
+    }
+
+    /// Sets the payload of an operation with a `@streaming` blob input member, such as the body
+    /// of an upload.
+    ///
+    /// The payload streams as the request body. The request gets `Content-Length` when the
+    /// payload's length is known. The request gets `Content-Type` from the blob's `@mediaType`,
+    /// or `application/octet-stream` for a blob without one. A header-bound input member wins
+    /// over either default. Without a payload, the call sends an empty body.
+    ///
+    /// A retry resends a cloneable payload, such as a payload from memory or a file. A call with
+    /// a one-shot stream makes one attempt.
+    ///
+    /// A call with a payload to an operation without a `@streaming` blob input member fails when
+    /// it is sent, as an `SdkError::ConstructionFailure`, and sends no request.
+    pub fn payload(mut self, payload: impl Into<ByteStream>) -> Self {
+        self.payload = Some(payload.into());
         self
     }
 
@@ -86,11 +108,21 @@ impl CallBuilder {
         let index = self.operation.map_err(SdkError::construction_failure)?;
         let client = self.client;
         let operation = &client.operations[index];
-        let input = DynamicInput::new(self.input, client.schemas.clone(), operation.clone());
+        let input = DynamicInput::new(
+            self.input,
+            self.payload,
+            client.schemas.clone(),
+            operation.clone(),
+        );
         // The input is checked before any interceptor runs, so every interceptor sees an input
         // that matches the input schema.
         check_input(&client.schemas, input.schema(), input.members())
             .map_err(SdkError::construction_failure)?;
+        if input.has_payload() && streaming_blob(input.schema()).is_none() {
+            return Err(SdkError::construction_failure(UnexpectedPayload(
+                operation.clone(),
+            )));
+        }
         let mut runtime_plugins = client
             .runtime_plugins
             .clone()
@@ -138,6 +170,22 @@ impl fmt::Debug for CallBuilder {
             .finish_non_exhaustive()
     }
 }
+
+// The error of a call with a payload to an operation without a `@streaming` blob input member.
+#[derive(Debug)]
+struct UnexpectedPayload(ShapeId);
+
+impl fmt::Display for UnexpectedPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the call has a payload, but operation `{}` has no `@streaming` blob input member",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnexpectedPayload {}
 
 #[cfg(test)]
 mod tests;

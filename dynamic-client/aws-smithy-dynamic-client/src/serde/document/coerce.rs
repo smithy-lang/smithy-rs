@@ -123,6 +123,12 @@ fn check_members(
         let Some(member) = schema.member_schema(name) else {
             return Err(InputError::new(schema, InputErrorKind::UnknownMember).under(name));
         };
+        // The value of a `@streaming` member doesn't come from the document. A streaming blob comes
+        // from `CallBuilder::payload`. The protocol would write an event stream value from the
+        // document as a malformed body.
+        if member.streaming() {
+            return Err(InputError::new(member, InputErrorKind::Unsupported).under(name));
+        }
         check_value(schemas, member, value).map_err(|error| error.under(name))?;
     }
     Ok(())

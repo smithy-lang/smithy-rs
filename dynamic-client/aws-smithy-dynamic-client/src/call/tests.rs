@@ -30,6 +30,7 @@ mod idempotency;
 mod input;
 mod operation_plugin;
 mod retries;
+mod streaming;
 mod struct_value;
 
 // Returns a client for the Sprockets test model. The HTTP client captures the request and

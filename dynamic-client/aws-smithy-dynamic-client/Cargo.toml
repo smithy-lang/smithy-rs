@@ -53,6 +53,9 @@ url = "2.5.4"
 aws-credential-types = { path = "../../aws/rust-runtime/aws-credential-types", features = ["test-util"] }
 aws-smithy-async = { path = "../../rust-runtime/aws-smithy-async", features = ["test-util"] }
 aws-smithy-http-client = { path = "../../rust-runtime/aws-smithy-http-client", features = ["test-util"] }
+aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types", features = ["http-body-1-x"] }
+bytes = "1.11.1"
+http-body = "1.0.1"
 proptest = "1.11.0"
 tokio = { version = "1.49.0", features = ["macros", "rt"] }
 
