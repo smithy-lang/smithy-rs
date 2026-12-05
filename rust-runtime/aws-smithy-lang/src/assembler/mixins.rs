@@ -606,13 +606,23 @@ impl<'a> Inheritance<'a> {
                 .then(|| shapes.get(mixin).or_else(|| prelude?.get(mixin)))
                 .flatten();
             let Some(found) = found else {
+                // As in the reference implementation, which looks for the mixin while giving a
+                // `$name` member its target: at the first such member that no earlier mixin
+                // provides, or else at the shape. A member bound to a resource isn't in
+                // `elided`, so it never counts. The list, not the entry: the loaders drop
+                // repeated mixins, so an index into `mixins()` may not be the entry's.
+                let location = self
+                    .elided
+                    .iter()
+                    .find(|(name, _)| !mixins.iter().any(|m: &&Shape| m.member(name).is_some()))
+                    .map_or_else(
+                        || shape.source_location().child_here("/mixins"),
+                        |(_, elided)| elided.location.clone(),
+                    );
                 let error = self.error(
                     DiagnosticCode::UnresolvedReference,
                     format!("cannot apply mixin `{mixin}` to `{id}`: `{mixin}` not found"),
-                    // The list, not the entry: the loaders drop repeated mixins, so an index into
-                    // `mixins()` may not be the entry's. At the shape, as in the reference
-                    // implementation.
-                    shape.source_location().child_here("/mixins"),
+                    location,
                 );
                 self.diagnostics.push(error);
                 return None;

@@ -1315,6 +1315,69 @@ fn mixin_diagnostics_are_located_like_the_reference_impl() {
     assert_eq!(errors(validated), [(Some(9), Some(9))]);
 }
 
+/// The positions of the errors of an IDL document.
+fn idl_error_positions(text: &str) -> Vec<(Option<u32>, Option<u32>)> {
+    Model::assembler()
+        .add_idl_str("a.smithy", text)
+        .assemble()
+        .diagnostics()
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .map(|d| {
+            let location = d.source_location().unwrap();
+            (location.line(), location.column())
+        })
+        .collect()
+}
+
+#[test]
+fn a_missing_mixin_is_located_at_an_elided_member_like_the_reference_impl() {
+    // The reference implementation looks for each mixin while it gives `$name` members their
+    // targets, so it reports a missing mixin at the first `$name` member that neither the bound
+    // resource nor an earlier mixin provides, and otherwise at the shape. The lines are the
+    // reference implementation's; the shape's column is this crate's convention (its name).
+    let header = "$version: \"2\"\nnamespace ex\n\n";
+    let with_member = "@mixin\nstructure M {\n    x: String\n}\n\n";
+    let cases = [
+        // No mixin before the missing one.
+        ("structure S with [Missing] {\n    $x\n}\n", (5, 5)),
+        // `M` doesn't have `x`, so the missing mixin is reached while eliding it.
+        (
+            "@mixin\nstructure M {\n    y: String\n}\n\nstructure S with [\n    M\n    Missing\n] {\n    $x\n}\n",
+            (13, 5),
+        ),
+        // The missing mixin comes first, so `M` is never reached.
+        (
+            &format!("{with_member}structure S with [\n    Missing\n    M\n] {{\n    $x\n}}\n"),
+            (13, 5),
+        ),
+        // `M` provides `x` but not `y`.
+        (
+            &format!("{with_member}structure S with [\n    M\n    Missing\n] {{\n    $x\n    $y\n}}\n"),
+            (14, 5),
+        ),
+        // Every `$name` member is provided by an earlier mixin.
+        (
+            &format!("{with_member}structure S with [\n    M\n    Missing\n] {{\n    $x\n}}\n"),
+            (9, 11),
+        ),
+        // A member bound to a resource doesn't count.
+        (
+            "resource R {\n    identifiers: { x: String }\n}\n\nstructure S for R with [Missing] {\n    $x\n}\n",
+            (8, 11),
+        ),
+        // No `$name` member.
+        ("structure S with [Missing] {\n    y: String\n}\n", (4, 11)),
+    ];
+    for (body, (line, column)) in cases {
+        assert_eq!(
+            idl_error_positions(&format!("{header}{body}")),
+            [(Some(line), Some(column))],
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn a_shape_with_mixins_built_in_code_replaces_an_earlier_one() {
     let mixins = Model::from_json_str(
