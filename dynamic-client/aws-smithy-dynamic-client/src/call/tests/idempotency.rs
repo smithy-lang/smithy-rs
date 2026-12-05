@@ -20,7 +20,7 @@ fn body_client(config: crate::config::Builder) -> (crate::DynamicClient, Arc<Mut
         seen.lock()
             .unwrap()
             .push(String::from_utf8_lossy(body).into_owned());
-        http_1x::Response::builder()
+        http::Response::builder()
             .status(200)
             .body(SdkBody::from("{}"))
             .unwrap()

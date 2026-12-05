@@ -370,7 +370,7 @@ mod operation_inputs {
         let see = SeeEndpoint::default();
         let seen = see.seen.clone();
         let http_client = infallible_client_fn(|_| {
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()

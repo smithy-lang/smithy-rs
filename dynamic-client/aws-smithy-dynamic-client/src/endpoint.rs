@@ -243,7 +243,7 @@ pub(crate) fn apply_endpoint_url(
     if components.endpoint_resolver().is_some() {
         return Ok(());
     }
-    match url.parse::<http_1x::Uri>() {
+    match url.parse::<http::Uri>() {
         Ok(uri) if uri.scheme().is_some() && uri.host().is_some() => {
             components.set_endpoint_resolver(Some(StaticUriEndpointResolver::uri(url)));
             Ok(())
@@ -260,7 +260,7 @@ pub(crate) fn apply_endpoint_url(
 #[derive(Debug)]
 pub(crate) struct InvalidEndpointUrl {
     url: String,
-    source: Option<http_1x::uri::InvalidUri>,
+    source: Option<http::uri::InvalidUri>,
 }
 
 impl fmt::Display for InvalidEndpointUrl {
@@ -310,7 +310,7 @@ mod tests {
         let seen = sent.clone();
         let http_client = infallible_client_fn(move |request| {
             seen.lock().unwrap().push(request.uri().to_string());
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()

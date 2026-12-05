@@ -173,7 +173,7 @@ mod tests {
     use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
     use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
     use aws_smithy_types::body::SdkBody;
-    use http_1x::HeaderMap;
+    use http::HeaderMap;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
@@ -188,7 +188,7 @@ mod tests {
         let seen = sent.clone();
         let http_client = infallible_client_fn(move |request| {
             seen.lock().unwrap().push(request.headers().clone());
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()
@@ -325,7 +325,7 @@ mod tests {
         let seen = sent.clone();
         let http_client = infallible_client_fn(move |request| {
             seen.lock().unwrap().push(request.headers().clone());
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()
@@ -370,7 +370,7 @@ mod tests {
         let seen = sent.clone();
         let http_client = infallible_client_fn(move |request| {
             seen.lock().unwrap().push(request.headers().clone());
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()
