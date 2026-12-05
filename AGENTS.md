@@ -150,6 +150,12 @@ git commit -m "your message"
 
 The `git add -u` stages the hook's modifications, and the second commit attempt will pass. Do **not** use `--no-verify` to skip hooks.
 
+**Worktrees and disk space:**
+
+Every worktree builds into its own `target/`, which can pass 40 GB in this repo. The `cargo-target-gc` pre-commit hook deletes the build output of this repo's other worktrees once nothing has built in them for 7 days; it never touches the worktree you commit in. `tools/cargo-target-gc/cargo-target-gc` also lists the idle target dirs under `~` and `/tmp`, in every checkout and not only this one. Its `--delete` flag and its global git hook delete their build output, so use those only when the user asks. See [tools/cargo-target-gc/README.md](tools/cargo-target-gc/README.md).
+
+Do not save space by sharing a target directory (`CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`, or `--target-dir`) between worktrees at different commits: workspace crates get the same artifact names in every checkout, so cargo can treat another commit's build as fresh and run that commit's code.
+
 ## GitHub CLI Integration
 
 **View issues and PRs:**

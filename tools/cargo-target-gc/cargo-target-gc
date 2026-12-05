@@ -1,0 +1,930 @@
+#!/usr/bin/env python3
+
+#  Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#  SPDX-License-Identifier: Apache-2.0
+
+"""Free disk by deleting the build output in cargo target dirs nobody has used lately.
+
+    cargo target-gc                  list idle target dirs and what deleting frees
+    cargo target-gc --delete         delete their build output
+    cargo target-gc --older-than 3   idle threshold in days (default 7)
+    cargo target-gc --root DIR       scan DIR instead of ~ and /tmp (repeatable)
+    cargo target-gc --worktrees      scan this git repo's other worktrees instead
+
+A target dir is a dir holding cargo's CACHEDIR.TAG plus .rustc_info.json or a
+build lock, whatever its name; build dirs under ~/.cargo/build count too. It is
+idle when nothing in its top three levels, and no dir at any depth, changed for
+the threshold. Deleting removes what cargo makes, judged by name, including any
+executable or library in a profile dir. The dir itself, its tag and lock files,
+and anything else in it (criterion baselines, notes) stay.
+
+Never touched: dirs a cargo holds a lock on, dirs a running program was started
+from, dirs that look like a project (Cargo.toml or .git inside), the worktree
+whose git command started the run, and dirs with a .cargo-target-gc-keep file
+inside or next to them.
+
+From git it deletes in the background, at most every 6 hours (hourly after a
+run that could not see or check everything, and on every git command while the
+disk is full):
+
+    mkdir -p ~/bin && rm -f ~/bin/cargo-target-gc && install -m 755 cargo-target-gc ~/bin/
+    git config --global hook.cargo-target-gc.command '"$HOME/bin/cargo-target-gc" --hook >/dev/null 2>&1 || true'
+    git config --global --add hook.cargo-target-gc.event post-checkout
+    git config --global --add hook.cargo-target-gc.event post-merge
+
+Undo with `git config --global --remove-section hook.cargo-target-gc`.
+Log: ~/.cache/cargo-target-gc/gc.log, or $XDG_CACHE_HOME/cargo-target-gc/gc.log.
+
+Not detected: files a program holds open other than its own executable (apart
+from cargo, rustc and rustdoc working in the target's project), target or build
+dirs outside the worktree whose git command started the run, and worktrees git
+ran in between runs. Custom profile dirs (target/<profile>/) are left alone.
+Build dirs under ~/.cargo/build are found only where cargo wrote a CACHEDIR.TAG.
+"""
+# Only cheap imports up here: git runs --hook on every checkout and pull.
+import errno
+import math
+import os
+import stat
+import sys
+import time
+
+TAG_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+TAG_OWNER = b"created by cargo"
+KEEP_MARKER = ".cargo-target-gc-keep"
+# Build output is moved here, inside its target dir, then deleted.
+TRASH = ".cargo-target-gc-trash"
+DEFAULT_DAYS = 7.0
+HOOK_INTERVAL = 6 * 3600
+RETRY_AFTER = 3600  # after a run that could not see or check everything
+MAX_LOG_BYTES = 1 << 20
+DAY = 86400
+# Never descended into.
+PRUNE = {".git", "node_modules"}
+# Never scanned at the top of $HOME: caches that hold no target dirs, and
+# folders macOS guards with a permission prompt.
+HOME_SKIP = {
+    ".gradle", ".m2", ".npm", ".rustup", ".toolbox", ".Trash", "Applications",
+    "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public",
+}
+# Inside $CARGO_HOME only these hold build dirs (cargo scripts, build.build-dir).
+CARGO_HOME_DIRS = {"build", "target"}
+# What cargo (or Finder) writes at the top of a target dir. Anything else stays.
+CARGO_FILES = {".rustc_info.json", ".rustdoc_fingerprint.json", ".future-incompat-report.json", ".DS_Store"}
+CARGO_DIRS = {"debug", "release", "doc", "package", "tmp", TRASH}
+# What cargo writes in a profile dir such as debug/: build units, deps, uplifted
+# artifacts (binaries are executable). Anything else stays, e.g. a program's data.
+PROFILE_DIRS = {"build", "deps", "examples", "incremental", ".fingerprint", "native"}
+PROFILE_EXTS = (".d", ".rlib", ".rmeta", ".dylib", ".so", ".a", ".wasm", ".pdb", ".dll", ".lib", ".exp")
+# Lock-holding dirs at the top of a target dir that are cargo's: debug/ and
+# release/, target triples (named after their CPU, with their locks one level
+# down), and these tools' build dirs. Others (a custom profile such as
+# wasm-release/, or a copy such as release-baseline/) stay.
+TOOL_DIRS = {"llvm-cov-target", "rust-analyzer"}
+ARCHES = ("aarch64", "amdgcn", "arm", "avr", "bpf", "csky", "hexagon", "i386", "i586", "i686", "loongarch",
+          "m68k", "mips", "msp430", "nvptx", "powerpc", "riscv", "s390x", "sparc", "thumb", "wasm", "x86_64", "xtensa")
+# Processes whose working dir marks a project in use: cargo test runs doc tests
+# through rustdoc and holds no lock meanwhile.
+RUST_TOOLS = {"cargo", "rustc", "rustdoc"}
+# Flags that stop a dir's entries from being deleted.
+NO_DELETE = (getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "SF_IMMUTABLE", 0)
+             | getattr(stat, "UF_APPEND", 0) | getattr(stat, "SF_APPEND", 0))
+
+
+class Procs:
+    """Running programs, and the working dirs of cargo, rustc and rustdoc."""
+
+    def __init__(self, exes=(), tool_cwds=()):
+        self.exes = set(exes)
+        self.tool_cwds = set(tool_cwds)
+
+
+class Context:
+    """What every check needs, at scan time and again just before deleting."""
+
+    def __init__(self, max_age, protected, running, in_use):
+        self.max_age = max_age
+        self.protected = protected
+        self.running = running
+        self.in_use = in_use
+
+
+class Target:
+    def __init__(self, path, ctx):
+        self.path = path
+        self.ctx = ctx
+        # stale, recent, busy, running, in use, keep, guarded, empty or error
+        self.status = "error"
+        self.why = ""
+        self.idle = 0.0
+        self.size = 0
+        self.moves = []  # what deleting removes, relative to path
+        self.kept = []  # top-level entries cargo didn't make; they stay
+        self.ident = None  # (st_dev, st_ino) when checked
+
+    def set(self, status, why=""):
+        self.status, self.why = status, why
+        return self
+
+
+def state_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "cargo-target-gc")
+
+
+def default_roots():
+    roots = os.environ.get("CARGO_TARGET_GC_ROOTS")
+    if roots:
+        return [r for r in roots.split(os.pathsep) if r]
+    return [os.path.expanduser("~"), "/tmp"]
+
+
+def show(path):
+    home = os.path.realpath(os.path.expanduser("~"))
+    if path == home or path.startswith(home + os.sep):
+        path = "~" + path[len(home):]
+    return path.replace("\n", "\\n")
+
+
+def entries(path):
+    try:
+        with os.scandir(path) as it:
+            return list(it)
+    except OSError:
+        return []
+
+
+def scan(roots, home, now, max_age, running=None, in_use=(), unreadable=None):
+    """Find every cargo target dir under `roots` and decide what to do with it."""
+    home = os.path.realpath(home)
+    roots = [os.path.realpath(r) for r in roots]
+    cargo_home = os.path.realpath(os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo"))
+    # A worktree at $HOME (a dotfiles repo) or above a root would spare everything.
+    tops = roots + [home]
+    in_use = [p for p in map(os.path.realpath, in_use)
+              if not any(q == p or q.startswith(p + os.sep) for q in tops)]
+    ctx = Context(max_age, set(tops) | {os.sep}, running or Procs(), in_use)
+    targets, seen = [], set()
+    for root in roots:
+        for path in find_target_dirs(root, home, cargo_home, unreadable):
+            if path not in seen:
+                seen.add(path)
+                targets.append(classify(Target(path, ctx), now))
+    return targets
+
+
+def find_target_dirs(root, home, cargo_home, unreadable=None):
+    try:
+        device = os.lstat(root).st_dev
+    except OSError:
+        return
+
+    def onerror(e):
+        if unreadable is not None and e.errno in (errno.EPERM, errno.EACCES):
+            unreadable.append((e.filename, e.strerror, e.errno))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
+        if "CACHEDIR.TAG" in filenames and is_target_dir(dirpath, filenames):
+            dirnames[:] = []
+            yield dirpath
+            continue
+        if dirpath == home:
+            names = [n for n in dirnames if n not in HOME_SKIP]
+        elif dirpath == cargo_home:
+            names = [n for n in dirnames if n in CARGO_HOME_DIRS]
+        else:
+            names = dirnames
+        keep = []
+        for name in names:
+            if name in PRUNE:
+                continue
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            # no symlinks, no other file systems
+            if stat.S_ISDIR(st.st_mode) and st.st_dev == device:
+                keep.append(name)
+        dirnames[:] = keep
+
+
+def is_target_dir(path, filenames):
+    # Cargo writes the same tag into $CARGO_HOME/registry and git, so also
+    # require something only a build leaves behind.
+    if not has_cargo_tag(os.path.join(path, "CACHEDIR.TAG")):
+        return False
+    return ".rustc_info.json" in filenames or bool(lock_files(path))
+
+
+def has_cargo_tag(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        head = os.read(fd, 512)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return head.startswith(TAG_SIGNATURE) and TAG_OWNER in head
+
+
+def is_lock_name(name):
+    return name.startswith(".cargo") and name.endswith("lock")
+
+
+def lock_files(path):
+    """Cargo's build locks: <target>/<profile>/.cargo-lock, one level deeper for
+    --target builds. Cargo 1.100 adds .cargo-build-lock and .cargo-artifact-lock."""
+    found = []
+    level = [path]
+    for _ in range(2):
+        level = [e.path for d in level for e in entries(d) if e.is_dir(follow_symlinks=False)]
+        for d in level:
+            found += [e.path for e in entries(d) if is_lock_name(e.name) and e.is_file(follow_symlinks=False)]
+    return found
+
+
+def classify(t, now, check_locks=True):
+    ctx, path = t.ctx, t.path
+    try:
+        st = os.lstat(path)
+        names = set(os.listdir(path))
+    except OSError as e:
+        return t.set("error", "cannot read it: %s" % e.strerror)
+    t.ident = (st.st_dev, st.st_ino)
+    if not has_cargo_tag(os.path.join(path, "CACHEDIR.TAG")):
+        return t.set("error", "its CACHEDIR.TAG is gone")
+    if path in ctx.protected or any(p.startswith(path + os.sep) for p in ctx.protected):
+        return t.set("guarded", "it is a scan root or holds one")
+    if "Cargo.toml" in names or ".git" in names:
+        return t.set("guarded", "it looks like a project")
+    if KEEP_MARKER in names or os.path.lexists(os.path.join(os.path.dirname(path), KEEP_MARKER)):
+        return t.set("keep", KEEP_MARKER)
+    if any(path == p or path.startswith(p + os.sep) for p in ctx.in_use):
+        try:
+            os.utime(path)  # restart its idle clock
+        except OSError:
+            pass
+        return t.set("in use", "git just ran in its worktree")
+    if any(exe.startswith(path + os.sep) for exe in ctx.running.exes):
+        return t.set("running", "a program started from it is running")
+    project = os.path.dirname(path)
+    if any(cwd == project or cwd.startswith(project + os.sep) for cwd in ctx.running.tool_cwds):
+        return t.set("running", "cargo, rustc or rustdoc is working in its project")
+    newest, problem = survey(path, now - ctx.max_age)
+    t.idle = now - newest
+    if t.idle < ctx.max_age:
+        return t.set("recent")
+    if problem:
+        return t.set("error", problem)
+    if check_locks:
+        fds = lock(path)
+        if fds is None:
+            return t.set("busy", "a cargo holds its lock")
+        unlock(fds)
+    t.moves, t.kept = plan(path)
+    if not t.moves:
+        return t.set("empty")
+    problem = check_deletable(path, t.moves)
+    if problem:
+        return t.set("error", problem)
+    return t.set("stale")
+
+
+def survey(path, cutoff):
+    """Newest mtime of the top three levels and of every dir below them. Rustc
+    creates files in each dir it writes to, so a build anywhere in the tree
+    shows; cargo 1.100 puts build units five levels down. Stops once something
+    is newer than `cutoff`. Also returns a problem: another file system inside."""
+    st = os.lstat(path)
+    newest, device = st.st_mtime, st.st_dev
+    level, depth = [path], 0
+    while level:
+        depth += 1
+        below = []
+        for d in level:
+            for e in entries(d):
+                try:
+                    is_dir = e.is_dir(follow_symlinks=False)
+                    if not is_dir and depth > 3:
+                        continue
+                    s = os.lstat(e.path)
+                except OSError:
+                    continue
+                if s.st_mtime > newest:
+                    newest = s.st_mtime
+                    if newest > cutoff:
+                        return newest, None
+                if is_dir:
+                    if s.st_dev != device:
+                        return newest, "another file system is mounted at %s" % show(e.path)
+                    below.append(e.path)
+        level = below
+    return newest, None
+
+
+def cargo_made(kind, name, st):
+    """Whether cargo made this entry of a target dir ("top"), of a profile dir
+    such as debug/ ("profile"), or of a dir holding profiles such as a target
+    triple ("container")."""
+    is_dir = stat.S_ISDIR(st.st_mode)
+    if kind == "top":
+        return (name in CARGO_DIRS or name.startswith("flycheck")) if is_dir else name in CARGO_FILES
+    if kind == "container":
+        return is_dir and name == "doc"
+    if is_dir:
+        return name in PROFILE_DIRS or name.endswith(".dSYM")
+    return (name == ".DS_Store" or name.endswith(PROFILE_EXTS)
+            or (stat.S_ISREG(st.st_mode) and st.st_mode & 0o111 != 0))
+
+
+def cargo_top_dir(name, kind):
+    return (name in ("debug", "release") or name in TOOL_DIRS or name.startswith("flycheck")
+            or (kind == "container" and "-" in name and name.split("-")[0].startswith(ARCHES)))
+
+
+def plan(path):
+    """What deleting removes: what cargo made, except CACHEDIR.TAG, the lock
+    files and the dirs holding them, so a cargo waiting on a lock keeps a real
+    one and the dir keeps its tag. Returns (paths relative to `path`, paths of
+    things cargo didn't make, which stay)."""
+    kinds = {os.path.join(path, "debug"): "profile", os.path.join(path, "release"): "profile"}
+    for lock_path in lock_files(path):
+        d = os.path.dirname(lock_path)
+        kinds[d] = "profile"
+        d = os.path.dirname(d)
+        while d != path:
+            kinds.setdefault(d, "container")
+            d = os.path.dirname(d)
+    moves, kept = [], []
+
+    def visit(d, rel, kind):
+        for e in entries(d):
+            r = os.path.join(rel, e.name) if rel else e.name
+            try:
+                st = os.lstat(e.path)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and e.path in kinds:
+                if kind == "top" and not cargo_top_dir(e.name, kinds[e.path]):
+                    kept.append(r)
+                else:
+                    visit(e.path, r, kinds[e.path])
+            elif (stat.S_ISREG(st.st_mode) and is_lock_name(e.name)) or (kind == "top" and e.name == "CACHEDIR.TAG"):
+                pass
+            elif cargo_made(kind, e.name, st):
+                moves.append(r)
+            else:
+                kept.append(r)
+
+    visit(path, "", "top")
+    return moves, sorted(kept)
+
+
+def check_deletable(path, moves):
+    """Why deleting `moves` would fail partway (dirs not ours or read-only, as
+    after `sudo cargo build`), or None."""
+    uid = os.geteuid()
+    device = os.lstat(path).st_dev
+    dirs = {path} | {os.path.dirname(os.path.join(path, m)) for m in moves}
+    stack = [os.path.join(path, m) for m in moves]
+    while stack:
+        p = stack.pop()
+        try:
+            s = os.lstat(p)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(s.st_mode):
+            continue
+        if s.st_dev != device:
+            return "another file system is mounted at %s" % show(p)
+        dirs.add(p)
+        for e in entries(p):
+            if e.name == ".git":
+                return "a git checkout is inside it, at %s" % show(p)
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+            except OSError:
+                pass
+    for d in sorted(dirs):
+        try:
+            s = os.lstat(d)
+        except OSError:
+            continue
+        if s.st_uid != uid or not os.access(d, os.W_OK | os.X_OK) or (getattr(s, "st_flags", 0) or 0) & NO_DELETE:
+            return "cannot delete in %s (owner uid %d; built with sudo?)" % (show(d), s.st_uid)
+    return None
+
+
+def lock(path):
+    """Take every cargo lock in `path` without waiting; None if a cargo holds one."""
+    import fcntl
+
+    fds = []
+    for lock_path in lock_files(path):
+        try:
+            fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unlock(fds)
+            return None  # can't check it, so assume it's in use
+        fds.append(fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            unlock(fds)
+            return None
+    return fds
+
+
+def unlock(fds):
+    for fd in fds:
+        os.close(fd)
+
+
+def tree_size(path, seen=None):
+    """Disk usage, like du: allocated blocks, hard links counted once. APFS
+    clones (cargo copies binaries that way on macOS) are counted twice."""
+    seen = set() if seen is None else seen
+    total, stack = 0, [path]
+    while stack:
+        for e in entries(stack.pop()):
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(e.path)
+            elif st.st_nlink > 1:
+                if (st.st_dev, st.st_ino) in seen:
+                    continue
+                seen.add((st.st_dev, st.st_ino))
+            total += st.st_blocks * 512
+    return total
+
+
+def plan_size(t):
+    seen, total = set(), 0
+    for rel in t.moves:
+        p = os.path.join(t.path, rel)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        total += tree_size(p, seen) if stat.S_ISDIR(st.st_mode) else st.st_blocks * 512
+    return total
+
+
+def open_dir_at(fd, rel):
+    """Open the dir `rel` below the dir open at `fd`, refusing symlinks on the way."""
+    cur = fd
+    for part in rel.split(os.sep) if rel else []:
+        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+        if cur != fd:
+            os.close(cur)
+        cur = nxt
+    return cur
+
+
+def delete(t):
+    """Move t's build output into its trash dir while holding cargo's locks, then
+    delete the trash. Checks everything again first: the scan can be minutes old.
+    Returns ("deleted" | "skipped" | "failed", reason)."""
+    path = t.path
+    if os.path.realpath(path) != path:
+        return "skipped", "a symlink is now in its path"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        return "skipped", "cannot open it: %s" % e.strerror
+    failure = None
+    try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != t.ident:
+            return "skipped", "it was replaced since the scan"
+        fds = lock(path)
+        if fds is None:
+            return "skipped", "a cargo holds its lock"
+        try:
+            t.ctx.running = running_programs() or t.ctx.running
+            classify(t, time.time(), check_locks=False)
+            if t.status != "stale":
+                return "skipped", t.status + (": " + t.why if t.why else "")
+            try:
+                os.mkdir(TRASH, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            trash_fd = os.open(TRASH, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                for i, rel in enumerate(t.moves):
+                    if rel == TRASH:
+                        continue
+                    parent, name = os.path.split(rel)
+                    pfd = open_dir_at(fd, parent)
+                    try:
+                        os.rename(name, "%d.%s" % (i, name), src_dir_fd=pfd, dst_dir_fd=trash_fd)
+                    finally:
+                        if pfd != fd:
+                            os.close(pfd)
+            finally:
+                os.close(trash_fd)
+        except OSError as e:
+            failure = str(e)
+        finally:
+            unlock(fds)
+    finally:
+        os.close(fd)
+    errors = []
+    remove_tree(os.path.join(path, TRASH), errors)
+    if failure or errors:
+        return "failed", failure or errors[0]
+    return "deleted", ""
+
+
+def remove_tree(path, errors):
+    import shutil
+
+    if not os.path.lexists(path):
+        return
+    if os.path.islink(path):
+        errors.append("%s: is a symlink, not following it" % show(path))
+        return
+
+    def onexc(func, p, exc):
+        # shutil sets `filename` on some message-only errors, which makes
+        # str(exc) read "[Errno None] None: ..."; report the message itself.
+        why = getattr(exc, "strerror", None) or (exc.args[0] if exc.args else exc)
+        errors.append("%s: %s" % (show(p), why))
+
+    def onerror(func, p, info):
+        onexc(func, p, info[1])
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=onexc)
+    else:
+        shutil.rmtree(path, onerror=onerror)
+
+
+def is_rust_tool(exe):
+    name = os.path.basename(exe)
+    return name in RUST_TOOLS or name.startswith("cargo-")
+
+
+def running_programs():
+    """Executables of running processes plus the working dirs of cargo, rustc and
+    rustdoc, or None if they can't be listed. cargo run and cargo test hold no
+    lock while the program or the doc tests run."""
+    procs = Procs()
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            n = lib.proc_listallpids(None, 0)
+            pids = (ctypes.c_int * (max(n, 0) + 256))()
+            n = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+            if n <= 0:
+                return None
+            buf = ctypes.create_string_buffer(4096)
+            vnode = ctypes.create_string_buffer(2352)  # struct proc_vnodepathinfo
+            for pid in pids[:n]:
+                if pid <= 0 or lib.proc_pidpath(pid, buf, 4096) <= 0:
+                    continue
+                exe = os.fsdecode(buf.value)
+                procs.exes.add(exe)
+                # PROC_PIDVNODEPATHINFO; the cwd path starts after a 152-byte vnode_info
+                if is_rust_tool(exe) and lib.proc_pidinfo(pid, 9, ctypes.c_uint64(0), vnode, 2352) == 2352:
+                    procs.tool_cwds.add(os.fsdecode(vnode.raw[152:1176].split(b"\0")[0]))
+        except Exception:
+            return None
+        return procs if procs.exes else None
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            exe = os.readlink("/proc/%s/exe" % pid)
+            procs.exes.add(exe)
+            if is_rust_tool(exe):
+                procs.tool_cwds.add(os.readlink("/proc/%s/cwd" % pid))
+        except OSError:
+            pass
+    return procs if procs.exes else None
+
+
+def dirs(n):
+    return "%d target dir%s" % (n, "" if n == 1 else "s")
+
+
+def human(n):
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024:
+            return "%.1f %s" % (n, unit) if unit != "B" else "%d B" % n
+        n /= 1024.0
+    return "%.1f TiB" % n
+
+
+def free_bytes(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+
+def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete"):
+    """Returns (exit code, whether the run saw and checked everything)."""
+    import collections
+
+    home = os.path.realpath(os.path.expanduser("~"))
+    running = running_programs()
+    if delete_mode and running is None:
+        say("done: deleted nothing; running programs can't be listed here, so it can't tell which dirs they use")
+        return 0, False
+    unreadable = []
+    max_age = days * DAY
+    targets = scan(roots, home, time.time(), max_age, running, in_use, unreadable)
+    # macOS privacy settings (TCC) refuse with EPERM; plain permissions (EACCES,
+    # e.g. another user's dir in /tmp) never change, so they don't count.
+    blind = sorted((d, why) for d, why, err in unreadable
+                   if err == errno.EPERM and os.path.dirname(d) == home and not os.path.basename(d).startswith("."))
+    for d, why in blind:
+        say("could not read %s: %s (macOS privacy settings). Allow the app that ran this under System "
+            "Settings > Privacy & Security > Files and Folders, or run cargo target-gc from a terminal."
+            % (show(d), why))
+    stale = sorted((t for t in targets if t.status == "stale"), key=lambda t: -t.idle)
+    kept = collections.Counter(t.status for t in targets if t.status != "stale")
+    kept_text = "kept %d (%s)" % (
+        sum(kept.values()), ", ".join("%d %s" % (n, s) for s, n in sorted(kept.items())) or "none")
+    problems = [t for t in targets if t.status == "error"]
+    days_text = "%g" % days
+
+    def line(t, size):
+        keeps = ""
+        if t.kept:
+            keeps = "  (keeps %s%s)" % (", ".join(t.kept[:3]), ", ..." if len(t.kept) > 3 else "")
+        return "%10s  idle %3dd  %s%s" % (human(size), t.idle // DAY, show(t.path), keeps)
+
+    if not delete_mode:
+        for t in stale:
+            t.size = plan_size(t)
+        if stale:
+            say("%s idle %s+ days; deleting frees up to %s:" % (
+                dirs(len(stale)), days_text, human(sum(t.size for t in stale))))
+            for t in sorted(stale, key=lambda t: -t.size):
+                say(line(t, t.size))
+            say(kept_text[0].upper() + kept_text[1:] + ".")
+            say("Delete with: " + hint)
+        else:
+            say("Nothing idle %s+ days; %s." % (days_text, kept_text))
+        for t in problems:
+            say("not deletable: %s: %s" % (show(t.path), t.why))
+        if running is None:
+            say("Running programs can't be listed here, so --delete won't delete anything.")
+        stamp = os.path.join(state_dir(), "last-run")
+        for p in (stamp, state_dir()):
+            if os.path.exists(p):
+                if not os.access(p, os.W_OK):
+                    say("The git hook can't start runs: %s is not writable." % show(p))
+                break
+        return 0, not blind
+
+    freed, deleted, failed = 0, 0, 0
+    for t in targets:
+        leftover = os.path.join(t.path, TRASH)
+        if t.status in ("recent", "busy", "running", "in use", "empty") and os.path.lexists(leftover):
+            errors = []
+            remove_tree(leftover, errors)
+            if errors:
+                failed += 1
+                say("failed to finish an interrupted delete in %s: %s" % (show(t.path), errors[0]))
+            else:
+                say("finished an interrupted delete in %s" % show(t.path))
+    for t in stale:
+        before = free_bytes(home)
+        result, why = delete(t)
+        gained = max(0, free_bytes(home) - before)
+        if result == "deleted":
+            deleted += 1
+            freed += gained
+            say("freed " + line(t, gained))
+        else:
+            failed += result == "failed"
+            say("%s %s: %s" % (result, show(t.path), why))
+    for t in problems:
+        say("not deletable: %s: %s" % (show(t.path), t.why))
+    say("done: freed %s from %s; %s%s; %s free" % (
+        human(freed), dirs(deleted), kept_text, "; %d failed" % failed if failed else "", human(free_bytes(home))))
+    return (1 if failed else 0), not blind
+
+
+def take_run_lock():
+    """Lock the script file itself: it always exists, even on a full disk."""
+    import fcntl
+
+    try:
+        fd = os.open(os.path.realpath(__file__), os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def rewind_stamp():
+    """Let the next git command retry in RETRY_AFTER instead of HOOK_INTERVAL."""
+    t = time.time() - HOOK_INTERVAL + RETRY_AFTER
+    try:
+        os.utime(os.path.join(state_dir(), "last-run"), (t, t))
+    except OSError:
+        pass
+
+
+def contains(parent, path):
+    return path == parent or path.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def other_worktrees():
+    """(the git worktree the current dir is in, the same repo's other worktrees),
+    or None outside a git repo."""
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # git sets GIT_DIR for hooks
+
+    def git(*args):
+        return subprocess.run(("git",) + args, capture_output=True, env=env, timeout=60, check=True).stdout
+
+    try:
+        here = os.path.realpath(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
+        listing = git("worktree", "list", "--porcelain", "-z")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    home = os.path.realpath(os.path.expanduser("~"))
+    others = []
+    for field in listing.split(b"\0"):
+        if not field.startswith(b"worktree "):
+            continue
+        path = os.path.realpath(os.fsdecode(field[len(b"worktree "):]))
+        # A worktree at or above $HOME (a dotfiles repo) would mean scanning everything.
+        if path != here and path not in others and os.path.isdir(path) and not contains(path, home):
+            others.append(path)
+    return here, others
+
+
+def hook(argv):
+    """What git runs: return at once, print nothing, never fail the git command."""
+    if os.geteuid() == 0:
+        return 0
+    stamp = os.path.join(state_dir(), "last-run")
+    try:
+        if time.time() - os.stat(stamp).st_mtime < HOOK_INTERVAL:
+            return 0
+    except FileNotFoundError:
+        pass
+    import subprocess
+
+    days, roots = DEFAULT_DAYS, []
+    args = iter(argv)
+    for a in args:
+        if a == "--older-than":
+            days = float(next(args))
+        elif a == "--root":
+            roots.append(next(args))
+    in_use = None
+    if "--worktrees" in argv:
+        found = other_worktrees()
+        if not found or not found[1]:
+            return 0
+        in_use, roots = found
+    try:
+        os.makedirs(state_dir(), exist_ok=True)
+        with open(stamp, "a"):
+            pass
+        os.utime(stamp, None)
+    except OSError as e:
+        # A full disk is when this matters most; the run lock still stops pile-ups.
+        if e.errno not in (errno.ENOSPC, errno.EDQUOT):
+            return 0
+    log_path = os.path.join(state_dir(), "gc.log")
+    try:
+        if os.path.getsize(log_path) > MAX_LOG_BYTES:
+            os.replace(log_path, log_path + ".1")
+    except OSError:
+        pass
+    try:
+        log = open(log_path, "ab")
+    except OSError:
+        log = subprocess.DEVNULL
+    child = [sys.executable, "-I", os.path.realpath(__file__), "--background", "--older-than", repr(days)]
+    for r in roots:
+        child += ["--root", r]
+    try:
+        child += ["--in-use", in_use or os.getcwd()]  # git runs hooks at the top of the worktree
+    except OSError:
+        pass
+    if os.path.exists("/usr/sbin/taskpolicy"):
+        child = ["/usr/sbin/taskpolicy", "-b"] + child  # macOS background priority
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        subprocess.Popen(child, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd="/", env=env,
+                         start_new_session=True, close_fds=True)
+    finally:
+        if log is not subprocess.DEVNULL:
+            log.close()
+    return 0
+
+
+def main(argv):
+    as_cargo = argv[:1] == ["target-gc"]  # run as `cargo target-gc`
+    if as_cargo:
+        argv = argv[1:]
+    if "--hook" in argv:
+        try:
+            return hook(argv)
+        except BaseException:
+            return 0
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="cargo target-gc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--delete", action="store_true", help="delete the build output (default: only list it)")
+    parser.add_argument("--older-than", type=float, default=DEFAULT_DAYS, metavar="DAYS",
+                        help="idle threshold in days (default: %(default)g)")
+    parser.add_argument("--root", action="append", metavar="DIR",
+                        help="dir to scan, repeatable (default: ~ and /tmp, or $CARGO_TARGET_GC_ROOTS)")
+    parser.add_argument("--worktrees", action="store_true",
+                        help="scan the other worktrees of the git repo you are in instead")
+    parser.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--in-use", action="append", default=[], metavar="DIR", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if not (math.isfinite(args.older_than) and args.older_than >= 0):
+        parser.error("--older-than must be a number of days, 0 or more")
+    if args.worktrees and args.root:
+        parser.error("--worktrees and --root don't go together")
+    if os.geteuid() == 0:
+        print("cargo target-gc: refusing to run as root; run it as the user who owns the target dirs",
+              file=sys.stderr)
+        return 1
+    roots = args.root or default_roots()
+    if args.worktrees:
+        found = other_worktrees()
+        if found is None:
+            parser.error("--worktrees: not in a git repo")
+        here, roots = found
+        args.in_use.append(here)
+        if not roots:
+            print("This repo has no other worktrees.")
+            return 0
+
+    if args.background:
+        if take_run_lock() is None:
+            return 0
+        if sys.platform != "darwin":
+            try:
+                os.nice(19)
+            except OSError:
+                pass
+        delay = os.environ.get("CARGO_TARGET_GC_TEST_DELAY")
+        if delay:
+            time.sleep(float(delay))
+
+        def say(msg):
+            try:
+                print(time.strftime("%Y-%m-%d %H:%M:%S ") + msg, flush=True)
+            except OSError:
+                pass  # a full disk must not stop the run that frees it
+
+        say("start: --older-than %g, roots %s" % (args.older_than, " ".join(roots)))
+        code, complete = run(True, args.older_than, roots, say, args.in_use)
+        if not complete:
+            rewind_stamp()
+        return code
+
+    if args.delete and take_run_lock() is None:
+        print("cargo target-gc: another run is in progress (log: %s)" % show(os.path.join(state_dir(), "gc.log")),
+              file=sys.stderr)
+        return 1
+    import shlex
+
+    hint = (["cargo", "target-gc"] if as_cargo else [sys.argv[0]]) + ["--delete"]
+    for r in args.root or []:
+        hint += ["--root", r]
+    if args.worktrees:
+        hint += ["--worktrees"]
+    if args.older_than != DEFAULT_DAYS:
+        hint += ["--older-than", "%g" % args.older_than]
+    print("Scanning %s ..." % " and ".join(show(os.path.realpath(r)) for r in roots), file=sys.stderr, flush=True)
+    code, _ = run(args.delete, args.older_than, roots, lambda msg: print(msg, flush=True), args.in_use,
+                  " ".join(shlex.quote(h) for h in hint))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

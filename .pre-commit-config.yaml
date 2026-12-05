@@ -42,3 +42,10 @@ repos:
     pass_filenames: false
     # Show the info messages from the runtime versioner that explain how things will publish
     verbose: true
+  # Delete idle build output in this repo's other worktrees, in the background and at most every 6 hours
+  - id: cargo-target-gc
+    name: cargo-target-gc
+    entry: ./.pre-commit-hooks/cargo-target-gc.sh
+    language: system
+    always_run: true
+    pass_filenames: false
