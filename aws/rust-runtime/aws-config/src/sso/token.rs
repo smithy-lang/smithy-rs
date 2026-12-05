@@ -24,7 +24,9 @@ use aws_sdk_ssooidc::Client as SsoOidcClient;
 use aws_smithy_async::time::SharedTimeSource;
 use aws_smithy_runtime::expiring_cache::ExpiringCache;
 use aws_smithy_runtime_api::client::identity::http::Token;
-use aws_smithy_runtime_api::client::identity::{IdentityFuture, ResolveIdentity};
+use aws_smithy_runtime_api::client::identity::{
+    IdentityFuture, OwnedIdentityFutureFactory, ResolveIdentity,
+};
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_types::os_shim_internal::{Env, Fs};
@@ -164,8 +166,10 @@ impl SsoTokenProvider {
                 tracing::debug!("using cached SSO token");
                 return Ok(token);
             }
+            // The loader owns its inputs, so concurrent callers share one load, and any of them
+            // can drive it to completion.
             let token = token_cache
-                .get_or_load(|| async move {
+                .get_or_load_coalesced(move || async move {
                     tracing::debug!("expiring cache asked for an updated SSO token");
                     let mut token =
                         load_cached_token(&inner.env, &inner.fs, &inner.session_name).await?;
@@ -259,6 +263,16 @@ impl ResolveIdentity for SsoTokenProvider {
                 .await?
                 .resolve_identity(runtime_components, config_bag)
                 .await
+        }))
+    }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        _runtime_components: &RuntimeComponents,
+        _config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        Some(Box::new(move || {
+            IdentityFuture::new(async move { Ok(self.provide_token().await?.into()) })
         }))
     }
 }

@@ -83,8 +83,10 @@ impl LoginCredentialsProvider {
         }
 
         let inner = self.inner.clone();
+        // The loader owns its inputs, so concurrent callers share one load, and any of them can
+        // drive it to completion.
         let token = token_cache
-            .get_or_load(|| async move {
+            .get_or_load_coalesced(move || async move {
                 tracing::debug!("expiring cache asked for an updated Login token");
                 let mut token =
                     load_cached_token(&inner.env, &inner.fs, &inner.session_arn).await?;

@@ -128,14 +128,20 @@ pub(crate) mod identity_cache {
             })
         }
 
-        pub(crate) async fn get_or_load<F, Fut>(
+        /// Returns the cached identity for `key`, or loads one.
+        ///
+        /// On a cache miss, this calls `prepare` to get a loader that owns its inputs. Concurrent
+        /// misses for the same key share one load, and any of them can drive it to completion,
+        /// so a request that stops being polled can't block the others.
+        pub(crate) async fn get_or_load<P, F, Fut>(
             &self,
             key: CacheKey,
-            loader: F,
+            prepare: P,
         ) -> Result<Identity, BoxError>
         where
-            F: FnOnce() -> Fut,
-            Fut: Future<Output = Result<(Identity, SystemTime), BoxError>>,
+            P: FnOnce() -> F,
+            F: FnOnce() -> Fut + Send + 'static,
+            Fut: Future<Output = Result<(Identity, SystemTime), BoxError>> + Send + 'static,
         {
             let expiring_cache = {
                 let mut inner = self.inner.lock().unwrap();
@@ -158,7 +164,7 @@ pub(crate) mod identity_cache {
                 }
                 None => {
                     let start_time = self.time_source.now();
-                    let identity = expiring_cache.get_or_load(loader).await?;
+                    let identity = expiring_cache.get_or_load_coalesced(prepare()).await?;
                     let expiration = identity
                         .expiration()
                         .ok_or("SessionCredentials` always has expiration")?;
@@ -246,10 +252,10 @@ pub(crate) mod identity_cache {
             key: CacheKey,
             loader: F,
         ) where
-            F: FnOnce() -> Fut,
-            Fut: Future<Output = Result<(Identity, SystemTime), BoxError>>,
+            F: FnOnce() -> Fut + Send + 'static,
+            Fut: Future<Output = Result<(Identity, SystemTime), BoxError>> + Send + 'static,
         {
-            let identity = sut.get_or_load(key, loader).await.unwrap();
+            let identity = sut.get_or_load(key, || loader).await.unwrap();
             assert_eq!(Some(epoch_secs(expired_secs)), identity.expiration());
         }
 
@@ -276,10 +282,10 @@ pub(crate) mod identity_cache {
             );
 
             // First call to the cache, populating a cache entry.
-            expect_identity(1000, &sut, key.clone(), || {
+            expect_identity(1000, &sut, key.clone(), {
                 let identity_resolver = identity_resolver.clone();
                 let runtime_components = runtime_components.clone();
-                async move { load(identity_resolver, &runtime_components).await }
+                move || async move { load(identity_resolver, &runtime_components).await }
             })
             .await;
 
@@ -296,7 +302,7 @@ pub(crate) mod identity_cache {
             // and before the expiration of the second identity i.e. 1000 < 1500 && 1500 < 2000.
             time.set_time(epoch_secs(1500));
 
-            expect_identity(2000, &sut, key, || async move {
+            expect_identity(2000, &sut, key, move || async move {
                 load(identity_resolver, &runtime_components).await
             })
             .await;
@@ -349,8 +355,10 @@ pub(crate) mod identity_cache {
                     tasks.push(rt.spawn(async move {
                         let now = time.advance(Duration::from_secs(1));
                         let identity: Identity = sut
-                            .get_or_load(key, || async move {
-                                load(identity_resolver, &runtime_components).await
+                            .get_or_load(key, || {
+                                move || async move {
+                                    load(identity_resolver, &runtime_components).await
+                                }
                             })
                             .await
                             .unwrap();
@@ -397,10 +405,10 @@ pub(crate) mod identity_cache {
             });
 
             // This should pupulate a cache entry for `key1`.
-            expect_identity(1000, &sut, key1.clone(), || {
+            expect_identity(1000, &sut, key1.clone(), {
                 let identity_resolver = identity_resolver.clone();
                 let runtime_components = runtime_components.clone();
-                async move { load(identity_resolver, &runtime_components).await }
+                move || async move { load(identity_resolver, &runtime_components).await }
             })
             .await;
             // This immediate next call for `key1` should be a cache hit.
@@ -410,24 +418,24 @@ pub(crate) mod identity_cache {
             .await;
 
             // This should pupulate a cache entry for `key2`.
-            expect_identity(2000, &sut, key2, || {
+            expect_identity(2000, &sut, key2, {
                 let identity_resolver = identity_resolver.clone();
                 let runtime_components = runtime_components.clone();
-                async move { load(identity_resolver, &runtime_components).await }
+                move || async move { load(identity_resolver, &runtime_components).await }
             })
             .await;
 
             // This should pupulate a cache entry for `key3`, but evicting a cache entry for `key1` because the cache is full.
-            expect_identity(3000, &sut, key3.clone(), || {
+            expect_identity(3000, &sut, key3.clone(), {
                 let identity_resolver = identity_resolver.clone();
                 let runtime_components = runtime_components.clone();
-                async move { load(identity_resolver, &runtime_components).await }
+                move || async move { load(identity_resolver, &runtime_components).await }
             })
             .await;
 
             // Attempt to get an identity for `key1` should end up fetching a new one since its cache entry has been evicted.
             // This fetch should now evict a cache entry for `key2`.
-            expect_identity(4000, &sut, key1, || async move {
+            expect_identity(4000, &sut, key1, move || async move {
                 load(identity_resolver, &runtime_components).await
             })
             .await;
@@ -514,15 +522,10 @@ pub(crate) mod identity_provider {
 
             let key = self.cache.key(bucket_name, credentials);
             self.cache
-                .get_or_load(key, || async move {
-                    let creds = self
-                        .express_session_credentials(bucket_name, runtime_components, config_bag)
-                        .await?;
-                    let mut data = Credentials::try_from(creds)?;
-                    data.get_property_mut_or_default::<Vec<AwsCredentialFeature>>()
-                        .push(AwsCredentialFeature::S3ExpressBucket);
-                    let expiry = data.expiry().unwrap();
-                    Ok((Identity::from(data), expiry))
+                .get_or_load(key, || {
+                    let request =
+                        self.create_session_request(bucket_name, runtime_components, config_bag);
+                    move || request.send()
                 })
                 .await
         }
@@ -539,12 +542,16 @@ pub(crate) mod identity_provider {
                 .ok_or("A bucket was not set in endpoint params".into())
         }
 
-        async fn express_session_credentials<'a>(
-            &'a self,
-            bucket_name: &'a str,
-            runtime_components: &'a RuntimeComponents,
-            config_bag: &'a ConfigBag,
-        ) -> Result<SessionCredentials, BoxError> {
+        /// Captures what a `CreateSession` call for `bucket_name` needs from the current request.
+        ///
+        /// The result owns its inputs, so the identity cache can share its call between
+        /// requests.
+        fn create_session_request(
+            &self,
+            bucket_name: &str,
+            runtime_components: &RuntimeComponents,
+            config_bag: &ConfigBag,
+        ) -> CreateSessionRequest {
             let mut config_builder = crate::config::Builder::from_config_bag(config_bag)
                 .behavior_version(self.behavior_version);
 
@@ -554,12 +561,36 @@ pub(crate) mod identity_provider {
             rc_builder.set_interceptors(std::iter::empty::<SharedInterceptor>());
             config_builder.runtime_components = rc_builder;
 
-            let client = crate::Client::from_conf(config_builder.build());
-            let response = client.create_session().bucket(bucket_name).send().await?;
+            CreateSessionRequest {
+                config_builder,
+                bucket_name: bucket_name.to_owned(),
+            }
+        }
+    }
 
-            response
+    /// A `CreateSession` call that hasn't been sent.
+    struct CreateSessionRequest {
+        config_builder: crate::config::Builder,
+        bucket_name: String,
+    }
+
+    impl CreateSessionRequest {
+        async fn send(self) -> Result<(Identity, SystemTime), BoxError> {
+            let client = crate::Client::from_conf(self.config_builder.build());
+            let response = client
+                .create_session()
+                .bucket(self.bucket_name)
+                .send()
+                .await?;
+            let creds: SessionCredentials = response
                 .credentials
-                .ok_or("no session credentials in response".into())
+                .ok_or("no session credentials in response")?;
+
+            let mut data = Credentials::try_from(creds)?;
+            data.get_property_mut_or_default::<Vec<AwsCredentialFeature>>()
+                .push(AwsCredentialFeature::S3ExpressBucket);
+            let expiry = data.expiry().unwrap();
+            Ok((Identity::from(data), expiry))
         }
     }
 
