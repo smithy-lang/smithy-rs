@@ -1,0 +1,5 @@
+{
+    "description": "As inherited_value_assignment_location_inherited_again, with the second definition eliding the member and assigning the value (`$x = \"a\"`) for the structure.",
+    "steps": [{"addFile": "a.smithy"}, {"addFile": "b.smithy"}, {"addFile": "c.smithy"}],
+    "locations": ["ex#S", "ex#S$x", "ex#S$x@smithy.api#default", "ex#E", "ex#E$A", "ex#E$A@smithy.api#enumValue"]
+}
