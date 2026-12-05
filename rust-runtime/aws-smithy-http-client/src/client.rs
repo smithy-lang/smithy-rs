@@ -1183,10 +1183,11 @@ mod test {
     use std::io::{Error, ErrorKind};
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, Weak};
     use std::task::{Context, Poll};
 
     use crate::client::timeout::test::NeverConnects;
+    use crate::connector_cache::MAX_CACHED_CONNECTORS;
     use aws_smithy_async::assert_elapsed;
     use aws_smithy_async::rt::sleep::TokioSleep;
     use aws_smithy_async::test_util::ManualTimeSource;
@@ -1268,6 +1269,57 @@ mod test {
 
         // Verify only 4 connectors were created amidst the chaos
         assert_eq!(4, creation_count.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn bounds_the_number_of_cached_connectors() {
+        // Each connector holds a token, so a live token means a live connector
+        let tokens = Arc::new(Mutex::new(Vec::<Weak<()>>::new()));
+        let http_client = build_with_tcp_conn_fn(None, None, None, {
+            let tokens = tokens.clone();
+            move || {
+                let token = Arc::new(());
+                tokens.lock().unwrap().push(Arc::downgrade(&token));
+                TokenConnector { _token: token }
+            }
+        });
+        let components = RuntimeComponentsBuilder::for_tests()
+            .with_time_source(Some(SystemTimeSource::new()))
+            .build()
+            .unwrap();
+
+        let distinct_settings = MAX_CACHED_CONNECTORS * 4;
+        for i in 0..distinct_settings {
+            let settings = HttpConnectorSettings::builder()
+                .connect_timeout(Duration::from_millis(100 + i as u64))
+                .build();
+            let _ = http_client.http_connector(&settings, &components);
+        }
+
+        let tokens = tokens.lock().unwrap();
+        assert_eq!(distinct_settings, tokens.len());
+        let alive = tokens.iter().filter(|token| token.strong_count() > 0);
+        assert_eq!(MAX_CACHED_CONNECTORS, alive.count());
+    }
+
+    /// Never connects. Clones share the token.
+    #[derive(Clone)]
+    struct TokenConnector {
+        _token: Arc<()>,
+    }
+
+    impl tower::Service<Uri> for TokenConnector {
+        type Response = <NeverConnects as tower::Service<Uri>>::Response;
+        type Error = <NeverConnects as tower::Service<Uri>>::Error;
+        type Future = <NeverConnects as tower::Service<Uri>>::Future;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, uri: Uri) -> Self::Future {
+            tower::Service::call(&mut NeverConnects, uri)
+        }
     }
 
     #[tokio::test]

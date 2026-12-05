@@ -999,6 +999,7 @@ mod timeout_middleware {
 
 #[cfg(test)]
 mod test {
+    use crate::connector_cache::MAX_CACHED_CONNECTORS;
     use crate::hyper_legacy::timeout_middleware::test::NeverConnects;
     use crate::hyper_legacy::{HyperClientBuilder, HyperConnector};
     use aws_smithy_async::time::SystemTimeSource;
@@ -1010,7 +1011,7 @@ mod test {
     use std::io::{Error, ErrorKind};
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, Weak};
     use std::task::{Context, Poll};
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -1069,6 +1070,57 @@ mod test {
 
         // Verify only 4 connectors were created amidst the chaos
         assert_eq!(4, creation_count.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn bounds_the_number_of_cached_connectors() {
+        // Each connector holds a token, so a live token means a live connector
+        let tokens = Arc::new(Mutex::new(Vec::<Weak<()>>::new()));
+        let http_client = HyperClientBuilder::new().build_with_fn({
+            let tokens = tokens.clone();
+            move || {
+                let token = Arc::new(());
+                tokens.lock().unwrap().push(Arc::downgrade(&token));
+                TokenConnector { _token: token }
+            }
+        });
+        let components = RuntimeComponentsBuilder::for_tests()
+            .with_time_source(Some(SystemTimeSource::new()))
+            .build()
+            .unwrap();
+
+        let distinct_settings = MAX_CACHED_CONNECTORS * 4;
+        for i in 0..distinct_settings {
+            let settings = HttpConnectorSettings::builder()
+                .connect_timeout(Duration::from_millis(100 + i as u64))
+                .build();
+            let _ = http_client.http_connector(&settings, &components);
+        }
+
+        let tokens = tokens.lock().unwrap();
+        assert_eq!(distinct_settings, tokens.len());
+        let alive = tokens.iter().filter(|token| token.strong_count() > 0);
+        assert_eq!(MAX_CACHED_CONNECTORS, alive.count());
+    }
+
+    /// Never connects. Clones share the token.
+    #[derive(Clone)]
+    struct TokenConnector {
+        _token: Arc<()>,
+    }
+
+    impl hyper_0_14::service::Service<http_02x::Uri> for TokenConnector {
+        type Response = <NeverConnects as hyper_0_14::service::Service<http_02x::Uri>>::Response;
+        type Error = <NeverConnects as hyper_0_14::service::Service<http_02x::Uri>>::Error;
+        type Future = <NeverConnects as hyper_0_14::service::Service<http_02x::Uri>>::Future;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, uri: http_02x::Uri) -> Self::Future {
+            hyper_0_14::service::Service::call(&mut NeverConnects::default(), uri)
+        }
     }
 
     #[tokio::test]
