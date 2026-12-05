@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use futures_util::future::{FutureExt, Shared};
+use futures_util::future::{FutureExt, Shared, WeakShared};
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
@@ -40,29 +40,22 @@ pub struct ExpiringCache<T, E> {
 
 struct State<T, E> {
     value: Option<(T, SystemTime)>,
-    load: Option<InFlightLoad<T, E>>,
-    next_generation: u64,
-}
-
-/// A coalesced load that hasn't finished.
-struct InFlightLoad<T, E> {
-    /// Identifies this load, so that a waiter can't effect a later load after this one is gone.
-    generation: u64,
-    driver: LoadDriver,
-    attempt: Arc<Attempt<T, E>>,
-    /// The number of `get_or_load_coalesced` calls waiting for this load. When the last one is
-    /// dropped before the load finishes, the load is removed and cancelled.
-    waiters: usize,
+    /// A weak handle does not keep an abandoned load alive. Any caller waiting for the load owns
+    /// a strong [`LoadDriver`], so an upgrade only fails if the load has been cancelled and can't
+    /// finish.
+    load: Option<WeakLoadDriver<T, E>>,
 }
 
 /// The shared future that runs a coalesced load.
 ///
-/// `Shared` requires a `Clone` output, and loader errors usually aren't `Clone`, so the output is
-/// `()` and the result is delivered through [`Attempt`]. The future holds only a weak reference
-/// to the cache state, which holds the future.
-type LoadDriver = Shared<Pin<Box<dyn Future<Output = ()> + Send + 'static>>>;
+/// `Shared` requires a `Clone` output, and loader errors usually aren't `Clone`. Returning an
+/// `Arc<Attempt>` makes the output cloneable while the attempt's mutex permits `T` and `E` to be
+/// `Send` without also requiring them to be `Sync`.
+type LoadFuture<T, E> = Pin<Box<dyn Future<Output = Arc<Attempt<T, E>>> + Send + 'static>>;
+type LoadDriver<T, E> = Shared<LoadFuture<T, E>>;
+type WeakLoadDriver<T, E> = WeakShared<LoadFuture<T, E>>;
 
-/// The result of one coalesced load, written once before its [`LoadDriver`] completes.
+/// The result of one coalesced load.
 struct Attempt<T, E> {
     outcome: Mutex<Option<Outcome<T, E>>>,
 }
@@ -85,44 +78,6 @@ enum Settled<T, E> {
     Retry,
 }
 
-/// The load a `get_or_load_coalesced` call is waiting for.
-struct JoinedLoad<'a, T, E> {
-    driver: LoadDriver,
-    attempt: Arc<Attempt<T, E>>,
-    started: bool,
-    _waiter: LoadWaiter<'a, T, E>,
-}
-
-/// Unregisters a waiter from its load when dropped, and cancels the load if it was the last one.
-struct LoadWaiter<'a, T, E> {
-    state: &'a Mutex<State<T, E>>,
-    generation: u64,
-}
-
-impl<T, E> Drop for LoadWaiter<'_, T, E> {
-    fn drop(&mut self) {
-        let abandoned = {
-            let mut state = lock(self.state);
-            let last_waiter = match state.load.as_mut() {
-                Some(load) if load.generation == self.generation => {
-                    load.waiters -= 1;
-                    load.waiters == 0
-                }
-                // The load finished, so it already removed itself.
-                _ => false,
-            };
-            if last_waiter {
-                state.load.take()
-            } else {
-                None
-            }
-        };
-        // This drops the cache's handle to the shared future outside the lock. Once the dropped
-        // waiter's own handle is gone too, the loader's future is dropped.
-        drop(abandoned);
-    }
-}
-
 impl<T, E> Clone for ExpiringCache<T, E> {
     fn clone(&self) -> Self {
         Self {
@@ -134,13 +89,17 @@ impl<T, E> Clone for ExpiringCache<T, E> {
 
 impl<T, E> fmt::Debug for ExpiringCache<T, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (expiration, load_in_progress) = {
+        let (expiration, driver) = {
             let state = lock(&self.state);
             (
                 state.value.as_ref().map(|(_, expiration)| *expiration),
-                state.load.is_some(),
+                state.load.as_ref().and_then(WeakShared::upgrade),
             )
         };
+        let load_in_progress = driver.is_some();
+        // A temporary strong handle could become the final handle if the last waiter is dropped
+        // concurrently, so drop it outside the state lock.
+        drop(driver);
         f.debug_struct("ExpiringCache")
             .field("buffer_time", &self.buffer_time)
             .field("expiration", &expiration)
@@ -160,7 +119,6 @@ where
             state: Arc::new(Mutex::new(State {
                 value: None,
                 load: None,
-                next_generation: 0,
             })),
         }
     }
@@ -202,8 +160,8 @@ where
     ///   a new load with its own `loader` or waits for one that another caller started.
     /// - When every waiting caller is dropped before the load finishes, the load is cancelled
     ///   and its future dropped. The next caller starts a new load.
-    /// - When the loader panics, the first caller to see the panic resumes it, and the cache
-    ///   stays usable.
+    /// - When the loader or caching its value panics, the first caller to see the panic resumes
+    ///   it, and the cache stays usable.
     ///
     /// `loader` is called only if this call starts a load, and it is called when the load is
     /// first polled.
@@ -216,40 +174,23 @@ where
     {
         let mut loader = Some(loader);
         loop {
-            let joined = {
+            let (driver, started) = {
                 let mut state = lock(&self.state);
                 if let Some(value) = state.cached() {
                     return Ok(value);
                 }
-                match state.load.as_mut() {
-                    Some(load) => {
-                        load.waiters += 1;
-                        JoinedLoad {
-                            driver: load.driver.clone(),
-                            attempt: load.attempt.clone(),
-                            started: false,
-                            _waiter: LoadWaiter {
-                                state: &self.state,
-                                generation: load.generation,
-                            },
-                        }
-                    }
+                match state.load.as_ref().and_then(WeakShared::upgrade) {
+                    Some(driver) => (driver, false),
                     None => {
                         // A call that started a load returns once that load finishes, so a call
                         // that gets here still has its loader.
                         let loader = loader.take().expect("loader is only used once");
-                        self.start_load(&mut state, loader)
+                        (self.start_load(&mut state, loader), true)
                     }
                 }
             };
 
-            let JoinedLoad {
-                driver,
-                attempt,
-                started,
-                _waiter,
-            } = joined;
-            driver.await;
+            let attempt = driver.await;
             match attempt.settle(started) {
                 Settled::Value(value) => return Ok(value),
                 Settled::Error(err) => return Err(err),
@@ -262,51 +203,31 @@ where
         }
     }
 
-    fn start_load<F, Fut>(&self, state: &mut State<T, E>, loader: F) -> JoinedLoad<'_, T, E>
+    fn start_load<F, Fut>(&self, state: &mut State<T, E>, loader: F) -> LoadDriver<T, E>
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<(T, SystemTime), E>> + Send + 'static,
         T: Send + 'static,
         E: Send + 'static,
     {
-        let generation = state.next_generation;
-        state.next_generation = state.next_generation.wrapping_add(1);
-        let attempt = Arc::new(Attempt {
-            outcome: Mutex::new(None),
-        });
-
-        let weak_state = Arc::downgrade(&self.state);
-        let driver_attempt = attempt.clone();
-        let driver: Pin<Box<dyn Future<Output = ()> + Send + 'static>> = Box::pin(async move {
-            // Catch a panic so that the shared future still completes and wakes every waiter.
-            // If it unwound through `Shared`, the other waiters would never be woken.
+        // State stores only a weak driver, so the driver can own the state without forming a
+        // reference cycle. Dropping the final waiting caller drops the driver and cancels the
+        // loader. A later caller then finds that the weak handle can't be upgraded.
+        let driver_state = self.state.clone();
+        let driver: LoadFuture<T, E> = Box::pin(async move {
+            // Catch a loader panic so that the shared future still completes and wakes every
+            // waiter. `finish_load` also catches panics from finalization such as `T::clone`.
             let result = AssertUnwindSafe(async move { loader().await })
                 .catch_unwind()
                 .await;
-            let outcome = match weak_state.upgrade() {
-                Some(state) => finish_load(&state, generation, result),
-                // Unreachable while a caller waits, since callers borrow the cache.
-                None => Outcome::from(result),
-            };
-            *lock(&driver_attempt.outcome) = Some(outcome);
+            Arc::new(Attempt {
+                outcome: Mutex::new(Some(finish_load(&driver_state, result))),
+            })
         });
         let driver = driver.shared();
 
-        state.load = Some(InFlightLoad {
-            generation,
-            driver: driver.clone(),
-            attempt: attempt.clone(),
-            waiters: 1,
-        });
-        JoinedLoad {
-            driver,
-            attempt,
-            started: true,
-            _waiter: LoadWaiter {
-                state: &self.state,
-                generation,
-            },
-        }
+        state.load = driver.downgrade();
+        driver
     }
 
     /// If the value is expired, clears the cache. Otherwise, yields the current value.
@@ -351,36 +272,22 @@ impl<T: Clone, E> State<T, E> {
 
 fn finish_load<T: Clone, E>(
     state: &Mutex<State<T, E>>,
-    generation: u64,
     result: std::thread::Result<Result<(T, SystemTime), E>>,
 ) -> Outcome<T, E> {
-    let (outcome, finished) = {
-        let mut state = lock(state);
-        let finished = match &state.load {
-            Some(load) if load.generation == generation => state.load.take(),
-            _ => None,
-        };
-        let outcome = match result {
-            Ok(Ok((value, expiration))) => Outcome::Loaded(state.commit(value, expiration)),
-            Ok(Err(err)) => Outcome::Failed(Some(err)),
-            Err(payload) => Outcome::Panicked(Some(payload)),
-        };
-        (outcome, finished)
-    };
-    // `finished` holds a handle to the shared future that is running this code. The caller
-    // polling it holds another, so dropping this one doesn't drop the future.
-    drop(finished);
-    outcome
-}
+    let mut state = lock(state);
+    // Clear the weak handle before publishing any result. A completed failure must not be joined
+    // again, and a completed success must not be reused after the cached value expires.
+    state.load.take();
 
-impl<T, E> From<std::thread::Result<Result<(T, SystemTime), E>>> for Outcome<T, E> {
-    fn from(result: std::thread::Result<Result<(T, SystemTime), E>>) -> Self {
-        match result {
-            Ok(Ok((value, _expiration))) => Outcome::Loaded(value),
-            Ok(Err(err)) => Outcome::Failed(Some(err)),
-            Err(payload) => Outcome::Panicked(Some(payload)),
-        }
-    }
+    // `Shared` poisons itself without waking every waiter if its future unwinds. Catch panics from
+    // finalization, including a panicking `T::clone` in `commit`, while the state lock is still
+    // held and the old load is cleared. This prevents cleanup from racing with a newer load.
+    panic::catch_unwind(AssertUnwindSafe(|| match result {
+        Ok(Ok((value, expiration))) => Outcome::Loaded(state.commit(value, expiration)),
+        Ok(Err(err)) => Outcome::Failed(Some(err)),
+        Err(payload) => Outcome::Panicked(Some(payload)),
+    }))
+    .unwrap_or_else(|payload| Outcome::Panicked(Some(payload)))
 }
 
 impl<T: Clone, E> Attempt<T, E> {
@@ -418,11 +325,11 @@ fn expired(expiration: SystemTime, buffer_time: Duration, now: SystemTime) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{expired, ExpiringCache};
+    use super::{expired, ExpiringCache, Shared, WeakShared};
     use futures_util::FutureExt;
     use std::future::Future;
     use std::pin::{pin, Pin};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::task::{Context, Poll, Waker};
     use std::time::{Duration, SystemTime};
@@ -444,6 +351,16 @@ mod tests {
     }
 
     impl std::error::Error for TestError {}
+
+    #[derive(Debug)]
+    struct PanicOnClone(Arc<AtomicBool>);
+
+    impl Clone for PanicOnClone {
+        fn clone(&self) -> Self {
+            assert!(!self.0.load(Ordering::SeqCst), "value clone panicked");
+            Self(self.0.clone())
+        }
+    }
 
     fn epoch_secs(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
@@ -791,6 +708,72 @@ mod tests {
             .get_or_load_coalesced(counters.ready_loader(value("a", 100)))
             .await;
         assert_eq!("a", loaded.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_caching_the_value_wakes_every_waiter() {
+        let cache = ExpiringCache::<PanicOnClone, TestError>::new(Duration::from_secs(10));
+        let panic_on_clone = Arc::new(AtomicBool::new(true));
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
+
+        let starter_cache = cache.clone();
+        let starter_value = panic_on_clone.clone();
+        let starter = tokio::spawn(async move {
+            starter_cache
+                .get_or_load_coalesced(move || async move {
+                    let _ = started_tx.send(());
+                    let _ = released.await;
+                    Ok((PanicOnClone(starter_value), epoch_secs(100)))
+                })
+                .await
+        });
+        started_rx.await.expect("the first load started");
+        let follower_cache = cache.clone();
+        let follower_value = panic_on_clone.clone();
+        let follower = tokio::spawn(async move {
+            follower_cache
+                .get_or_load_coalesced(move || async move {
+                    Ok((PanicOnClone(follower_value), epoch_secs(100)))
+                })
+                .await
+        });
+
+        // Wait until both callers hold a strong handle to the same load. The temporary handle
+        // used for inspection is the third strong handle.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let driver = {
+                    let state = super::lock(&cache.state);
+                    state.load.as_ref().and_then(WeakShared::upgrade)
+                };
+                if driver.as_ref().and_then(Shared::strong_count) == Some(3) {
+                    break;
+                }
+                drop(driver);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both callers joined the load");
+
+        release.send(()).unwrap();
+        for waiter in [starter, follower] {
+            let error = tokio::time::timeout(Duration::from_secs(1), waiter)
+                .await
+                .expect("the waiter was woken")
+                .expect_err("caching the value panics");
+            assert!(error.is_panic());
+        }
+
+        panic_on_clone.store(false, Ordering::SeqCst);
+        let retry_value = panic_on_clone.clone();
+        cache
+            .get_or_load_coalesced(move || async move {
+                Ok((PanicOnClone(retry_value), epoch_secs(100)))
+            })
+            .await
+            .expect("the cache remains usable");
     }
 
     #[tokio::test]

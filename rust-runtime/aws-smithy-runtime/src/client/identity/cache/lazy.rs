@@ -422,31 +422,10 @@ impl ResolveCachedIdentity for LazyCache {
         runtime_components: &'a RuntimeComponents,
         config_bag: &'a ConfigBag,
     ) -> IdentityFuture<'a> {
-        let (time_source, sleep_impl) = (
-            runtime_components.time_source().expect("validated"),
-            runtime_components.sleep_impl().expect("validated"),
-        );
-
+        let time_source = runtime_components.time_source().expect("validated");
         let now = time_source.now();
-        let load_timeout = self
-            .load_timeout
-            .unwrap_or_else(|| pessimistic_load_timeout(config_bag));
-        tracing::debug!(
-            load_timeout=?load_timeout,
-            explicitly_configured=self.load_timeout.is_some(),
-            "identity cache load timeout"
-        );
         let partition = resolver.cache_partition();
         let cache = self.partitions.partition(partition);
-        let load = IdentityLoad {
-            time_source,
-            sleep_impl,
-            load_timeout,
-            buffer_time: self.buffer_time,
-            buffer_time_jitter_fraction: self.buffer_time_jitter_fraction,
-            default_expiration: self.default_expiration,
-            partition,
-        };
 
         IdentityFuture::new(async move {
             // Attempt to get cached identity, or clear the cache if they're expired
@@ -459,6 +438,26 @@ impl ResolveCachedIdentity for LazyCache {
                 );
                 return Ok(identity);
             }
+
+            // Timeout configuration and its sleep future are only needed for a cache miss.
+            let sleep_impl = runtime_components.sleep_impl().expect("validated");
+            let load_timeout = self
+                .load_timeout
+                .unwrap_or_else(|| pessimistic_load_timeout(config_bag));
+            tracing::debug!(
+                load_timeout=?load_timeout,
+                explicitly_configured=self.load_timeout.is_some(),
+                "identity cache load timeout"
+            );
+            let load = IdentityLoad {
+                time_source,
+                sleep_impl,
+                load_timeout,
+                buffer_time: self.buffer_time,
+                buffer_time_jitter_fraction: self.buffer_time_jitter_fraction,
+                default_expiration: self.default_expiration,
+                partition,
+            };
 
             // If we didn't get identity from the cache, then we need to try and load.
             // Other requests may miss at the same time.
