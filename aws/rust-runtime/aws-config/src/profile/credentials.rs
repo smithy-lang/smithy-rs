@@ -717,6 +717,51 @@ mod test {
             "expected STS FIPS + dual-stack endpoint, got: {uri}"
         );
     }
+
+    // Like `use_fips_endpoint` above, `ignore_configured_endpoint_urls` from the env or the
+    // profile must reach the STS client used for assume-role
+    #[tokio::test]
+    async fn profile_ignore_configured_endpoint_urls_propagates_to_sts_client() {
+        #[allow(deprecated)]
+        use crate::profile::profile_file::{ProfileFileKind, ProfileFiles};
+        use crate::provider_config::ProviderConfig;
+        use aws_smithy_http_client::test_util::capture_request;
+        use aws_types::os_shim_internal::Env;
+        use aws_types::region::Region;
+
+        let env_flag = [("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true")];
+        for (env, profile_flag) in [
+            (&env_flag[..], ""),
+            (&[][..], "ignore_configured_endpoint_urls = true\n"),
+        ] {
+            let (http_client, rx) = capture_request(None);
+            let provider_config = ProviderConfig::empty()
+                .with_env(Env::from_slice(env))
+                .with_region(Some(Region::new("us-east-1")))
+                .with_http_client(http_client);
+            #[allow(deprecated)]
+            let profile_files = ProfileFiles::builder()
+                .with_contents(
+                    ProfileFileKind::Config,
+                    format!(
+                        "[profile test]\n{profile_flag}endpoint_url = http://localhost:9999\nrole_arn = arn:aws:iam::123456789012:role/FakeTestRole\nsource_profile = source\n\n[profile source]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = secret\n"
+                    ),
+                )
+                .build();
+            let provider = Builder::default()
+                .configure(&provider_config)
+                .profile_files(profile_files)
+                .profile_name("test")
+                .build();
+            // Only the request matters; the empty response fails to parse
+            let _ = provider.provide_credentials().await;
+            assert_eq!(
+                "https://sts.us-east-1.amazonaws.com/",
+                rx.expect_request().uri().to_string(),
+                "env {env:?}, profile flag {profile_flag:?}"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, feature = "sso"))]
