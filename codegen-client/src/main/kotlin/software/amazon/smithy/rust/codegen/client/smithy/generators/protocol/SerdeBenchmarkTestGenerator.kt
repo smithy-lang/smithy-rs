@@ -385,6 +385,7 @@ class SerdeBenchmarkTestGenerator(
                 val protocol = codegenContext.protocol
                 val serviceShapeName = codegenContext.serviceShape.id.name
                 val serviceNamespace = codegenContext.serviceShape.id.namespace
+                val operationName = codegenContext.symbolProvider.toSymbol(operationShape).name
 
                 val (protocolType, constructor) =
                     when {
@@ -417,6 +418,7 @@ class SerdeBenchmarkTestGenerator(
                     {
                         let mut layer = #{Layer}::new("bench_protocol");
                         layer.store_put(#{SharedClientProtocol}::new(#{ProtocolType}::$constructor));
+                        #{OperationMetadata}
                         layer.store_put(#{NonUtf8HeaderHandling}::Reject);
                         $cfgVarName.push_shared_layer(layer.freeze());
                     }
@@ -426,6 +428,20 @@ class SerdeBenchmarkTestGenerator(
                     "ProtocolType" to protocolType,
                     "NonUtf8HeaderHandling" to
                         RT.smithyRuntimeApi(codegenContext.runtimeConfig).resolve("http::NonUtf8HeaderHandling"),
+                    "OperationMetadata" to
+                        writable {
+                            if (protocol == software.amazon.smithy.aws.traits.protocols.AwsQueryTrait.ID) {
+                                rustTemplate(
+                                    """
+                                    layer.store_put(#{Metadata}::new(
+                                        ${operationName.dq()},
+                                        ${serviceShapeName.dq()},
+                                    ));
+                                    """,
+                                    "Metadata" to RT.smithyRuntimeApiClient(rc).resolve("client::orchestrator::Metadata"),
+                                )
+                            }
+                        },
                 )
             }
         }

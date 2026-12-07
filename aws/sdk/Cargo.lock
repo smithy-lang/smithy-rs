@@ -1633,6 +1633,7 @@ dependencies = [
  "http-body 1.1.0",
  "http-body-util",
  "hyper 0.14.32",
+ "indexmap",
  "itoa",
  "lazy_static",
  "pin-project-lite",
@@ -1688,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "aws-types"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "aws-credential-types",
  "aws-smithy-async",
@@ -1698,6 +1699,7 @@ dependencies = [
  "aws-smithy-types",
  "http 0.2.12",
  "hyper-rustls 0.24.2",
+ "libc",
  "rustc_version",
  "tempfile",
  "tokio",
