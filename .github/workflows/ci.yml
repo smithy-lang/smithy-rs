@@ -240,6 +240,11 @@ jobs:
         ref: ${{ inputs.git_ref }}
         # Defaults to 1 if not set
         fetch-depth: ${{ matrix.test.fetch-depth }}
+    # The thread sanitizer in check-aws-smithy-lang fails to start on ubuntu-26.04 runners
+    # unless ASLR entropy is lowered on the host
+    - name: Lower ASLR entropy
+      if: matrix.test.action == 'check-aws-smithy-lang'
+      run: sudo sysctl -w vm.mmap_rnd_bits=28
     - name: Run ${{ matrix.test.action }}
       uses: ./smithy-rs/.github/actions/docker-build
       with:
