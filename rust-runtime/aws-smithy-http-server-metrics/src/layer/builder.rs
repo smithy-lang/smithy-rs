@@ -134,9 +134,15 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
         self
     }
 
-    /// Disable the default `smithy_server_operation_time` metric
-    pub fn disable_default_operation_time_metric(mut self) -> Self {
-        self.default_metrics_config.disable_operation_time = true;
+    /// Disable the default `smithy_server_total_time` metric
+    pub fn disable_default_total_time_metric(mut self) -> Self {
+        self.default_metrics_config.disable_total_time = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_processing_time` metric
+    pub fn disable_default_processing_time_metric(mut self) -> Self {
+        self.default_metrics_config.disable_processing_time = true;
         self
     }
 

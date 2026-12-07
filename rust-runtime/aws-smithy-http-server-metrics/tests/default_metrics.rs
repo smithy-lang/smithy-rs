@@ -38,12 +38,13 @@ const DEFAULT_METRIC_VALUES: [&str; 3] = [
     "smithy_server_service_version",
     "smithy_server_http_status_code",
 ];
-const DEFAULT_METRIC_METRICS: [&str; 5] = [
+const DEFAULT_METRIC_METRICS: [&str; 6] = [
     "smithy_server_outstanding_requests",
     "smithy_server_success",
     "smithy_server_client_error",
     "smithy_server_server_error",
-    "smithy_server_operation_time",
+    "smithy_server_total_time",
+    "smithy_server_processing_time",
 ];
 
 /// The handler: runs `record` on the request, then responds with `status`.
@@ -62,7 +63,7 @@ impl Respond {
     }
 }
 
-impl tower::Service<http::Request<hyper::body::Incoming>> for Respond {
+impl tower::Service<http::Request<aws_smithy_http_server::body::RequestBody>> for Respond {
     type Response = http::Response<BoxBody>;
     type Error = Infallible;
     type Future = std::future::Ready<Result<Self::Response, Infallible>>;
@@ -74,7 +75,10 @@ impl tower::Service<http::Request<hyper::body::Incoming>> for Respond {
         std::task::Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, req: http::Request<hyper::body::Incoming>) -> Self::Future {
+    fn call(
+        &mut self,
+        req: http::Request<aws_smithy_http_server::body::RequestBody>,
+    ) -> Self::Future {
         let (mut parts, _body) = req.into_parts();
         (self.record)(&mut parts);
         let mut response = http::Response::new(aws_smithy_http_server::body::to_boxed("body"));
@@ -184,10 +188,10 @@ async fn publishes_standard_metrics() {
     assert_eq!(entry.metrics["smithy_server_success"], true);
     assert_eq!(entry.metrics["smithy_server_client_error"], false);
     assert_eq!(entry.metrics["smithy_server_server_error"], false);
-    // The request was not routed to an operation, so no operation ran, and no request ID was
-    // assigned.
+    assert!(entry.metrics.contains_key("smithy_server_total_time"));
+    assert!(entry.metrics.contains_key("smithy_server_processing_time"));
+    // The request was not routed to an operation, and no request ID was assigned.
     assert!(!entry.values.contains_key("smithy_server_operation"));
-    assert!(!entry.metrics.contains_key("smithy_server_operation_time"));
     assert!(!entry.values.contains_key("smithy_server_request_id"));
 }
 
@@ -243,13 +247,19 @@ async fn individual_default_metrics_can_be_disabled() {
             MetricsLayer::builder()
                 .sink(sink)
                 .disable_default_service_version_metric()
-                .disable_default_operation_time_metric()
+                .disable_default_outstanding_requests_metric()
+                .disable_default_total_time_metric()
+                .disable_default_processing_time_metric()
                 .build()
         })
         .await,
     );
     assert!(!entry.values.contains_key("smithy_server_service_version"));
-    assert!(!entry.metrics.contains_key("smithy_server_operation_time"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_outstanding_requests"));
+    assert!(!entry.metrics.contains_key("smithy_server_total_time"));
+    assert!(!entry.metrics.contains_key("smithy_server_processing_time"));
     assert_eq!(
         entry.values["smithy_server_service"], "TestService",
         "other metrics are still published"

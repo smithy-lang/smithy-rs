@@ -33,10 +33,12 @@ There are some minor changes to the way `aws-smithy-http-server-metrics` publish
 - Metrics are now published for unrouted requests. The `operation` field will be absent, naturally.
 - Classification of requests into `success`, `client_error`, or `server_error` is now based on the
   modeled result, rather than inferred from the HTTP status code of the serialized response.
-- `operation_time` now only covers the time between request deserialization and response
-  serialization. (The old definition of `operation_time` potentially included the time to read the
-  request body from the network, so it could be distorted by slow clients. A new "total time" metric
-  is planned for addition in a separate change.)
+- `operation_time` is no longer published, and `disable_default_operation_time_metric` has been
+  removed. Two new timings are published instead:
+    - `total_time`: the time from when the request reached the service until its response was fully
+      sent.
+    - `processing_time`: `total_time`, minus the time spent waiting for the request body to arrive
+      and sending the response. Unlike `operation_time`, it is not distorted by slow clients.
 - `outstanding_requests` now counts all requests, even unrouted ones, and each request is now
   counted for its entire duration, including the time it takes to send the response back to the
   client.
@@ -65,7 +67,15 @@ In addition to the removal of `DefaultMetricsPlugin`, the following changes to
 - The fully parameterized type of generated services has changed. This is a breaking change if your
   service's code spells out the complete name of the service type.
     - Before: `PokemonService<RoutingService<RestRouter<Route>, RestJson1>>`
-    - After: `PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>`
+    - After: `PokemonService<MetricsService<RoutingService<RestRouter<Route<RequestBody>>, RestJson1>>>`
+- `MetricsService` converts each request's body to a `RequestBody` before passing the request on.
+  With generated serde, layers and HTTP plugins configured on the service now receive
+  `http::Request<RequestBody>`, as they already did with schema-based serde. Middleware that is
+  generic over the request body type is unaffected; middleware written for a specific body type,
+  such as `hyper::body::Incoming`, must be updated.
+- With generated serde, the builder constructors (`PokemonService::builder` and the deprecated
+  `builder_with_plugins` and `builder_without_plugins`) no longer have a request body type
+  parameter: the builder's body type is always `RequestBody`.
 - For services that directly use the `Router` trait API: the `Ok` variant of `Router::match_route`'s
   return type is now wrapped in the `RouteMatch` struct.
 - `RestRouter`, `AwsJsonRouter` and `RpcV2CborRouter` no longer implement `FromIterator`, and

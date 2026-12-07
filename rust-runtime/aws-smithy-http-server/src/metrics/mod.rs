@@ -11,7 +11,8 @@ use crate::shape_id::ShapeId;
 
 #[doc(hidden)]
 pub use self::outcome::ModeledOutcome;
-pub(crate) use self::state::{collecting, record_operation, record_request_id, MetricsState, OperationGuard};
+pub(crate) use self::read_timer::ReadTimer;
+pub(crate) use self::state::{collecting, record_operation, record_request_id, MetricsState};
 pub use self::{
     outcome::{ErrorOutcome, Fault, Outcome, OutcomeSource, SuccessOutcome},
     request_ext::RequestExt,
@@ -20,6 +21,7 @@ pub use self::{
 
 mod body;
 mod outcome;
+mod read_timer;
 mod request_ext;
 mod service;
 mod state;
@@ -63,7 +65,8 @@ pub struct RequestMetrics {
     service_version: Option<&'static str>,
     outcome: Option<Outcome>,
     operation: Option<ShapeId>,
-    operation_duration: Option<Duration>,
+    request_read_duration: Duration,
+    response_send_duration: Option<Duration>,
     concurrent_requests_count: usize,
     #[cfg(feature = "request-id")]
     request_id: Option<crate::request::request_id::ServerRequestId>,
@@ -94,6 +97,9 @@ impl HttpRequestMetrics {
 impl RequestMetrics {
     /// When the service began handling the request, as both a monotonic and a wall-clock time.
     ///
+    /// This is when the request reached the Smithy service, after its headers were received, and
+    /// after any middleware wrapped around the service had handled it.
+    ///
     /// Other timestamps are only monotonic. To convert one to wall-clock time, use
     /// [`TimeAnchor::system_time_of`]:
     ///
@@ -110,27 +116,50 @@ impl RequestMetrics {
 
     /// When the request finished: its response was fully sent, sending the response failed, or
     /// handling the request was abandoned.
+    ///
+    /// The request's total duration is `end_time() - start_time().instant`. Subtracting
+    /// [`request_read_duration`](Self::request_read_duration) and
+    /// [`response_send_duration`](Self::response_send_duration) from it gives the time the
+    /// service spent handling the request other than waiting for the request body and sending the
+    /// response:
+    ///
+    /// ```
+    /// # use aws_smithy_http_server::metrics::RequestMetrics;
+    /// # use std::time::Duration;
+    /// fn processing_duration(metrics: &RequestMetrics) -> Duration {
+    ///     metrics
+    ///         .end_time()
+    ///         .saturating_duration_since(metrics.start_time().instant)
+    ///         .saturating_sub(metrics.request_read_duration())
+    ///         .saturating_sub(metrics.response_send_duration().unwrap_or_default())
+    /// }
+    /// ```
     pub fn end_time(&self) -> Instant {
         self.end_time
     }
 
-    /// The total wall-clock time spent executing the operation's [handler] and any [model plugins].
+    /// The total time the service spent waiting for the request body's data to arrive.
     ///
-    /// Returns `None` if the operation was not executed at all (due to a request deserialization
-    /// error, for example).
+    /// This counts the time from each read of the request body that had to wait for more data,
+    /// until that data was available. It includes waits by every component inside the Smithy
+    /// service that read the body, such as [layers], [HTTP plugins], and the operation's input
+    /// deserializer. Reads that found data already available count as zero. It is zero if the
+    /// body was not read.
     ///
-    /// The service may configure a [layer] or [HTTP plugin] that causes the operation to be
-    /// executed multiple times. For example, a plugin might automatically retry failed operation
-    /// invocations, or it might run multiple invocations in parallel (also known as hedging). In
-    /// these cases, this method returns the total duration during which *at least* one invocation
-    /// was running.
+    /// [layers]: tower::Layer
+    /// [HTTP plugins]: crate::plugin::HttpMarker
+    pub fn request_read_duration(&self) -> Duration {
+        self.request_read_duration
+    }
+
+    /// The time from when the service produced the response until the request finished (see
+    /// [`end_time`](Self::end_time)), or `None` if the service did not produce a response.
     ///
-    /// [handler]: crate::operation::Handler
-    /// [model plugins]: crate::plugin::ModelMarker
-    /// [HTTP plugin]: crate::plugin::HttpMarker
-    /// [layer]: tower::Layer
-    pub fn operation_duration(&self) -> Option<Duration> {
-        self.operation_duration
+    /// This includes the time spent producing any parts of the response body that are produced
+    /// while it is sent, such as the events of an event stream, and the time any middleware
+    /// wrapped around the service spends handling the response.
+    pub fn response_send_duration(&self) -> Option<Duration> {
+        self.response_send_duration
     }
 
     /// The number of requests to the Smithy service that had started but not finished, measured

@@ -550,6 +550,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "serde_urlencoded",
+ "sync_wrapper",
  "thiserror 2.0.21",
  "tokio",
  "tower 0.4.13",

@@ -93,6 +93,27 @@ class ServerServiceGenerator(
      */
     private val routerConstructor = if (supportsStandardMetrics) "from_routes" else "from_iter"
 
+    /**
+     * The request body type the builder's routes receive. `MetricsService` converts request bodies to `RequestBody`,
+     * so with standard metrics it is fixed; otherwise, the builder is generic over it.
+     */
+    private val routeBody = if (supportsStandardMetrics) "#{SmithyHttpServer}::body::RequestBody" else "Body"
+
+    /** The builder constructors' type parameter for [routeBody], if it is generic. */
+    private val routeBodyParam = if (supportsStandardMetrics) "" else "Body,"
+
+    /** The route type in the documentation examples of the legacy (non-schema) service type. */
+    private val defaultRoute =
+        if (supportsStandardMetrics) "#{SmithyHttpServer}::routing::Route<$routeBody>" else "#{SmithyHttpServer}::routing::Route"
+
+    /** The route type in the default type of the legacy (non-schema) service. */
+    private val defaultServiceRoute =
+        if (supportsStandardMetrics) {
+            "#{SmithyHttpServer}::routing::Route<$routeBody>"
+        } else {
+            "#{SmithyHttpServer}::routing::Route<#{SmithyHttpServer}::body::BoxBody>"
+        }
+
     /** The legacy (non-schema) routing service type, routing to `route`. */
     private fun legacyRoutingService(route: String) =
         "#{SmithyHttpServer}::routing::RoutingService<#{Router}<$route>, #{Protocol}>"
@@ -298,7 +319,7 @@ class ServerServiceGenerator(
                     /// ## let app: ${if (schemaSerde) {
                         serviceName
                     } else {
-                        "$serviceName<${withMetricsService(legacyRoutingService("#{SmithyHttpServer}::routing::Route"))}>"
+                        "$serviceName<${withMetricsService(legacyRoutingService(defaultRoute))}>"
                     }} = app;
                     /// ```
                     ///
@@ -364,7 +385,7 @@ class ServerServiceGenerator(
                     /// ## let app: ${if (schemaSerde) {
                         serviceName
                     } else {
-                        "$serviceName<${withMetricsService(legacyRoutingService("#{SmithyHttpServer}::routing::Route"))}>"
+                        "$serviceName<${withMetricsService(legacyRoutingService(defaultRoute))}>"
                     }} = app;
                     /// ```
                     ///
@@ -751,7 +772,7 @@ class ServerServiceGenerator(
                     /// See the [root](crate) documentation for more information.
                     ##[derive(Clone)]
                     pub struct $serviceName<
-                        S = ${withMetricsService(legacyRoutingService("#{SmithyHttpServer}::routing::Route<#{SmithyHttpServer}::body::BoxBody>"))}
+                        S = ${withMetricsService(legacyRoutingService(defaultServiceRoute))}
                     > {
                         // This is the router wrapped by layers.
                         svc: S,
@@ -762,13 +783,13 @@ class ServerServiceGenerator(
                         /// You must specify a configuration object holding any plugins and layers that should be applied
                         /// to the operations in this service.
                         pub fn builder<
-                            Body,
+                            $routeBodyParam
                             L,
                             HttpPl: #{SmithyHttpServer}::plugin::HttpMarker,
                             ModelPl: #{SmithyHttpServer}::plugin::ModelMarker,
                         >(
                             config: ${serviceName}Config<L, HttpPl, ModelPl>,
-                        ) -> $builderName<Body, L, HttpPl, ModelPl> {
+                        ) -> $builderName<$routeBody, L, HttpPl, ModelPl> {
                             $builderName {
                                 #{NotSetFields1:W},
                                 layer: config.layers,
@@ -791,13 +812,13 @@ class ServerServiceGenerator(
                             note = "please use the `builder` constructor and register plugins on the `${serviceName}Config` object instead; see https://github.com/smithy-lang/smithy-rs/discussions/3096"
                         )]
                         pub fn builder_with_plugins<
-                            Body,
+                            $routeBodyParam
                             HttpPl: #{SmithyHttpServer}::plugin::HttpMarker,
                             ModelPl: #{SmithyHttpServer}::plugin::ModelMarker
                         >(
                             http_plugin: HttpPl,
                             model_plugin: ModelPl
-                        ) -> $builderName<Body, #{Tower}::layer::util::Identity, HttpPl, ModelPl> {
+                        ) -> $builderName<$routeBody, #{Tower}::layer::util::Identity, HttpPl, ModelPl> {
                             $builderName {
                                 #{NotSetFields2:W},
                                 layer: #{Tower}::layer::util::Identity::new(),
@@ -814,8 +835,8 @@ class ServerServiceGenerator(
                             since = "0.57.0",
                             note = "please use the `builder` constructor instead; see https://github.com/smithy-lang/smithy-rs/discussions/3096"
                         )]
-                        pub fn builder_without_plugins<Body>() -> $builderName<
-                            Body,
+                        pub fn builder_without_plugins${if (supportsStandardMetrics) "" else "<Body>"}() -> $builderName<
+                            $routeBody,
                             #{Tower}::layer::util::Identity,
                             #{SmithyHttpServer}::plugin::IdentityPlugin,
                             #{SmithyHttpServer}::plugin::IdentityPlugin

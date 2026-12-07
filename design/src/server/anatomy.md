@@ -62,7 +62,7 @@ let pokemon_service = PokemonService::builder(config)
     /* other operation setters */
     .build()
     .expect("failed to create an instance of the Pokémon service");
-# let pokemon_service: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = pokemon_service;
+# let pokemon_service: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = pokemon_service;
 ```
 
 ## Operations

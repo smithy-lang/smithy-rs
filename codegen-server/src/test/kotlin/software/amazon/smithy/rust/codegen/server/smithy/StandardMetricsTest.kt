@@ -324,12 +324,12 @@ internal class StandardMetricsTest {
                             assert_eq!(operation, Some("test.outcome##Classify"), "{body} ({status})");
                             assert!(metrics.request_id().is_some(), "{body}: the request ID layer assigned an ID");
                             assert_eq!(metrics.http().status_code(), Some(status), "{body}");
-                            let operation_duration = metrics.operation_duration();
+                            // Time spent other than waiting for the request body and sending the response.
+                            let processing = (metrics.end_time() - metrics.start_time().instant)
+                                .saturating_sub(metrics.request_read_duration())
+                                .saturating_sub(metrics.response_send_duration().expect("a response was produced"));
                             if handler_ran {
-                                let operation_duration = operation_duration.expect("the handler ran");
-                                assert!(operation_duration >= std::time::Duration::from_millis(1), "{body}: {operation_duration:?}");
-                            } else {
-                                assert_eq!(operation_duration, None, "{body}");
+                                assert!(processing >= std::time::Duration::from_millis(1), "{body}: {processing:?}");
                             }
                         }
                         """,

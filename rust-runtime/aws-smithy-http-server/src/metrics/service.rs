@@ -14,19 +14,23 @@ use bytes::Bytes;
 use tower::Service;
 
 use crate::{
-    body::{boxed, BoxBody},
+    body::{boxed, BoxBody, RequestBody},
     error::BoxError,
     service::ServiceShape,
 };
 
 use super::{
     body::MetricsFinalizingBody,
+    read_timer::ReadTimer,
     state::{ConcurrentRequests, Finisher, MetricsState, ServiceIdentity},
     Outcome,
 };
 
 /// A [`Service`] that sets up per-request state for collecting standard server metrics, and
 /// finishes the request once its response has been sent.
+///
+/// The inner service receives the request with its body converted to a [`RequestBody`], which
+/// times the reads of the body when standard metrics are collected.
 ///
 /// Generated services wrap their routing service in a `MetricsService`.
 #[derive(Debug, Clone)]
@@ -65,7 +69,9 @@ impl<S> MetricsService<S> {
 
 impl<S, B, RespB> Service<http::Request<B>> for MetricsService<S>
 where
-    S: Service<http::Request<B>, Response = http::Response<RespB>>,
+    S: Service<http::Request<RequestBody>, Response = http::Response<RespB>>,
+    B: http_body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
     RespB: http_body::Body<Data = Bytes> + Send + 'static,
     RespB::Error: Into<BoxError>,
 {
@@ -93,6 +99,12 @@ where
             concurrent_requests_count,
         );
         super::record_request_id(&req);
+        let req = if self.enabled {
+            let timer = ReadTimer::new(state.clone());
+            req.map(|body| RequestBody::new(body).with_read_timer(timer))
+        } else {
+            req.map(RequestBody::new)
+        };
         MetricsServiceFuture {
             inner: self.inner.call(req),
             finisher: Some(Finisher::new(state, concurrent_request)),
@@ -163,9 +175,9 @@ mod tests {
         log: &Log,
         callbacks: usize,
         response: impl Fn() -> Result<http::Response<RespB>, E> + Clone,
-    ) -> impl Service<http::Request<()>, Response = http::Response<RespB>, Error = E> {
+    ) -> impl Service<http::Request<RequestBody>, Response = http::Response<RespB>, Error = E> {
         let log = log.clone();
-        service_fn(move |mut req: http::Request<()>| {
+        service_fn(move |mut req: http::Request<RequestBody>| {
             for index in 0..callbacks {
                 let log = log.clone();
                 req.on_finish(move |metrics| log.lock().unwrap().push((index, metrics.is_some())));
@@ -187,7 +199,7 @@ mod tests {
     async fn callbacks_run_in_reverse_order_once_body_is_fully_sent() {
         let log = Log::default();
         let svc = MetricsService::new::<TestService>(service(&log, 3, ok), true);
-        let response = svc.oneshot(http::Request::new(())).await.unwrap();
+        let response = svc.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         assert_eq!(logged(&log), [], "the body has not been sent yet");
 
         let mut body = response.into_body();
@@ -206,7 +218,7 @@ mod tests {
     async fn callbacks_receive_none_when_disabled() {
         let log = Log::default();
         let svc = MetricsService::new::<TestService>(service(&log, 2, ok), false);
-        let response = svc.oneshot(http::Request::new(())).await.unwrap();
+        let response = svc.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         response.into_body().collect().await.unwrap();
         assert_eq!(logged(&log), [(1, false), (0, false)]);
     }
@@ -215,7 +227,7 @@ mod tests {
     async fn callbacks_run_when_body_is_dropped_unsent() {
         let log = Log::default();
         let svc = MetricsService::new::<TestService>(service(&log, 1, ok), true);
-        let response = svc.oneshot(http::Request::new(())).await.unwrap();
+        let response = svc.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         drop(response);
         assert_eq!(logged(&log), [(0, true)]);
     }
@@ -237,7 +249,7 @@ mod tests {
         let log = Log::default();
         let failing = || Ok::<_, Infallible>(http::Response::new(FailingBody));
         let svc = MetricsService::new::<TestService>(service(&log, 1, failing), true);
-        let response = svc.oneshot(http::Request::new(())).await.unwrap();
+        let response = svc.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         let mut body = response.into_body();
         assert!(body.frame().await.unwrap().is_err());
         assert_eq!(logged(&log), [(0, true)], "callbacks run before the body is dropped");
@@ -248,7 +260,7 @@ mod tests {
         let log = Log::default();
         let failing = || Err::<http::Response<Full<Bytes>>, _>("failed");
         let svc = MetricsService::new::<TestService>(service(&log, 1, failing), true);
-        assert!(svc.oneshot(http::Request::new(())).await.is_err());
+        assert!(svc.oneshot(http::Request::new(RequestBody::empty())).await.is_err());
         assert_eq!(logged(&log), [(0, true)]);
     }
 
@@ -257,14 +269,17 @@ mod tests {
         let log = Log::default();
         let registered = {
             let log = log.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let log = log.clone();
                 req.on_finish(move |_| log.lock().unwrap().push((0, true)));
                 std::future::pending::<Result<http::Response<Full<Bytes>>, Infallible>>()
             })
         };
         let mut svc = MetricsService::new::<TestService>(registered, true);
-        let future = svc.ready().await.unwrap().call(http::Request::new(()));
+        let future = ServiceExt::<http::Request<RequestBody>>::ready(&mut svc)
+            .await
+            .unwrap()
+            .call(http::Request::new(RequestBody::empty()));
         assert_eq!(logged(&log), []);
         drop(future);
         assert_eq!(logged(&log), [(0, true)]);
@@ -275,7 +290,7 @@ mod tests {
         let log = Log::default();
         let inner = {
             let log = log.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 // Callbacks run in reverse order of registration, so the panicking callback runs
                 // first.
                 let log = log.clone();
@@ -285,7 +300,7 @@ mod tests {
             })
         };
         let svc = MetricsService::new::<TestService>(inner, true);
-        let response = svc.oneshot(http::Request::new(())).await.unwrap();
+        let response = svc.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         response.into_body().collect().await.unwrap();
         assert_eq!(logged(&log), [(1, true)]);
     }
@@ -299,7 +314,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let inner = {
             let seen = seen.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 async {
@@ -311,7 +326,7 @@ mod tests {
         let mut svc = MetricsService::new::<TestService>(inner, true);
         // The wall clock does not advance with tokio's paused clock, as it would not with a real clock either.
         svc.time_source = StaticTimeSource::new(START_SYSTEM_TIME).into();
-        let response = svc.oneshot(http::Request::new(())).await.unwrap();
+        let response = svc.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         let mut body = response.into_body();
         body.frame().await.unwrap().unwrap();
         tokio::time::advance(SENDING).await;
@@ -324,6 +339,161 @@ mod tests {
         let start = metrics.start_time();
         assert_eq!(metrics.end_time() - start.instant, HANDLING + SENDING);
         assert_eq!(start.system_time, START_SYSTEM_TIME);
+        assert_eq!(metrics.response_send_duration(), Some(SENDING));
+        assert_eq!(
+            metrics.request_read_duration(),
+            Duration::ZERO,
+            "reading an already-available body does not wait"
+        );
+    }
+
+    /// A request body whose data is sent through a channel, so that reading it can wait.
+    struct ChannelBody(tokio::sync::mpsc::Receiver<Bytes>);
+
+    impl http_body::Body for ChannelBody {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            self.0.poll_recv(cx).map(|data| data.map(|data| Ok(Frame::data(data))))
+        }
+    }
+
+    /// Lets spawned tasks run until they are blocked.
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A service that records the metrics it receives in `seen`, then handles the request by
+    /// running `handle` on it.
+    fn recording<F, Fut>(
+        seen: &Arc<Mutex<Option<RequestMetrics>>>,
+        handle: F,
+    ) -> impl Service<
+        http::Request<RequestBody>,
+        Response = http::Response<Full<Bytes>>,
+        Error = Infallible,
+        Future = impl Send,
+    > + Send
+    where
+        F: Fn(http::Request<RequestBody>) -> Fut + Clone + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let seen = seen.clone();
+        service_fn(move |mut req: http::Request<RequestBody>| {
+            let seen = seen.clone();
+            req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
+            let handle = handle.clone();
+            async move {
+                handle(req).await;
+                ok()
+            }
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_read_duration_counts_waits_for_body_data() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "ab");
+            // Handling the request after reading it is not waiting for its body.
+            tokio::time::advance(Duration::from_secs(1)).await;
+        });
+        let (data, rx) = tokio::sync::mpsc::channel(1);
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let request = tokio::spawn(svc.oneshot(http::Request::new(ChannelBody(rx))));
+        settle().await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        data.send(Bytes::from_static(b"a")).await.unwrap();
+        settle().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        data.send(Bytes::from_static(b"b")).await.unwrap();
+        drop(data);
+        let response = request.await.unwrap().unwrap();
+        response.into_body().collect().await.unwrap();
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_read_duration(), Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_read_duration_counts_a_wait_abandoned_by_dropping_the_body() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            let read = tokio::time::timeout(Duration::from_secs(2), req.into_body().collect());
+            assert!(read.await.is_err(), "no data arrives");
+        });
+        let (_data, rx) = tokio::sync::mpsc::channel(1);
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let response = svc.oneshot(http::Request::new(ChannelBody(rx))).await.unwrap();
+        response.into_body().collect().await.unwrap();
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_read_duration(), Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_read_duration_counts_reads_of_a_body_replayed_after_a_prefix() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            // Middleware inspects the body's first frame, then forwards the full body.
+            let (parts, mut body) = req.into_parts();
+            let prefix = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let req = http::Request::from_parts(parts, RequestBody::prefixed(prefix, None, body));
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "ab");
+        });
+        let (data, rx) = tokio::sync::mpsc::channel(1);
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let request = tokio::spawn(svc.oneshot(http::Request::new(ChannelBody(rx))));
+        settle().await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        data.send(Bytes::from_static(b"a")).await.unwrap();
+        settle().await;
+        tokio::time::advance(Duration::from_secs(4)).await;
+        data.send(Bytes::from_static(b"b")).await.unwrap();
+        drop(data);
+        let response = request.await.unwrap().unwrap();
+        response.into_body().collect().await.unwrap();
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_read_duration(), Duration::from_secs(7));
+    }
+
+    #[tokio::test]
+    async fn accepts_a_request_body_that_is_not_sync() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "data");
+        });
+        let svc = MetricsService::new::<TestService>(inner, true);
+        // `UnsyncBoxBody` is `Send` but not `Sync`.
+        let body = crate::body::to_boxed("data");
+        let response = svc.oneshot(http::Request::new(body)).await.unwrap();
+        response.into_body().collect().await.unwrap();
+        assert!(seen.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn response_send_duration_is_none_without_a_response() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |_req| std::future::pending());
+        let mut svc = MetricsService::new::<TestService>(inner, true);
+        let future = ServiceExt::<http::Request<RequestBody>>::ready(&mut svc)
+            .await
+            .unwrap()
+            .call(http::Request::new(RequestBody::empty()));
+        drop(future);
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.response_send_duration(), None);
     }
 
     #[tokio::test]
@@ -331,14 +501,14 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let inner = {
             let seen = seen.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 async { ok() }
             })
         };
         let response = MetricsService::new::<TestService>(inner, true)
-            .oneshot(http::Request::new(()))
+            .oneshot(http::Request::new(RequestBody::empty()))
             .await
             .unwrap();
         drop(response);
@@ -360,7 +530,7 @@ mod tests {
         let response = Arc::new(Mutex::new(Some(response)));
         let inner = {
             let seen = seen.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 let response = response.lock().unwrap().take().unwrap();
@@ -368,7 +538,7 @@ mod tests {
             })
         };
         let response = MetricsService::new::<TestService>(inner, true)
-            .oneshot(http::Request::new(()))
+            .oneshot(http::Request::new(RequestBody::empty()))
             .await
             .unwrap();
         assert!(
@@ -450,14 +620,14 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let inner = {
             let seen = seen.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 async { Err::<http::Response<Full<Bytes>>, _>("failed") }
             })
         };
         let result = MetricsService::new::<TestService>(inner, true)
-            .oneshot(http::Request::new(()))
+            .oneshot(http::Request::new(RequestBody::empty()))
             .await;
         assert!(result.is_err());
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
@@ -473,7 +643,7 @@ mod tests {
         use crate::protocol::{rest::router::RestRouter, rest_json_1::RestJson1};
         use crate::routing::{request_spec::*, RoutingService};
 
-        let route = service_fn(|_: http::Request<()>| async { ok() });
+        let route = service_fn(|_: http::Request<RequestBody>| async { ok() });
         let router = RestRouter::from_routes([(
             RequestSpec::from_parts(
                 http::Method::GET,
@@ -484,21 +654,21 @@ mod tests {
             route,
         )])
         .layer(tower::layer::layer_fn(|_route| {
-            service_fn(|_: http::Request<()>| async { ok() })
+            service_fn(|_: http::Request<RequestBody>| async { ok() })
         }));
         let routing = RoutingService::<_, RestJson1>::new(router);
 
         let seen = Arc::new(Mutex::new(None));
         let inner = {
             let seen = seen.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 routing.clone().oneshot(req)
             })
         };
         let response = MetricsService::new::<TestService>(inner, true)
-            .oneshot(http::Request::get(uri).body(()).unwrap())
+            .oneshot(http::Request::get(uri).body(RequestBody::empty()).unwrap())
             .await
             .unwrap();
         drop(response);
@@ -523,9 +693,9 @@ mod tests {
     fn counting_service(
         enabled: bool,
         log: &Arc<Mutex<Vec<(String, usize)>>>,
-    ) -> impl Service<http::Request<()>, Response = http::Response<BoxBody>, Error = Infallible> + Clone {
+    ) -> impl Service<http::Request<RequestBody>, Response = http::Response<BoxBody>, Error = Infallible> + Clone {
         let log = log.clone();
-        let inner = service_fn(move |mut req: http::Request<()>| {
+        let inner = service_fn(move |mut req: http::Request<RequestBody>| {
             let log = log.clone();
             let name = req.headers()["x-name"].to_str().unwrap().to_owned();
             req.on_finish(move |metrics| {
@@ -537,8 +707,11 @@ mod tests {
         MetricsService::new::<TestService>(inner, enabled)
     }
 
-    fn named(name: &str) -> http::Request<()> {
-        http::Request::builder().header("x-name", name).body(()).unwrap()
+    fn named(name: &str) -> http::Request<RequestBody> {
+        http::Request::builder()
+            .header("x-name", name)
+            .body(RequestBody::empty())
+            .unwrap()
     }
 
     #[tokio::test]
@@ -561,15 +734,15 @@ mod tests {
 
     /// Serves `request` through a `MetricsService` around `wrap(route)`, and returns the request ID
     /// its metrics report. The route registers an `on_finish` callback.
-    async fn reported_request_id<W, S>(request: http::Request<()>, wrap: W) -> Option<String>
+    async fn reported_request_id<W, S>(request: http::Request<RequestBody>, wrap: W) -> Option<String>
     where
-        W: FnOnce(BoxCloneService<http::Request<()>, http::Response<BoxBody>, Infallible>) -> S,
-        S: Service<http::Request<()>, Response = http::Response<BoxBody>, Error = Infallible>,
+        W: FnOnce(BoxCloneService<http::Request<RequestBody>, http::Response<BoxBody>, Infallible>) -> S,
+        S: Service<http::Request<RequestBody>, Response = http::Response<BoxBody>, Error = Infallible>,
     {
         let seen = Arc::new(Mutex::new(None));
         let route = {
             let seen = seen.clone();
-            BoxCloneService::new(service_fn(move |mut req: http::Request<()>| {
+            BoxCloneService::new(service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 async { ok().map(|response| response.map(crate::body::boxed)) }
@@ -586,7 +759,10 @@ mod tests {
 
     #[tokio::test]
     async fn requests_without_an_id_report_none() {
-        assert_eq!(reported_request_id(http::Request::new(()), |route| route).await, None);
+        assert_eq!(
+            reported_request_id(http::Request::new(RequestBody::empty()), |route| route).await,
+            None
+        );
     }
 
     #[cfg(feature = "request-id")]
@@ -598,14 +774,14 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let route = {
             let seen = seen.clone();
-            service_fn(move |mut req: http::Request<()>| {
+            service_fn(move |mut req: http::Request<RequestBody>| {
                 let seen = seen.clone();
                 req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
                 async { ok().map(|response| response.map(crate::body::boxed)) }
             })
         };
         let service = ServerRequestIdProviderLayer::new().layer(MetricsService::new::<TestService>(route, true));
-        drop(service.oneshot(http::Request::new(())).await.unwrap());
+        drop(service.oneshot(http::Request::new(RequestBody::empty())).await.unwrap());
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert!(metrics.request_id().is_some());
     }
@@ -616,7 +792,7 @@ mod tests {
         use crate::request::request_id::ServerRequestIdProviderLayer;
         use tower::Layer;
 
-        let reported = reported_request_id(http::Request::new(()), |route| {
+        let reported = reported_request_id(http::Request::new(RequestBody::empty()), |route| {
             ServerRequestIdProviderLayer::new().layer(route)
         })
         .await;
@@ -631,13 +807,13 @@ mod tests {
         let outer = {
             let log = log.clone();
             let mut metrics_service = Some(metrics_service);
-            tower::service_fn(move |mut req: http::Request<()>| {
+            tower::service_fn(move |mut req: http::Request<RequestBody>| {
                 let log = log.clone();
                 req.on_finish(move |metrics| log.lock().unwrap().push((99, metrics.is_some())));
                 metrics_service.take().expect("called once").oneshot(req)
             })
         };
-        let response = outer.oneshot(http::Request::new(())).await.unwrap();
+        let response = outer.oneshot(http::Request::new(RequestBody::empty())).await.unwrap();
         assert_eq!(logged(&log), [], "callbacks run once the request finishes");
         response.into_body().collect().await.unwrap();
         assert_eq!(
@@ -649,7 +825,7 @@ mod tests {
 
     /// Serves `request` through a `MetricsService` whose route registers callback `index`, and
     /// fully sends the response.
-    async fn serve_copy(log: &Log, index: usize, request: http::Request<()>) {
+    async fn serve_copy(log: &Log, index: usize, request: http::Request<RequestBody>) {
         let metrics_service = MetricsService::new::<TestService>(service(log, index + 1, ok), true);
         let response = metrics_service.oneshot(request).await.unwrap();
         response.into_body().collect().await.unwrap();
@@ -658,13 +834,13 @@ mod tests {
     #[tokio::test]
     async fn the_first_copy_of_a_request_to_reach_a_service_gets_the_early_callbacks() {
         let log = Log::default();
-        let mut first = http::Request::new(());
+        let mut first = http::Request::new(RequestBody::empty());
         first.on_finish({
             let log = log.clone();
             move |metrics| log.lock().unwrap().push((99, metrics.is_some()))
         });
         // A copy, as a retry or hedging layer around the service would make.
-        let mut second = http::Request::new(());
+        let mut second = http::Request::new(RequestBody::empty());
         *second.extensions_mut() = first.extensions().clone();
 
         serve_copy(&log, 0, first).await;

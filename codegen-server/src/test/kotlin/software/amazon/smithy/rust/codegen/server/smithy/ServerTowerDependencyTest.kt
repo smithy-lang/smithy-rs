@@ -188,7 +188,6 @@ internal class ServerTowerDependencyTest {
                                 assert_eq!(entries[0].values["smithy_server_service"], "Example");
                                 assert_eq!(entries[0].values["smithy_server_operation"], "Ping");
                                 assert_eq!(entries[0].values["smithy_server_http_status_code"], "200");
-                                assert!(entries[0].metrics.contains_key("smithy_server_operation_time"), "the operation ran");
                                 """,
                                 *scope,
                                 "Metrics" to context.runtimeConfig.smithyRuntimeCrate("smithy-http-server-metrics").toType(),
