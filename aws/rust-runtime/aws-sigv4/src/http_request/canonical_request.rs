@@ -293,13 +293,13 @@ impl CanonicalRequest<'_> {
             }
 
             if params.settings().payload_checksum_kind == PayloadChecksumKind::XAmzSha256 {
-                let header = HeaderValue::from_str(payload_hash)?;
+                let header = HeaderValue::from_bytes(payload_hash.as_bytes())?;
                 canonical_headers.insert(header::X_AMZ_CONTENT_SHA_256, header);
             }
 
             #[cfg(feature = "sigv4a")]
             if let Some(region_set) = params.region_set() {
-                let header = HeaderValue::from_str(region_set)?;
+                let header = HeaderValue::from_bytes(region_set.as_bytes())?;
                 canonical_headers.insert(sigv4a::header::X_AMZ_REGION_SET, header);
             }
         }
