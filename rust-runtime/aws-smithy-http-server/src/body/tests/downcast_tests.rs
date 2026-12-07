@@ -96,7 +96,7 @@ async fn wrapping_a_request_body_preserves_its_buffered_state_and_storage() {
     trailers.insert("checksum", http::HeaderValue::from_static("abc"));
     let original = Body::buffered(bytes.clone(), Some(trailers.clone()));
     let mut body = Body::new(original);
-    assert!(matches!(body.0, BodyInner::Buffered { tail: None, .. }));
+    assert!(matches!(body.inner, BodyInner::Buffered { tail: None, .. }));
     assert_eq!(body.buffered_content().unwrap().as_ptr(), bytes.as_ptr());
     assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), bytes);
     assert_eq!(body.frame().await.unwrap().unwrap().into_trailers().unwrap(), trailers);
@@ -111,7 +111,7 @@ async fn wrapping_a_partially_buffered_request_body_preserves_its_tail() {
         Body::from_bytes(Bytes::from_static(b"tail")),
     );
     let body = Body::new(original);
-    assert!(matches!(body.0, BodyInner::Buffered { tail: Some(_), .. }));
+    assert!(matches!(body.inner, BodyInner::Buffered { tail: Some(_), .. }));
     assert!(body.buffered_content().is_none());
     assert_eq!(body.collect().await.unwrap().to_bytes(), "prefixtail");
 }
@@ -145,9 +145,9 @@ async fn wrapping_the_hyper_transport_body_keeps_it_unerased() {
         .unwrap();
     let incoming = receiver.await.unwrap();
     let original = Body::new(incoming);
-    assert!(matches!(original.0, BodyInner::Hyper(_)));
+    assert!(matches!(original.inner, BodyInner::Hyper(_)));
     let body = Body::new(original);
-    assert!(matches!(body.0, BodyInner::Hyper(_)));
+    assert!(matches!(body.inner, BodyInner::Hyper(_)));
     assert_eq!(body.collect().await.unwrap().to_bytes(), "transport");
     task.abort();
 }
@@ -156,7 +156,7 @@ async fn wrapping_the_hyper_transport_body_keeps_it_unerased() {
 async fn wrapping_another_body_type_uses_the_boxed_fallback() {
     let bytes = Bytes::from_static(b"other source");
     let body = Body::new(Full::new(bytes.clone()));
-    assert!(matches!(body.0, BodyInner::Boxed(_)));
+    assert!(matches!(body.inner, BodyInner::Boxed(_)));
     assert_eq!(body.collect().await.unwrap().to_bytes(), bytes);
 }
 

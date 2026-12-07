@@ -32,7 +32,7 @@ use crate::{
 };
 
 use super::{OperationShape, SchemaOperationShape, StreamingOperationShape};
-use crate::metrics::{Fault, MetricsState, ModeledOutcome, OperationGuard, SuccessOutcome};
+use crate::metrics::{Fault, MetricsState, ModeledOutcome, SuccessOutcome};
 use aws_smithy_schema::serde::SerializableStruct;
 use aws_smithy_types::body::SdkBody;
 
@@ -248,10 +248,7 @@ where
                     }
                 }
             };
-            let result = {
-                let _exec_guard = metrics.as_ref().map(MetricsState::start_operation);
-                service.oneshot((input, extractors)).await
-            };
+            let result = service.oneshot((input, extractors)).await;
             match result {
                 Ok(output) => {
                     let mut response = protocol.serialize_response(operation.output(), &output);
@@ -422,10 +419,7 @@ where
                     return Ok(protocol.serialize_rejection(err));
                 }
             };
-            let result = {
-                let _exec_guard = metrics.as_ref().map(MetricsState::start_operation);
-                service.oneshot((input, extractors)).await
-            };
+            let result = service.oneshot((input, extractors)).await;
             match result {
                 Ok(output) => {
                     let mut response = Op::serialize_streaming_output(output, protocol);
@@ -680,8 +674,6 @@ pin_project! {
         service: Option<S>,
         // The request's metrics state, if standard metrics are being collected.
         metrics: Option<MetricsState>,
-        // Ends the inner service's execution, for standard metrics, when dropped.
-        exec_guard: Option<OperationGuard>,
         #[pin]
         inner: InnerAlias<Input, Protocol, B, S>,
         request_body_read_timeout: Option<RequestBodyReadTimeoutState>,
@@ -727,13 +719,11 @@ where
                     };
                     *this.request_body_read_timeout = None;
                     match result {
-                        Ok(ok) => {
-                            *this.exec_guard = this.metrics.as_ref().map(MetricsState::start_operation);
-                            this.service
-                                .take()
-                                .expect("futures cannot be polled after completion")
-                                .oneshot(ok)
-                        }
+                        Ok(ok) => this
+                            .service
+                            .take()
+                            .expect("futures cannot be polled after completion")
+                            .oneshot(ok),
                         Err(err) => {
                             // The error may arise either from a `FromRequest` failure for any user-defined
                             // handler's additional input parameters, or from a de-serialization failure
@@ -745,7 +735,6 @@ where
                 }
                 InnerProj::Inner { call } => {
                     let result = ready!(call.poll(cx));
-                    *this.exec_guard = None;
                     let output = match result {
                         Ok(ok) => {
                             let mut response = ok.into_response();
@@ -804,7 +793,6 @@ where
         UpgradeFuture {
             service: Some(service),
             metrics: crate::metrics::collecting(&req),
-            exec_guard: None,
             inner: Inner::FromRequest {
                 inner: <Input as FromRequest<P, B>>::from_request(req),
             },

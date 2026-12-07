@@ -80,7 +80,7 @@ let app = PokemonService::builder(config)
   /* ... */
   .build()
   .unwrap();
-# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = app;
+# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = app;
 ```
 
 <!-- TODO: Link to it when the logging module is no longer `#[doc(hidden)]` -->

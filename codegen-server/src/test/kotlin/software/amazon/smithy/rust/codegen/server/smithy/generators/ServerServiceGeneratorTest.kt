@@ -328,9 +328,16 @@ internal class ServerServiceGeneratorTest {
                     "Tower" to ServerCargoDependency.tower(codegenContext).toType(),
                     "Routing" to
                         writable {
+                            // `MetricsService` converts request bodies to `RequestBody` before routing.
+                            val route =
+                                if (codegenContext.supportsStandardMetrics) {
+                                    "#{Server}::routing::Route<#{Server}::body::RequestBody>"
+                                } else {
+                                    "#{Server}::routing::Route"
+                                }
                             val routing =
                                 "#{Server}::routing::RoutingService<" +
-                                    "#{Server}::protocol::rest::router::RestRouter<#{Server}::routing::Route>, " +
+                                    "#{Server}::protocol::rest::router::RestRouter<$route>, " +
                                     "#{Server}::protocol::rest_json_1::RestJson1>"
                             rustTemplate(
                                 if (codegenContext.supportsStandardMetrics) "#{Server}::metrics::MetricsService<$routing>" else routing,

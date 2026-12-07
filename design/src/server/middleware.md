@@ -163,7 +163,7 @@ let app = PokemonService::builder(config)
     /* ... */
     .build()
     .unwrap();
-# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = app;
+# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = app;
 
 // Construct `TimeoutLayer`.
 let timeout_layer = TimeoutLayer::new(Duration::from_secs(3));
@@ -204,7 +204,7 @@ let app = PokemonService::builder(config)
     /* ... */
     .build()
     .unwrap();
-# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = app;
+# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = app;
 ```
 
 Note that requests pass through this middleware immediately _after_ routing succeeds and therefore will _not_ be encountered if routing fails. This means that the [TraceLayer](https://docs.rs/tower-http/latest/tower_http/trace/struct.TraceLayer.html) in the example above does _not_ provide logs unless routing has completed. This contrasts to [middleware A](#a-outer-middleware), which _all_ requests/responses pass through when entering/leaving the service.
@@ -249,7 +249,7 @@ let app = PokemonService::builder(config)
     /* ... */
     .build()
     .unwrap();
-# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = app;
+# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = app;
 ```
 
 This middleware transforms the operations HTTP requests and responses.
@@ -291,7 +291,7 @@ let app = PokemonService::builder(config)
     /* ... */
     .build()
     .unwrap();
-# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = app;
+# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = app;
 ```
 
 In contrast to [position C](#c-operation-specific-http-middleware), this middleware transforms the operations modelled inputs to modelled outputs.
@@ -418,7 +418,7 @@ let app /* : PokemonService<Route<B>> */ = PokemonService::builder(config)
     /* ... */
     .build()
     .unwrap();
-# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route>, RestJson1>>>  = app;
+# let app: PokemonService<MetricsService<RoutingService<RestRouter<Route<aws_smithy_http_server::body::RequestBody>>, RestJson1>>>  = app;
 ```
 
 The custom `print` method hides the details of the `Plugin` trait from the average consumer.

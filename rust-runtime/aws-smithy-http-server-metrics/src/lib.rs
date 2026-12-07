@@ -164,8 +164,8 @@
 //! When standard metrics are enabled, each entry contains the following default metrics, unless
 //! they have been disabled in the [`MetricsLayerBuilder`] configuration.
 //! Their names are inflected according to the entry's `rename_all`: with `rename_all =
-//! "PascalCase"`, for example, `smithy_server_operation_time` is published as
-//! `SmithyServerOperationTime`.
+//! "PascalCase"`, for example, `smithy_server_outstanding_requests` is published as
+//! `SmithyServerOutstandingRequests`.
 //!
 //! The `smithy_server_` prefix, in any inflection, is reserved for default metrics, including ones
 //! added in future versions. Don't use it for the names of your own metrics.
@@ -181,7 +181,8 @@
 //! | `smithy_server_success` | Whether the request succeeded |
 //! | `smithy_server_client_error` | Whether the request failed because of the client |
 //! | `smithy_server_server_error` | Whether the request failed because of the server |
-//! | `smithy_server_operation_time` | Time spent executing the operation's handler and any model plugins; absent if they did not execute |
+//! | `smithy_server_total_time` | Time from when the request reached the Smithy service until its response was fully sent |
+//! | `smithy_server_processing_time` | `smithy_server_total_time`, minus the time spent waiting for the request body to arrive and sending the response |
 //!
 //! `smithy_server_http_status_code`, `smithy_server_success`, `smithy_server_client_error` and
 //! `smithy_server_server_error` are absent if the service produced no response. Requests are
