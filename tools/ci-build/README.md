@@ -17,7 +17,7 @@ There are three spaces you need to conceptualize for testing this locally:
   this is equivalent to the GitHub Actions working directory.
 - **Action space:** Temporary directory maintained by `ci-action` where the CI checks actually run.
 
-To create the starting space, do the following:
+To create the starting space, run the following commands:
 
 ```bash
 cd /path/to/my/starting-space
