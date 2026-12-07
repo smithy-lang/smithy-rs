@@ -287,7 +287,7 @@ impl CanonicalRequest<'_> {
             Self::insert_date_header(&mut canonical_headers, date_time);
 
             if let Some(security_token) = creds.session_token() {
-                let mut sec_header = HeaderValue::from_str(security_token)?;
+                let mut sec_header = HeaderValue::from_bytes(security_token.as_bytes())?;
                 sec_header.set_sensitive(true);
                 canonical_headers.insert(token_header_name, sec_header);
             }
@@ -576,7 +576,7 @@ fn trim_all(text: &str) -> Cow<'_, str> {
 /// Will ensure that the underlying bytes are valid UTF-8.
 fn normalize_header_value(header_value: &str) -> Result<HeaderValue, CanonicalRequestError> {
     let trimmed_value = trim_all(header_value);
-    HeaderValue::from_str(&trimmed_value).map_err(CanonicalRequestError::from)
+    HeaderValue::from_bytes(trimmed_value.as_bytes()).map_err(CanonicalRequestError::from)
 }
 
 #[inline]
@@ -1197,7 +1197,7 @@ mod tests {
 
         #[test]
         fn test_normalize_header_value_works_on_valid_header_value(v in (".*")) {
-            assert_eq!(normalize_header_value(&v).is_ok(), HeaderValue::from_str(&v).is_ok());
+            assert_eq!(normalize_header_value(&v).is_ok(), HeaderValue::from_bytes(v.as_bytes()).is_ok());
         }
 
         #[test]
