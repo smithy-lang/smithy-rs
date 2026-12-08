@@ -414,7 +414,7 @@ dependencies = [
  "bytes-utils",
  "crc-fast",
  "hex",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "md-5 0.11.0",
@@ -437,7 +437,7 @@ dependencies = [
  "bytes-utils",
  "flate2",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "pin-project-lite",
@@ -488,7 +488,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "percent-encoding",
  "pin-project-lite",
@@ -508,7 +508,7 @@ dependencies = [
  "bytes-utils",
  "futures-core",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -532,7 +532,7 @@ dependencies = [
  "h2 0.3.27",
  "h2 0.4.20",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-server"
-version = "0.69.1"
+version = "0.69.2"
 dependencies = [
  "aws-smithy-cbor 0.64.3",
  "aws-smithy-eventstream",
@@ -610,7 +610,7 @@ dependencies = [
  "criterion 0.8.2",
  "form_urlencoded",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -639,14 +639,14 @@ name = "aws-smithy-http-server-metrics"
 version = "0.4.1"
 dependencies = [
  "aws-smithy-http-server 0.65.10",
- "aws-smithy-http-server 0.69.1",
+ "aws-smithy-http-server 0.69.2",
  "aws-smithy-http-server-metrics-macro",
  "aws-smithy-legacy-http-server",
  "aws-smithy-schema 1.3.0",
  "bytes",
  "futures",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -767,7 +767,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "hyper 0.14.32",
  "percent-encoding",
@@ -817,7 +817,7 @@ dependencies = [
  "aws-smithy-runtime",
  "aws-smithy-runtime-api 1.22.2",
  "aws-smithy-types 1.10.0",
- "http 1.5.0",
+ "http 1.6.0",
  "tokio",
 ]
 
@@ -857,7 +857,7 @@ dependencies = [
  "cbor-diag",
  "ciborium",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "pretty_assertions",
  "regex-lite",
  "roxmltree",
@@ -893,7 +893,7 @@ dependencies = [
  "fastrand 2.5.0",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -917,7 +917,7 @@ dependencies = [
  "aws-smithy-types 1.9.1",
  "bytes",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "pin-project-lite",
  "tokio",
  "tracing",
@@ -932,7 +932,7 @@ dependencies = [
  "aws-smithy-types 1.10.0",
  "bytes",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "pin-project-lite",
  "proptest",
  "tokio",
@@ -968,7 +968,7 @@ checksum = "7442cb268338f0eb8278140a107c046756aa01093d8ef5e99628d34ae09c94f5"
 dependencies = [
  "aws-smithy-runtime-api 1.19.2",
  "aws-smithy-types 1.9.1",
- "http 1.5.0",
+ "http 1.6.0",
 ]
 
 [[package]]
@@ -977,7 +977,7 @@ version = "1.3.0"
 dependencies = [
  "aws-smithy-runtime-api 1.22.2",
  "aws-smithy-types 1.10.0",
- "http 1.5.0",
+ "http 1.6.0",
 ]
 
 [[package]]
@@ -991,7 +991,7 @@ dependencies = [
  "bytes-utils",
  "futures-core",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -1018,7 +1018,7 @@ dependencies = [
  "criterion 0.8.2",
  "futures-core",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -1110,7 +1110,7 @@ checksum = "4e330109825f18d3456c636be055b59f737ef880820918a78d4ca08df1f7d027"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-serde 2.1.1",
  "query_map",
@@ -2339,7 +2339,7 @@ dependencies = [
  "fnv",
  "futures-core",
  "futures-sink",
- "http 1.5.0",
+ "http 1.6.0",
  "indexmap 2.14.2",
  "slab",
  "tokio",
@@ -2500,9 +2500,9 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -2526,7 +2526,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
 dependencies = [
  "bytes",
- "http 1.5.0",
+ "http 1.6.0",
 ]
 
 [[package]]
@@ -2537,7 +2537,7 @@ checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
 dependencies = [
  "bytes",
  "futures-core",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "pin-project-lite",
 ]
@@ -2564,7 +2564,7 @@ version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0f056c8559e3757392c8d091e796416e4649d8e49e88b8d76df6c002f05027fd"
 dependencies = [
- "http 1.5.0",
+ "http 1.6.0",
  "serde",
 ]
 
@@ -2624,7 +2624,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "h2 0.4.20",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "httparse",
  "httpdate",
@@ -2657,7 +2657,7 @@ version = "0.27.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
 dependencies = [
- "http 1.5.0",
+ "http 1.6.0",
  "hyper 1.12.0",
  "hyper-util",
  "rustls 0.23.46",
@@ -2677,7 +2677,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "httparse",
  "hyper 1.12.0",
@@ -2858,7 +2858,7 @@ dependencies = [
  "fastrand 2.5.0",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -3135,7 +3135,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -3184,7 +3184,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body-util",
  "http-serde 2.1.1",
  "hyper 1.12.0",
@@ -3220,7 +3220,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -4650,7 +4650,7 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f48b9922eed6521a7f9d5b444bcc36a5df988161b67579112cc5377ca021ed78"
 dependencies = [
- "http 1.5.0",
+ "http 1.6.0",
  "hyper 1.12.0",
  "hyper-util",
  "s2n-tls",
@@ -5461,7 +5461,7 @@ checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "pin-project-lite",
  "tokio",
@@ -6058,7 +6058,7 @@ dependencies = [
  "async-task",
  "bytes",
  "futures-lite 1.13.0",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "itoa",

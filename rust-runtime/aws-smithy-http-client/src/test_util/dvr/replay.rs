@@ -399,7 +399,8 @@ impl HttpConnector for ReplayingClient {
                         let mut builder = http_1x::Response::builder().status(response.status);
                         for (name, values) in response.headers {
                             for value in values {
-                                builder = builder.header(&name, &value);
+                                // Bytes for the reason given in `From<&Request> for http_1x::Request`.
+                                builder = builder.header(&name, value.as_bytes());
                             }
                         }
                         tokio::spawn(async move {

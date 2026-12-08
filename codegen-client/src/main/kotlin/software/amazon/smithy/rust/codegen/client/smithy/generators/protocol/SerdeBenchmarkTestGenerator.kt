@@ -178,8 +178,9 @@ class SerdeBenchmarkTestGenerator(
             "MediaType" to protocolTestHelper("MediaType"),
             "inject_protocol_de" to protocolConfigBagSetup("cfg", namespaceMode),
         )
+        // Bytes for the reason given in `ClientProtocolTestGenerator`.
         testCase.headers.forEach { (key, value) ->
-            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()})")
+            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()}.as_bytes())")
         }
         rustTemplate(
             """
@@ -322,8 +323,9 @@ class SerdeBenchmarkTestGenerator(
             "MediaType" to protocolTestHelper("MediaType"),
             "inject_protocol_de" to protocolConfigBagSetup("cfg", namespaceMode),
         )
+        // Bytes for the reason given in `ClientProtocolTestGenerator`.
         testCase.headers.forEach { (key, value) ->
-            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()})")
+            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()}.as_bytes())")
         }
         rustTemplate(
             """
