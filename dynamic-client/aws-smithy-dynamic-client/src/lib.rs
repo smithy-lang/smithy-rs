@@ -22,6 +22,7 @@
 mod auth;
 pub mod call;
 pub mod client;
+mod compression;
 pub mod config;
 mod endpoint;
 // The functions of the endpoint rules standard library and the AWS library, as generated clients
@@ -29,6 +30,7 @@ mod endpoint;
 #[allow(dead_code, rust_2018_idioms)]
 mod endpoint_lib;
 pub mod error;
+mod idempotency;
 mod protocol;
 mod serde;
 

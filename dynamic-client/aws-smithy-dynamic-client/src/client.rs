@@ -244,7 +244,7 @@ const AWS_API_SERVICE: ShapeId = ShapeId::from_static("aws.api#service");
 
 // Returns the `sdkId` of the service's `aws.api#service` trait, or the service's shape name when
 // the trait is absent. Generated clients use the same service name.
-fn sdk_id(service: &ServiceView<'_>) -> String {
+pub(crate) fn sdk_id(service: &ServiceView<'_>) -> String {
     modeled_sdk_id(service)
         .unwrap_or(service.id().name())
         .to_owned()

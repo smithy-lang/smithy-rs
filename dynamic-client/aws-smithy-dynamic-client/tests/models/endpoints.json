@@ -492,6 +492,9 @@
             "operations": [
                 {
                     "target": "smithy.example#GetGauge"
+                },
+                {
+                    "target": "smithy.example#UploadGauge"
                 }
             ],
             "traits": {
@@ -690,6 +693,30 @@
                         }
                     ]
                 }
+            }
+        },
+        "smithy.example#UploadGauge": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#UploadGaugeInput"
+            },
+            "traits": {
+                "smithy.api#requestCompression": {
+                    "encodings": [
+                        "gzip"
+                    ]
+                }
+            }
+        },
+        "smithy.example#UploadGaugeInput": {
+            "type": "structure",
+            "members": {
+                "data": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
             }
         }
     }

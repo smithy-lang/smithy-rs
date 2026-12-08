@@ -1,0 +1,244 @@
+/*
+ * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+use super::*;
+use crate::config::{BehaviorVersion, Config};
+use crate::error::{InputError, InputErrorKind, OperationNotFound};
+use aws_smithy_async::test_util::instant_time_and_sleep;
+use aws_smithy_http_client::test_util::{
+    capture_request, infallible_client_fn, CaptureRequestReceiver,
+};
+use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
+use aws_smithy_runtime_api::client::result::SdkError;
+use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
+use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
+use aws_smithy_types::body::SdkBody;
+use aws_smithy_types::error::metadata::ProvideErrorMetadata;
+use aws_smithy_types::{Document, Number};
+use std::error::Error;
+use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
+
+mod aws_sdk;
+mod compression;
+mod config_override;
+mod errors;
+mod idempotency;
+mod input;
+mod operation_plugin;
+mod retries;
+mod struct_value;
+
+// Returns a client for the Sprockets test model. The HTTP client captures the request and
+// returns one response.
+fn client(status: u16, body: &'static str) -> (DynamicClient, CaptureRequestReceiver) {
+    let response = http_1x::Response::builder()
+        .status(status)
+        .body(SdkBody::from(body))
+        .unwrap();
+    let (http_client, request) = capture_request(Some(response));
+    let client = client_with(Config::builder().http_client(http_client));
+    (client, request)
+}
+
+// Returns a client for the Sprockets test model, with `config` layered over the test
+// config. The test config has an HTTP client that returns `{"id":"1"}` to every request.
+fn client_with(config: crate::config::Builder) -> DynamicClient {
+    let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
+    let http_client = infallible_client_fn(|_| {
+        http_1x::Response::builder()
+            .status(200)
+            .body(SdkBody::from(r#"{"id":"1"}"#))
+            .unwrap()
+    });
+    // TODO(dynamic-client): Remove this plugin once the endpoint comes from the model.
+    let endpoint = StaticRuntimePlugin::new().with_runtime_components(
+        RuntimeComponentsBuilder::new("TestEndpoint")
+            .with_endpoint_resolver(Some(StaticUriEndpointResolver::uri("https://example.com"))),
+    );
+    DynamicClient::builder()
+        .model_file(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/sprockets.json"))
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .sleep_impl(sleep)
+                .runtime_plugin(endpoint),
+        )
+        .config(config)
+        .build()
+        .unwrap()
+}
+
+fn sprocket(id: &str) -> Document {
+    Document::Object([("id".to_owned(), Document::String(id.to_owned()))].into())
+}
+
+fn object<const N: usize>(members: [(&str, Document); N]) -> Document {
+    Document::Object(
+        members
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_call_with_no_input_returns_the_output_members() {
+    let (client, request) = client(200, r#"{"id":"1"}"#);
+    let output = client.call("CreateSprocket").send().await.unwrap();
+    assert_eq!(&sprocket("1"), output.members());
+    let request = request.expect_request();
+    assert_eq!(
+        Some("Sprockets.CreateSprocket"),
+        request.headers().get("x-amz-target")
+    );
+    assert_eq!(Some(&b"{}"[..]), request.body().bytes());
+}
+
+#[tokio::test]
+async fn a_call_sends_the_input_members() {
+    let (client, request) = client(200, r#"{"id":"1"}"#);
+    let output = client
+        .call("GetSprocket")
+        .input(sprocket("1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sprocket("1"), output.into_members());
+    let request = request.expect_request();
+    assert_eq!(Some(&br#"{"id":"1"}"#[..]), request.body().bytes());
+}
+
+#[tokio::test]
+async fn a_call_to_an_unknown_operation_fails_and_sends_nothing() {
+    let (client, request) = client(200, "{}");
+    let err = client.call("DeleteSprocket").send().await.unwrap_err();
+    assert!(matches!(err, SdkError::ConstructionFailure(_)), "{err:?}");
+    let source = err.source().expect("the error has a source");
+    let not_found = source
+        .downcast_ref::<OperationNotFound>()
+        .expect("the source is `OperationNotFound`");
+    assert_eq!("DeleteSprocket", not_found.operation());
+    assert_eq!("smithy.example#Sprockets", not_found.service().as_str());
+    request.expect_no_request();
+}
+
+#[tokio::test]
+async fn an_input_of_the_wrong_type_fails_and_sends_nothing() {
+    let (client, request) = client(200, "{}");
+    let input = Document::Object([("id".to_owned(), Document::Number(Number::PosInt(1)))].into());
+    let err = client
+        .call("GetSprocket")
+        .input(input)
+        .send()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SdkError::ConstructionFailure(_)), "{err:?}");
+    let source = err.source().expect("the error has a source");
+    let input_error = source
+        .downcast_ref::<InputError>()
+        .expect("the source is `InputError`");
+    assert_eq!("/id", input_error.path());
+    assert_eq!(&InputErrorKind::WrongType, input_error.kind());
+    request.expect_no_request();
+}
+
+#[tokio::test]
+async fn an_error_response_keeps_its_code_and_message() {
+    let (client, _request) = client(
+        400,
+        r#"{"__type":"smithy.example#InvalidSprocketId","message":"bad id"}"#,
+    );
+    let err = client
+        .call("GetSprocket")
+        .input(sprocket("?"))
+        .send()
+        .await
+        .unwrap_err();
+    let err = err
+        .as_service_error()
+        .expect("the response is a service error");
+    assert_eq!(Some("InvalidSprocketId"), err.code());
+    assert_eq!(Some("bad id"), err.message());
+}
+
+#[tokio::test]
+async fn missing_required_members_get_zero_values() {
+    let (client, _request) = client(200, "{}");
+    let output = client.call("DescribeSprocket").send().await.unwrap();
+    let unset = || Document::String("no value was set".to_owned());
+    let expected = object([
+        ("name", Document::String(String::new())),
+        ("color", unset()),
+        ("legacyColor", unset()),
+        ("count", Document::Number(Number::PosInt(0))),
+        ("weight", Document::Number(Number::Float(0.0))),
+        ("active", Document::Bool(false)),
+        ("tags", Document::Array(Vec::new())),
+        ("labels", object([])),
+        ("extra", Document::Null),
+        ("owner", object([("id", Document::String(String::new()))])),
+        ("size", Document::Number(Number::PosInt(7))),
+    ]);
+    assert_eq!(&expected, output.members());
+}
+
+#[tokio::test]
+async fn a_present_nested_structure_gets_its_required_members() {
+    let (client, _request) = client(200, r#"{"owner":{"email":"a@b.c"}}"#);
+    let output = client.call("DescribeSprocket").send().await.unwrap();
+    let owner = object([
+        ("id", Document::String(String::new())),
+        ("email", Document::String("a@b.c".to_owned())),
+    ]);
+    let members = output.members().as_object().unwrap();
+    assert_eq!(Some(&owner), members.get("owner"));
+    assert_eq!(None, members.get("note"));
+}
+
+#[tokio::test]
+async fn the_output_has_its_http_bound_members() {
+    let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
+    let http_client = infallible_client_fn(|_| {
+        http_1x::Response::builder()
+            .status(200)
+            .header("x-color", "red")
+            .header("x-meta-size", "large")
+            .body(SdkBody::from(r#"{"name":"bolt"}"#))
+            .unwrap()
+    });
+    let endpoint = StaticRuntimePlugin::new().with_runtime_components(
+        RuntimeComponentsBuilder::new("TestEndpoint")
+            .with_endpoint_resolver(Some(StaticUriEndpointResolver::uri("https://example.com"))),
+    );
+    let client = DynamicClient::builder()
+        .model_file(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/widgets.json"))
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .sleep_impl(sleep)
+                .runtime_plugin(endpoint),
+        )
+        .build()
+        .unwrap();
+    let output = client
+        .call("GetWidget")
+        .input(object([("id", Document::String("w1".to_owned()))]))
+        .send()
+        .await
+        .unwrap();
+    let expected = object([
+        ("color", Document::String("red".to_owned())),
+        (
+            "meta",
+            object([("size", Document::String("large".to_owned()))]),
+        ),
+        ("status", Document::Number(Number::PosInt(200))),
+        ("name", Document::String("bolt".to_owned())),
+    ]);
+    assert_eq!(&expected, output.members());
+}

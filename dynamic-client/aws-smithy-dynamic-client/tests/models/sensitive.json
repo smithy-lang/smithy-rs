@@ -1,0 +1,122 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "smithy.example#Vaults": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetVault"
+                },
+                {
+                    "target": "smithy.example#OpenVault"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "smithy.example#GetVault": {
+            "type": "operation",
+            "output": {
+                "target": "smithy.example#GetVaultOutput"
+            }
+        },
+        "smithy.example#GetVaultOutput": {
+            "type": "structure",
+            "members": {
+                "code": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {},
+                "smithy.api#sensitive": {}
+            }
+        },
+        "smithy.example#OpenVault": {
+            "type": "operation",
+            "output": {
+                "target": "smithy.example#OpenVaultOutput"
+            },
+            "errors": [
+                {
+                    "target": "smithy.example#VaultLocked"
+                }
+            ]
+        },
+        "smithy.example#OpenVaultOutput": {
+            "type": "structure",
+            "members": {
+                "id": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "smithy.example#VaultLocked": {
+            "type": "structure",
+            "members": {
+                "code": {
+                    "target": "smithy.example#VaultCode"
+                }
+            },
+            "traits": {
+                "smithy.api#error": "client"
+            }
+        },
+        "smithy.example#Lockers": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#GetLocker"
+                }
+            ],
+            "errors": [
+                {
+                    "target": "smithy.example#LockerJammed"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "smithy.example#GetLocker": {
+            "type": "operation",
+            "output": {
+                "target": "smithy.example#GetLockerOutput"
+            }
+        },
+        "smithy.example#GetLockerOutput": {
+            "type": "structure",
+            "members": {
+                "id": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "smithy.example#LockerJammed": {
+            "type": "structure",
+            "members": {
+                "code": {
+                    "target": "smithy.example#VaultCode"
+                }
+            },
+            "traits": {
+                "smithy.api#error": "client"
+            }
+        },
+        "smithy.example#VaultCode": {
+            "type": "string",
+            "traits": {
+                "smithy.api#sensitive": {}
+            }
+        }
+    }
+}
