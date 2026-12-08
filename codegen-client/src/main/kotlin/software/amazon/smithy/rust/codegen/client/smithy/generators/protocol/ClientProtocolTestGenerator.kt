@@ -278,8 +278,9 @@ class ClientProtocolTestGenerator(
             "Response" to RT.smithyRuntimeApi(rc).resolve("http::Response"),
             "HttpResponseBuilder" to RT.HttpResponseBuilder1x,
         )
+        // Pass the value's bytes: since `http` 1.6.0, `HeaderValue`'s string conversions reject non-ASCII characters.
         testCase.headers.forEach { (key, value) ->
-            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()})")
+            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()}.as_bytes())")
         }
         rust(
             """
