@@ -76,7 +76,12 @@ impl CryptoMode {
 
             #[cfg(feature = "rustls-aws-lc-fips")]
             CryptoMode::AwsLcFips => {
-                let provider = with_mlkem1024(rustls::crypto::default_fips_provider());
+                let mut provider = rustls::crypto::default_fips_provider();
+                // Safeguard against panics if for some reason MLKEM1024 loses FIPS status (highly
+                // unlikely to happen in practice).
+                if rustls::crypto::aws_lc_rs::kx_group::MLKEM1024.fips() {
+                    provider = with_mlkem1024(provider);
+                }
                 assert!(
                     provider.fips(),
                     "FIPS was requested but the provider did not support FIPS"
