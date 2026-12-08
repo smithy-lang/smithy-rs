@@ -659,7 +659,9 @@ fn header_diagnostic(value: &str, sensitive: bool) -> String {
 }
 
 fn header_value(formatted: &str, sensitive: bool) -> Result<http::HeaderValue, SerdeError> {
-    http::HeaderValue::try_from(formatted).map_err(|err| {
+    // Not `HeaderValue::try_from(&str)`, which rejects non-ASCII characters since `http` 1.6.0.
+    // Converting the UTF-8 bytes accepts the same values as generated serializers.
+    http::HeaderValue::from_bytes(formatted.as_bytes()).map_err(|err| {
         SerdeError::custom(format!(
             "{} cannot be used as a header value: {err}",
             header_diagnostic(formatted, sensitive)
@@ -1262,6 +1264,53 @@ mod tests {
         assert!(body.contains("\"code\":202"));
         assert!(body.contains("\"hdr\":\"hval\""));
         assert!(body.contains("\"msg\":\"hello\""));
+    }
+
+    #[test]
+    fn non_ascii_header_values_are_serialized() {
+        struct HeaderValues(&'static str);
+        impl SerializableStruct for HeaderValues {
+            fn schema(&self) -> &Schema<'_> {
+                &OUT_SCHEMA
+            }
+
+            fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                let value = self.0;
+                s.write_string(&HDR_MEMBER, value)?;
+                s.write_map(&META_MEMBER, &|m: &mut dyn ShapeSerializer| {
+                    m.write_string(&META_MEMBER, "color")?;
+                    m.write_string(&META_MEMBER, value)
+                })
+            }
+        }
+
+        let codec = json_codec();
+        let split = serialize_response_parts(
+            &codec,
+            &OUT_SCHEMA,
+            &HeaderValues("café 😹"),
+            ResponseBindings::Rest,
+            ResponseValueKind::ModeledError,
+        )
+        .unwrap();
+        let headers: Vec<(String, &[u8])> = split
+            .headers
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.as_bytes()))
+            .collect();
+        assert!(headers.contains(&("x-hdr".to_string(), "café 😹".as_bytes())));
+        assert!(headers.contains(&("x-meta-color".to_string(), "café 😹".as_bytes())));
+
+        let Err(err) = serialize_response_parts(
+            &codec,
+            &OUT_SCHEMA,
+            &HeaderValues("a\nb"),
+            ResponseBindings::Rest,
+            ResponseValueKind::ModeledError,
+        ) else {
+            panic!("control characters are still rejected");
+        };
+        assert!(err.to_string().contains("cannot be used as a header value"), "{err}");
     }
 
     #[test]
