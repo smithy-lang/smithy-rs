@@ -10,10 +10,12 @@ import software.amazon.smithy.aws.traits.protocols.AwsJson1_1Trait
 import software.amazon.smithy.aws.traits.protocols.AwsQueryTrait
 import software.amazon.smithy.aws.traits.protocols.RestJson1Trait
 import software.amazon.smithy.aws.traits.protocols.RestXmlTrait
+import software.amazon.smithy.model.shapes.ServiceShape
 import software.amazon.smithy.model.shapes.ShapeId
 import software.amazon.smithy.model.traits.XmlNamespaceTrait
 import software.amazon.smithy.protocol.traits.Rpcv2CborTrait
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
+import software.amazon.smithy.rust.codegen.client.smithy.ClientRustSettings
 import software.amazon.smithy.rust.codegen.client.smithy.customize.ClientCodegenDecorator
 import software.amazon.smithy.rust.codegen.client.smithy.generators.ServiceRuntimePluginCustomization
 import software.amazon.smithy.rust.codegen.client.smithy.generators.ServiceRuntimePluginSection
@@ -37,7 +39,7 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
  *
  * The allowlist supports two dimensions:
  * - Protocol trait IDs: all services using a given protocol are allowed
- * - Service shape IDs: specific services are allowed regardless of protocol
+ * - Service namespaces: all services in these namespaces are allowed regardless of protocol
  *
  * During phased rollout, protocols/services can be added incrementally.
  * Once all protocols are listed, the allowlist can be removed entirely.
@@ -45,10 +47,24 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
 object SchemaSerdeAllowlist {
     /**
      * Protocols for which schema-based serde is the sole path (no fallback).
+     *
+     * rpcv2Cbor is deliberately not listed. Its services are enabled one namespace at a time in
+     * [allowedServiceNamespaces] instead. Downstream codegen decorators that add Coral inheritance
+     * support implement it, for rpcv2Cbor clients, only as customizations of the legacy CBOR
+     * serializers and parsers: `__type` discriminators on inheritance unions, and polymorphic
+     * operation inputs and outputs. Schema serde doesn't call those customizations, so enabling
+     * the whole protocol produced clients that compiled but used the wrong wire format.
+     *
+     * Before adding `Rpcv2CborTrait.ID` here, those decorators must override
+     * `ClientCodegenDecorator.requiresLegacySerde` so that models with inheritance or polymorphic
+     * operations stay on the legacy path, and that change must be released to them. Then the
+     * rpcv2Cbor namespaces below can be removed.
      */
     private val allowedProtocols: Set<ShapeId> =
         setOf(
+            AwsJson1_0Trait.ID,
             AwsJson1_1Trait.ID,
+            RestJson1Trait.ID,
         )
 
     /**
@@ -57,93 +73,21 @@ object SchemaSerdeAllowlist {
      * Keyed on namespace because AWS service shape names encode the API version and get bumped
      * in place (`AWSDnsV20130401` -> `AWSDnsV20130527`). One service per AWS model file.
      *
-     * We should uncomment the test namespaces as we enable protocols
+     * Test namespaces remain listed explicitly until their protocols are fully enabled.
      */
     private val allowedServiceNamespaces: Set<String> =
         setOf(
-            // awsJson1_0 phased rollout
-            "com.amazonaws.swf",
-            "com.amazonaws.opensearchserverless",
-            "com.amazonaws.proton",
-            "com.amazonaws.cloudcontrol",
-            "com.amazonaws.paymentcryptography",
-            "com.amazonaws.sfn",
-            "com.amazonaws.apprunner",
-            // Phase 5
-            "com.amazonaws.sqs",
-            "com.amazonaws.dynamodb",
-            // rpcv2Cbor phased rollout
+            // rpcv2Cbor phased rollout. See `allowedProtocols` for what has to happen before the
+            // whole protocol can be enabled.
             "com.amazonaws.marketplaceentitlementservice",
             "com.amazonaws.cloudwatch",
             // Phase 3
             "com.amazonaws.appstream",
             "com.amazonaws.pi",
             "com.amazonaws.translate",
-            // restJson1 phased rollout
-            "com.amazonaws.wisdom",
-            "com.amazonaws.cleanrooms",
-            "com.amazonaws.glacier",
-            "com.amazonaws.mediapackage",
-            "com.amazonaws.networkmanager",
-            "com.amazonaws.neptunegraph",
-            "com.amazonaws.securitylake",
-            "com.amazonaws.marketplacecatalog",
-            "com.amazonaws.iot",
-            "com.amazonaws.outposts",
-            "com.amazonaws.managedblockchainquery",
-            "com.amazonaws.mediaconnect",
-            "com.amazonaws.vpclattice",
-            "com.amazonaws.grafana",
-            "com.amazonaws.lexruntimev2",
-            "com.amazonaws.ivs",
-            "com.amazonaws.amp",
-            "com.amazonaws.schemas",
-            "com.amazonaws.connectcases",
-            "com.amazonaws.medialive",
-            "com.amazonaws.ram",
-            "com.amazonaws.accessanalyzer",
-            "com.amazonaws.signer",
-            "com.amazonaws.lexmodelsv2",
-            "com.amazonaws.imagebuilder",
-            "com.amazonaws.emrcontainers",
-            "com.amazonaws.mediaconvert",
-            "com.amazonaws.quicksight",
-            "com.amazonaws.pipes",
-            "com.amazonaws.drs",
-            "com.amazonaws.guardduty",
-            "com.amazonaws.inspector2",
-            "com.amazonaws.pinpoint",
-            "com.amazonaws.appsync",
-            "com.amazonaws.groundstation",
-            "com.amazonaws.resourcegroups",
-            "com.amazonaws.bedrockagent",
-            "com.amazonaws.transcribestreaming",
-            "com.amazonaws.bedrockagentruntime",
-            "com.amazonaws.ssooidc",
-            "com.amazonaws.connect",
-            "com.amazonaws.mq",
-            "com.amazonaws.amplify",
-            "com.amazonaws.fis",
-            "com.amazonaws.bedrock",
-            "com.amazonaws.appconfig",
-            "com.amazonaws.securityhub",
-            "com.amazonaws.account",
-            "com.amazonaws.batch",
-            "com.amazonaws.iotdataplane",
-            "com.amazonaws.appmesh",
-            "com.amazonaws.elasticsearchservice",
-            "com.amazonaws.greengrass",
-            "com.amazonaws.bedrockruntime",
-            "com.amazonaws.dsql",
-            "com.amazonaws.backup",
-            "com.amazonaws.codeguruprofiler",
-            "com.amazonaws.kafka",
-            "com.amazonaws.apigateway",
-            // Phase 5
-            "com.amazonaws.apigatewayv2",
-            "com.amazonaws.lambda",
-            "com.amazonaws.resourceexplorer2",
-            "com.amazonaws.eks",
+            // awsQuery phased rollout
+            // Phase 1
+            "com.amazonaws.cloudsearch",
             // restXml phased rollout
             // Phase 1
             "com.amazonaws.cloudfront",
@@ -153,40 +97,54 @@ object SchemaSerdeAllowlist {
             // Dedicated fixture namespace for the example client with runtime protocol selection.
             "smithy.rust.codegen.test.multiprotocol",
             // Test model namespaces, listed explicitly until protocols are fully enabled.
-            // restJson1
-            "aws.protocoltests.restjson",
-            "com.amazonaws.ebs",
-            "com.amazonaws.simple",
-            "com.amazonaws.bignumbers",
-            // awsJson1_0
-            "aws.protocoltests.json10",
+            // rpcv2Cbor
+            "smithy.protocoltests.rpcv2Cbor",
+            "aws.protocoltests.rpcv2cbor",
+            // awsQuery
+            "aws.protocoltests.query",
             // restXml
             "aws.protocoltests.restxml",
             "aws.protocoltests.restxml.xmlns",
             "aws.protocoltests.restxmlunwrapped",
-            // rpcv2Cbor
-            "smithy.protocoltests.rpcv2Cbor",
-            "aws.protocoltests.rpcv2cbor",
-            // Namespaces holding services on more than one protocol — uncommenting enables all
-            // of them, not just the one being rolled out:
-            "aws.protocoltests.misc",
-            "com.aws.example",
+            // Holds awsJson1_1 and awsJson1_0 services, which their protocol entries cover, and
+            // the restXml service `RequiredValueXml` in
+            // `codegen-client-test/model/error-correction-nullability-test.smithy`.
             "aws.protocoltests.json",
         )
 
     /**
      * Returns true if schema-based serde should be used exclusively (no fallback).
      *
-     * The `disableSchemaSerde` codegen setting overrides the allowlist in one direction only: a
-     * service can opt *out* of schema serde in its `smithy-build.json` even when its protocol is
-     * allowlisted, but it cannot opt in. See `ClientCodegenConfig.disableSchemaSerde`.
+     * Two things can override the allowlist, both in one direction only: they can turn schema
+     * serde *off* for a client whose protocol or namespace is allowlisted, but never turn it on.
+     * - The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`. See
+     *   `ClientCodegenConfig.disableSchemaSerde`.
+     * - A decorator whose `ClientCodegenDecorator.requiresLegacySerde` returns true, because it
+     *   customizes the legacy serializers or parsers and has no schema-serde equivalent.
+     *
+     * The setting and the allowlist are checked first, so decorators are only asked when their
+     * answer can change the result.
      */
     fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean =
-        !codegenContext.settings.codegenConfig.disableSchemaSerde &&
-            (
-                codegenContext.protocol in allowedProtocols ||
-                    codegenContext.serviceShape.id.namespace in allowedServiceNamespaces
-            )
+        allowsSchemaSerde(codegenContext.settings, codegenContext.serviceShape, codegenContext.protocol) &&
+            !codegenContext.rootDecorator.requiresLegacySerde(codegenContext)
+
+    /**
+     * Returns true if the `disableSchemaSerde` setting and the allowlist let a client use schema serde, for code
+     * that runs before the codegen context exists, such as a symbol provider. [protocol] is the protocol the client
+     * is generated for, or null when it isn't known.
+     *
+     * This doesn't ask decorators, because `ClientCodegenDecorator.requiresLegacySerde` needs a codegen context.
+     * A decorator can still keep the client on the legacy path, so code that has a codegen context should call
+     * [usesSchemaSerdeExclusively].
+     */
+    fun allowsSchemaSerde(
+        settings: ClientRustSettings,
+        serviceShape: ServiceShape,
+        protocol: ShapeId?,
+    ): Boolean =
+        !settings.codegenConfig.disableSchemaSerde &&
+            (protocol in allowedProtocols || serviceShape.id.namespace in allowedServiceNamespaces)
 
     /**
      * Returns true if schema-based serde is enabled for [protocol].
@@ -197,7 +155,8 @@ object SchemaSerdeAllowlist {
      * skipped otherwise, rather than being hard-disabled.
      *
      * This reports the allowlist state only; it does not account for the per-service
-     * `disableSchemaSerde` codegen setting, which needs a full codegen context to evaluate.
+     * `disableSchemaSerde` codegen setting or for decorators that override
+     * `ClientCodegenDecorator.requiresLegacySerde`, which need a full codegen context to evaluate.
      */
     fun isProtocolEnabled(protocol: ShapeId): Boolean = protocol in allowedProtocols
 }
@@ -216,7 +175,9 @@ class SchemaDecorator : ClientCodegenDecorator {
         baseCustomizations: List<StructureCustomization>,
     ): List<StructureCustomization> =
         if (SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)) {
-            baseCustomizations + SchemaStructureCustomization(codegenContext)
+            // `DocumentV2Decorator`, which the client plugin registers, gives the structures their `DocumentV2`
+            // companions under the same condition.
+            baseCustomizations + SchemaStructureCustomization(codegenContext, documentV2Companions = true)
         } else {
             baseCustomizations
         }

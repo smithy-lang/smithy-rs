@@ -21,6 +21,7 @@ import software.amazon.smithy.rust.codegen.client.smithy.generators.error.ErrorC
 import software.amazon.smithy.rust.codegen.core.rustlang.Writable
 import software.amazon.smithy.rust.codegen.core.smithy.customize.CombinedCoreCodegenDecorator
 import software.amazon.smithy.rust.codegen.core.smithy.customize.CoreCodegenDecorator
+import software.amazon.smithy.rust.codegen.core.smithy.generators.UnionCustomization
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.ProtocolMap
 import java.util.ServiceLoader
 import java.util.logging.Logger
@@ -59,6 +60,12 @@ interface ClientCodegenDecorator : CoreCodegenDecorator<ClientCodegenContext, Cl
         baseCustomizations: List<ErrorCustomization>,
     ): List<ErrorCustomization> = baseCustomizations
 
+    /** Hook to add client-only variants and methods to generated unions. */
+    fun unionCustomizations(
+        codegenContext: ClientCodegenContext,
+        baseCustomizations: List<UnionCustomization>,
+    ): List<UnionCustomization> = baseCustomizations
+
     fun protocols(
         serviceId: ShapeId,
         currentProtocols: ClientProtocolMap,
@@ -86,6 +93,26 @@ interface ClientCodegenDecorator : CoreCodegenDecorator<ClientCodegenContext, Cl
         codegenContext: ClientCodegenContext,
         baseCustomizations: List<ServiceRuntimePluginCustomization>,
     ): List<ServiceRuntimePluginCustomization> = baseCustomizations
+
+    /**
+     * Returns true if this decorator needs the client to use the legacy `protocol_serde`
+     * serializers and parsers instead of schema serde.
+     *
+     * Override this when the decorator customizes the legacy generators (for example through
+     * `StructuredDataSerializerGenerator`, `JsonSerializerCustomization`, or
+     * `CborParserCustomization`) and has no schema-serde equivalent. The schema path ignores
+     * those customizations, so without this the generated client would silently drop them.
+     *
+     * One-way: returning false leaves the decision to `SchemaSerdeAllowlist` and the
+     * `disableSchemaSerde` setting. Returning true for a client that wouldn't use schema serde
+     * anyway has no effect.
+     *
+     * `SchemaSerdeAllowlist.usesSchemaSerdeExclusively` calls this many times per build, so the
+     * result must be cheap to compute (cache any model scan) and must not depend on anything that
+     * changes during code generation. Implementations must not call
+     * `usesSchemaSerdeExclusively`, which would recurse.
+     */
+    fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean = false
 }
 
 /**
@@ -133,6 +160,14 @@ open class CombinedClientCodegenDecorator(decorators: List<ClientCodegenDecorato
             decorator.errorCustomizations(codegenContext, customizations)
         }
 
+    override fun unionCustomizations(
+        codegenContext: ClientCodegenContext,
+        baseCustomizations: List<UnionCustomization>,
+    ): List<UnionCustomization> =
+        combineCustomizations(baseCustomizations) { decorator, customizations ->
+            decorator.unionCustomizations(codegenContext, customizations)
+        }
+
     override fun protocols(
         serviceId: ShapeId,
         currentProtocols: ClientProtocolMap,
@@ -166,6 +201,11 @@ open class CombinedClientCodegenDecorator(decorators: List<ClientCodegenDecorato
     ): List<ServiceRuntimePluginCustomization> =
         combineCustomizations(baseCustomizations) { decorator, customizations ->
             decorator.serviceRuntimePluginCustomizations(codegenContext, customizations)
+        }
+
+    override fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean =
+        combineCustomizations(false) { decorator, required ->
+            required || decorator.requiresLegacySerde(codegenContext)
         }
 
     companion object {

@@ -174,7 +174,9 @@ class ProtocolTestGeneratorTest {
             body: "{\"value\": \"hey there!\"}",
             params: {"value": "hey there!"},
             bodyMediaType: "application/json",
-            headers: {"Content-Type": "application/x-amz-json-1.1"},
+            // The non-ASCII value checks that generated tests build headers from bytes,
+            // since `http` 1.6.0 rejects non-ASCII characters in a `&str` header value.
+            headers: {"Content-Type": "application/x-amz-json-1.1", "X-Meta": "héllo"},
             code: 200,
         }])
         operation SayHello {
