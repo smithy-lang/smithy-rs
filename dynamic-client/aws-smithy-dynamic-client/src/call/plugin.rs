@@ -53,6 +53,15 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     // Without `SensitiveOutput`, the orchestrator logs the whole response body at trace level.
     // As in generated clients, the walk looks at each shape that the output structure reaches. It
     // skips the output structure itself.
+    // TODO(aws-smithy-lang): Replace the walk with a `SensitiveIndex`, as generated clients use,
+    // once aws-smithy-lang has one. The index must also look at the output structure itself, the
+    // operation errors, and the service errors, as
+    // https://github.com/smithy-lang/smithy-rs/issues/5071 asks of generated clients. Then enable
+    // `a_sensitive_output_structure_or_error_hides_the_response_body`. The check becomes:
+    //
+    //     if model.knowledge::<SensitiveIndex<'_>>().has_sensitive_output(&operation_view) {
+    //         layer.store_put(SensitiveOutput);
+    //     }
     if Walker::new()
         .walk(operation_view.output_shape())
         .skip(1)
