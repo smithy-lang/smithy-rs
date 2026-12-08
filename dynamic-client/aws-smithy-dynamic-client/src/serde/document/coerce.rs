@@ -9,7 +9,7 @@
 // An error gets its JSON pointer as it returns through each list, map, and structure. So a valid
 // input is checked with no allocation.
 
-use super::{model_member, target_schema};
+use super::{model_member, target_schema, timestamp};
 use crate::error::{InputError, InputErrorKind};
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
@@ -64,13 +64,21 @@ fn check_value(
             };
             check_members(schemas, target, members)
         }
-        // TODO(dynamic-client): Accept blob, timestamp, and big number values. A blob takes only
-        // a binary value. A timestamp takes epoch seconds as a number, or a date-time string, as
-        // in Smithy model nodes.
+        // A blob takes only a binary value. A base64 string is the wrong type.
+        (ShapeType::Blob, DocumentV2::Blob(_)) => Ok(()),
+        (ShapeType::Timestamp, value) if timestamp(value).is_some() => Ok(()),
+        (ShapeType::BigInteger, DocumentV2::BigInteger(_)) => Ok(()),
+        // A big integer takes a number only when the number is whole.
+        (ShapeType::BigInteger, DocumentV2::Number(number)) => match number {
+            Number::Float(value) if value.fract() != 0.0 || !value.is_finite() => {
+                error(InputErrorKind::InvalidNumber)
+            }
+            _ => Ok(()),
+        },
         (
-            ShapeType::Blob | ShapeType::Timestamp | ShapeType::BigInteger | ShapeType::BigDecimal,
-            _,
-        ) => error(InputErrorKind::Unsupported),
+            ShapeType::BigDecimal,
+            DocumentV2::BigDecimal(_) | DocumentV2::BigInteger(_) | DocumentV2::Number(_),
+        ) => Ok(()),
         _ => error(InputErrorKind::WrongType),
     }
 }
@@ -259,11 +267,63 @@ mod tests {
     }
 
     #[test]
-    fn a_string_for_a_blob_fails() {
+    fn a_blob_takes_a_blob_and_not_a_string() {
+        let input = object([("data", DocumentV2::Blob(b"hello".to_vec()))]);
+        assert_eq!(Ok(()), check(input));
         let input = object([("data", string("aGVsbG8="))]);
         assert_eq!(
-            Err(("/data".to_owned(), InputErrorKind::Unsupported)),
+            Err(("/data".to_owned(), InputErrorKind::WrongType)),
             check(input)
+        );
+    }
+
+    #[test]
+    fn a_timestamp_takes_a_timestamp_epoch_seconds_or_a_date_time_string() {
+        use aws_smithy_types::DateTime;
+        for value in [
+            DocumentV2::Timestamp(DateTime::from_secs(1_700_000_000)),
+            number(1_700_000_000),
+            DocumentV2::Number(Number::Float(1_700_000_000.5)),
+            string("2023-11-14T22:13:20Z"),
+        ] {
+            assert_eq!(Ok(()), check(object([("at", value)])));
+        }
+        for value in [string("yesterday"), DocumentV2::Bool(true)] {
+            assert_eq!(
+                Err(("/at".to_owned(), InputErrorKind::WrongType)),
+                check(object([("at", value)]))
+            );
+        }
+    }
+
+    #[test]
+    fn a_big_integer_takes_a_whole_number() {
+        use std::str::FromStr;
+        let big = aws_smithy_types::BigInteger::from_str("123456789012345678901234567890").unwrap();
+        for value in [DocumentV2::BigInteger(big), number(5)] {
+            assert_eq!(Ok(()), check(object([("big", value)])));
+        }
+        let input = object([("big", DocumentV2::Number(Number::Float(1.5)))]);
+        assert_eq!(
+            Err(("/big".to_owned(), InputErrorKind::InvalidNumber)),
+            check(input)
+        );
+    }
+
+    #[test]
+    fn a_big_decimal_takes_any_number() {
+        use std::str::FromStr;
+        let exact = aws_smithy_types::BigDecimal::from_str("0.1000000000000000000001").unwrap();
+        for value in [
+            DocumentV2::BigDecimal(exact),
+            number(5),
+            DocumentV2::Number(Number::Float(1.25)),
+        ] {
+            assert_eq!(Ok(()), check(object([("exact", value)])));
+        }
+        assert_eq!(
+            Err(("/exact".to_owned(), InputErrorKind::WrongType)),
+            check(object([("exact", string("1.25"))]))
         );
     }
 }

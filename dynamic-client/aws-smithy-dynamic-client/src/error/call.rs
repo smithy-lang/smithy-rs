@@ -70,7 +70,7 @@ pub enum InputErrorKind {
     UnknownMember,
     /// A union value does not have exactly one member.
     InvalidUnion,
-    /// The schema's type has no document value, such as a blob or a timestamp.
+    /// The client can't take a value of the schema from a document.
     Unsupported,
     /// The service reaches no shape with the given shape ID.
     UnknownShape,

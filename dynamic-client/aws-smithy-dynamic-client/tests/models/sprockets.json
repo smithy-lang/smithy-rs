@@ -142,6 +142,15 @@
                 },
                 "data": {
                     "target": "smithy.api#Blob"
+                },
+                "at": {
+                    "target": "smithy.api#Timestamp"
+                },
+                "big": {
+                    "target": "smithy.api#BigInteger"
+                },
+                "exact": {
+                    "target": "smithy.api#BigDecimal"
                 }
             },
             "traits": {
@@ -285,6 +294,54 @@
                 },
                 "note": {
                     "target": "smithy.api#String"
+                },
+                "checksum": {
+                    "target": "smithy.api#Blob",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                },
+                "createdAt": {
+                    "target": "smithy.api#Timestamp",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                },
+                "total": {
+                    "target": "smithy.api#BigInteger",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                },
+                "ratio": {
+                    "target": "smithy.api#BigDecimal",
+                    "traits": {
+                        "smithy.api#required": {}
+                    }
+                },
+                "stamp": {
+                    "target": "smithy.api#Blob",
+                    "traits": {
+                        "smithy.api#default": "aGk="
+                    }
+                },
+                "since": {
+                    "target": "smithy.api#Timestamp",
+                    "traits": {
+                        "smithy.api#default": 1700000000
+                    }
+                },
+                "limit": {
+                    "target": "smithy.api#BigInteger",
+                    "traits": {
+                        "smithy.api#default": 10
+                    }
+                },
+                "rate": {
+                    "target": "smithy.api#BigDecimal",
+                    "traits": {
+                        "smithy.api#default": 0.5
+                    }
                 }
             },
             "traits": {

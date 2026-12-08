@@ -4,9 +4,6 @@
  */
 
 // This module converts between documents and the schema serializers of a protocol.
-//
-// TODO(dynamic-client): Read and write blob, timestamp, and big number values. Until then, a
-// member of those types fails with an `unsupported` error in a request or a response.
 
 mod coerce;
 mod correct;
@@ -22,7 +19,7 @@ use aws_smithy_schema::serde::{
 };
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_types::document::DocumentObject;
-use aws_smithy_types::{DocumentV2, Number};
+use aws_smithy_types::{Blob, DateTime, DiscriminatedDocument, DocumentV2, Number};
 
 // `SerializableDocument` holds a structure or union document. A protocol's serializer writes
 // the document through the document's schema. The document was checked against the schema by
@@ -96,6 +93,25 @@ fn write_value(
             serializer.write_double(schema, number.to_f64_lossy())
         }
         (ShapeType::String, DocumentV2::String(value)) => serializer.write_string(schema, value),
+        (ShapeType::Blob, DocumentV2::Blob(value)) => {
+            serializer.write_blob(schema, Blob::new(value.clone()))
+        }
+        (ShapeType::Timestamp, value) => match timestamp(value) {
+            Some(value) => serializer.write_timestamp(schema, &value),
+            None => Err(type_mismatch(schema, value)),
+        },
+        (ShapeType::BigInteger, value) => {
+            let number = value
+                .coerce_big_integer()
+                .map_err(|_| type_mismatch(schema, value))?;
+            serializer.write_big_integer(schema, &number)
+        }
+        (ShapeType::BigDecimal, value) => {
+            let number = value
+                .coerce_big_decimal()
+                .map_err(|_| type_mismatch(schema, value))?;
+            serializer.write_big_decimal(schema, &number)
+        }
         (ShapeType::Document, value) => serializer.write_document_v2(schema, value),
         (ShapeType::List, DocumentV2::Array(items)) => {
             let member = schema.member().expect("list schemas have a member");
@@ -170,6 +186,10 @@ fn read_value(
         }
         ShapeType::Double => DocumentV2::Number(Number::Float(deserializer.read_double(schema)?)),
         ShapeType::String => DocumentV2::String(deserializer.read_string(schema)?),
+        ShapeType::Blob => DocumentV2::Blob(deserializer.read_blob(schema)?.into_inner()),
+        ShapeType::Timestamp => DocumentV2::Timestamp(deserializer.read_timestamp(schema)?),
+        ShapeType::BigInteger => DocumentV2::BigInteger(deserializer.read_big_integer(schema)?),
+        ShapeType::BigDecimal => DocumentV2::BigDecimal(deserializer.read_big_decimal(schema)?),
         ShapeType::Document => deserializer.read_document_v2(schema)?,
         ShapeType::List => {
             let member = schema.member().expect("list schemas have a member");
@@ -245,6 +265,17 @@ fn integer<T: TryFrom<Number>>(schema: &Schema<'_>, number: Number) -> Result<T,
             schema.shape_id().as_str()
         ))
     })
+}
+
+// Returns the timestamp that the value of a timestamp member holds. As in a Smithy model node,
+// the value can be a timestamp, epoch seconds as a number, or a `date-time` string.
+fn timestamp(value: &DocumentV2) -> Option<DateTime> {
+    match value {
+        DocumentV2::Timestamp(value) => Some(*value),
+        value => DiscriminatedDocument::new_v2(value.clone())
+            .as_timestamp()
+            .ok(),
+    }
 }
 
 fn signed(value: i64) -> DocumentV2 {

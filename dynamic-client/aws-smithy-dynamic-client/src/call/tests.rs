@@ -16,9 +16,10 @@ use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder
 use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
-use aws_smithy_types::{DocumentV2, Number};
+use aws_smithy_types::{BigDecimal, BigInteger, DateTime, DocumentV2, Number};
 use std::error::Error;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::UNIX_EPOCH;
 
 mod aws_sdk;
@@ -182,9 +183,78 @@ async fn missing_required_members_get_zero_values() {
         ("labels", object([])),
         ("extra", DocumentV2::Null),
         ("owner", object([("id", DocumentV2::String(String::new()))])),
+        ("checksum", DocumentV2::Blob(Vec::new())),
+        ("createdAt", DocumentV2::Timestamp(DateTime::from_secs(0))),
+        ("total", DocumentV2::BigInteger(BigInteger::default())),
+        ("ratio", DocumentV2::BigDecimal(BigDecimal::default())),
         ("size", DocumentV2::Number(Number::PosInt(7))),
+        ("stamp", DocumentV2::Blob(b"hi".to_vec())),
+        (
+            "since",
+            DocumentV2::Timestamp(DateTime::from_secs(1_700_000_000)),
+        ),
+        (
+            "limit",
+            DocumentV2::BigInteger(BigInteger::from_str("10").unwrap()),
+        ),
+        (
+            "rate",
+            DocumentV2::BigDecimal(BigDecimal::from_str("0.5").unwrap()),
+        ),
     ]);
     assert_eq!(&expected, output.members());
+}
+
+#[tokio::test]
+async fn an_output_has_its_blob_timestamp_and_big_number_members() {
+    let body = r#"{"checksum":"aGk=","createdAt":1700000000.5,"total":123456789012345678901234567890,"ratio":0.1000000000000000000001}"#;
+    let (client, _request) = client(200, body);
+    let output = client.call("DescribeSprocket").send().await.unwrap();
+    let members = output.members().as_object().unwrap();
+    assert_eq!(
+        Some(&DocumentV2::Blob(b"hi".to_vec())),
+        members.get("checksum")
+    );
+    assert_eq!(
+        Some(&DocumentV2::Timestamp(DateTime::from_secs_f64(
+            1_700_000_000.5
+        ))),
+        members.get("createdAt")
+    );
+    let total = BigInteger::from_str("123456789012345678901234567890").unwrap();
+    assert_eq!(Some(&DocumentV2::BigInteger(total)), members.get("total"));
+    let ratio = BigDecimal::from_str("0.1000000000000000000001").unwrap();
+    assert_eq!(Some(&DocumentV2::BigDecimal(ratio)), members.get("ratio"));
+}
+
+#[tokio::test]
+async fn a_call_sends_blob_timestamp_and_big_number_members() {
+    let (client, request) = client(200, r#"{"id":"1"}"#);
+    let input = object([
+        ("id", DocumentV2::String("1".to_owned())),
+        ("data", DocumentV2::Blob(b"hi".to_vec())),
+        ("at", DocumentV2::String("2023-11-14T22:13:20Z".to_owned())),
+        (
+            "big",
+            DocumentV2::BigInteger(BigInteger::from_str("123456789012345678901234567890").unwrap()),
+        ),
+        (
+            "exact",
+            DocumentV2::BigDecimal(BigDecimal::from_str("0.1000000000000000000001").unwrap()),
+        ),
+    ]);
+    client
+        .call("UpdateSprocket")
+        .input(input)
+        .send()
+        .await
+        .unwrap();
+    let request = request.expect_request();
+    let body = std::str::from_utf8(request.body().bytes().unwrap()).unwrap();
+    assert_eq!(
+        r#"{"id":"1","data":"aGk=","at":1700000000,"big":123456789012345678901234567890,"exact":0.1000000000000000000001}"#,
+        body
+    );
 }
 
 #[tokio::test]

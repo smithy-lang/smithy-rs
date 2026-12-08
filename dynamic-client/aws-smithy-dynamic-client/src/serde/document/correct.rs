@@ -9,14 +9,15 @@
 // A member with `@default` gets its default value. Otherwise, a `@required` member gets the zero
 // value of its type, so a caller can read every required member of an output.
 
-use super::{model_member, target_schema};
+use super::{model_member, target_schema, timestamp};
 use aws_smithy_lang::node::{Node, NodeValue};
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::shape::{MemberView, ShapeType as ModelShapeType};
 use aws_smithy_lang::ShapeId;
 use aws_smithy_schema::Schema;
+use aws_smithy_types::base64;
 use aws_smithy_types::document::DocumentObject;
-use aws_smithy_types::{DocumentV2, Number};
+use aws_smithy_types::{BigDecimal, BigInteger, DateTime, DocumentV2, Number};
 
 const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
 const DEFAULT: ShapeId = ShapeId::from_static("smithy.api#default");
@@ -58,10 +59,17 @@ pub(super) fn fill_missing(
 
 // Returns the value of a member's `@default` trait.
 fn default_value(member: &MemberView<'_>, default: &Node) -> Option<DocumentV2> {
+    let value = document(default);
     match member.target_shape().shape_type() {
-        // TODO(dynamic-client): Fill blob and timestamp defaults.
-        ModelShapeType::Blob | ModelShapeType::Timestamp => None,
-        _ => Some(document(default)),
+        // The Smithy spec says a blob default is a base64 string, so the blob holds the decoded
+        // bytes.
+        ModelShapeType::Blob => base64::decode(value.as_string()?)
+            .ok()
+            .map(DocumentV2::Blob),
+        ModelShapeType::Timestamp => timestamp(&value).map(DocumentV2::Timestamp),
+        ModelShapeType::BigInteger => value.coerce_big_integer().ok().map(DocumentV2::BigInteger),
+        ModelShapeType::BigDecimal => value.coerce_big_decimal().ok().map(DocumentV2::BigDecimal),
+        _ => Some(value),
     }
 }
 
@@ -95,16 +103,23 @@ fn zero_value(
             fill_missing(schemas, target, &mut members);
             DocumentV2::Object(members)
         }
+        ModelShapeType::Blob => DocumentV2::Blob(Vec::new()),
+        ModelShapeType::Timestamp => DocumentV2::Timestamp(DateTime::from_secs(0)),
+        ModelShapeType::BigInteger => DocumentV2::BigInteger(BigInteger::default()),
+        ModelShapeType::BigDecimal => DocumentV2::BigDecimal(BigDecimal::default()),
         // A document has no unknown union variant.
         ModelShapeType::Union => return None,
-        // TODO(dynamic-client): Fill blob, timestamp, and big number zero values.
         _ => return None,
     };
     Some(value)
 }
 
 // TODO(aws-smithy-lang): Use a `Node` to document conversion behind the `runtime-schema` feature,
-// once one exists. With DocumentV2, it takes the target type, so blob and timestamp values work.
+// once one exists. The conversion takes the target shape, so `default_value` becomes:
+//
+//     fn default_value(member: &MemberView<'_>, default: &Node) -> Option<DocumentV2> {
+//         default.to_document_v2(&member.target_shape()).ok()
+//     }
 fn document(node: &Node) -> DocumentV2 {
     match node.value() {
         NodeValue::Null => DocumentV2::Null,
