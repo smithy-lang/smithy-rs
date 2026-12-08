@@ -203,7 +203,7 @@ version = "1.2.0"
 
 [[package]]
 name = "aws-sigv4"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "aws-credential-types",
  "aws-lc-rs",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.22.2"
+version = "1.22.3"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",

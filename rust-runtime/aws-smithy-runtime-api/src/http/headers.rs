@@ -12,10 +12,15 @@ use std::str::FromStr;
 
 /// Header names whose values must be redacted in Debug output to prevent
 /// credential / session-token / customer-key leakage via tracing.
+///
+/// Keep in sync with `SIGV4_SENSITIVE_HEADERS` in aws-sigv4's `canonical_request.rs`.
 const DENYLIST: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "x-amz-security-token",
+    "x-amz-s3session-token",
+    "x-amz-sso_bearer_token",
+    "authentication",
     "cookie",
     "set-cookie",
     "x-amz-server-side-encryption-customer-key",
@@ -1005,6 +1010,25 @@ mod redaction_tests {
         assert!(!output.contains("SECRETTOKENMARKER"));
         assert!(output.contains("x-amz-security-token"));
         assert!(output.contains("length="));
+    }
+
+    #[test]
+    fn debug_redacts_bearer_and_session_tokens() {
+        for name in [
+            // IAM Identity Center (SSO) portal access token
+            "x-amz-sso_bearer_token",
+            // S3 Express One Zone session token
+            "x-amz-s3session-token",
+            // Amazon WorkDocs user authentication token
+            "authentication",
+        ] {
+            let mut headers = Headers::new();
+            headers.insert(name, "SECRETTOKENMARKER");
+            let output = format!("{:?}", headers);
+            assert!(!output.contains("SECRETTOKENMARKER"), "{name}: {output}");
+            assert!(output.contains(name), "{name}: {output}");
+            assert!(output.contains("** redacted"), "{name}: {output}");
+        }
     }
 
     #[test]
