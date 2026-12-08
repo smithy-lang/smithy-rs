@@ -56,8 +56,8 @@ pub type BoxBodySync = http_body_util::combinators::BoxBody<Bytes, Error>;
 #[derive(Debug)]
 pub struct RequestBody {
     inner: BodyInner,
-    /// Times reads of the body, if standard metrics are being collected for its request.
-    read_timer: Option<crate::metrics::ReadTimer>,
+    /// Measures reads of the body, if standard metrics are being collected for its request.
+    meter: Option<crate::metrics::RequestBodyMeter>,
 }
 
 /// The default request body: the schema pipeline over hyper's transport body.
@@ -97,15 +97,12 @@ impl RequestBody {
     }
 
     fn from_inner(inner: BodyInner) -> Self {
-        Self {
-            inner,
-            read_timer: None,
-        }
+        Self { inner, meter: None }
     }
 
-    /// Times reads of this body with `timer`, replacing any timer it already has.
-    pub(crate) fn with_read_timer(mut self, timer: crate::metrics::ReadTimer) -> Self {
-        self.read_timer = Some(timer);
+    /// Measures reads of this body with `meter`, replacing any meter it already has.
+    pub(crate) fn with_meter(mut self, meter: crate::metrics::RequestBodyMeter) -> Self {
+        self.meter = Some(meter);
         self
     }
 
@@ -216,8 +213,8 @@ impl http_body::Body for RequestBody {
     ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Error>>> {
         let this = &mut *self;
         let poll = poll_inner_frame(&mut this.inner, cx);
-        if let Some(timer) = &mut this.read_timer {
-            timer.observe(&poll);
+        if let Some(meter) = &mut this.meter {
+            meter.observe(&poll);
         }
         poll
     }

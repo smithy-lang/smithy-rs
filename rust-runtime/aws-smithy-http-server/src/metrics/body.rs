@@ -8,13 +8,14 @@ use std::{
     task::{ready, Context, Poll},
 };
 
+use bytes::Buf;
 use http_body::{Body, Frame, SizeHint};
 
 use super::{state::Finisher, Outcome};
 
 pin_project_lite::pin_project! {
-    /// A response body that finishes the request once the body has been fully sent, sending it
-    /// has failed, or the body is dropped.
+    /// A response body that counts the data bytes sent, and finishes the request once the body has
+    /// been fully sent, sending it has failed, or the body is dropped.
     pub(crate) struct MetricsFinalizingBody<B> {
         #[pin]
         inner: B,
@@ -35,13 +36,17 @@ impl<B: Body> Body for MetricsFinalizingBody<B> {
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.project();
         let frame = ready!(this.inner.poll_frame(cx));
-        match frame {
+        match &frame {
             None => this.finisher.finish(),
             Some(Err(_)) => {
                 this.finisher.record_outcome(Outcome::body_failure());
                 this.finisher.finish();
             }
-            Some(Ok(_)) => {}
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    this.finisher.add_response_body_sent_length(data.remaining() as u64);
+                }
+            }
         }
         Poll::Ready(frame)
     }

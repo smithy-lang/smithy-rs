@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     body::MetricsFinalizingBody,
-    read_timer::ReadTimer,
+    request_body_meter::RequestBodyMeter,
     state::{ConcurrentRequests, Finisher, MetricsState, ServiceIdentity},
     Outcome,
 };
@@ -30,7 +30,7 @@ use super::{
 /// finishes the request once its response has been sent.
 ///
 /// The inner service receives the request with its body converted to a [`RequestBody`], which
-/// times the reads of the body when standard metrics are collected.
+/// measures the reads of the body when standard metrics are collected.
 ///
 /// Generated services wrap their routing service in a `MetricsService`.
 #[derive(Debug, Clone)]
@@ -99,10 +99,10 @@ where
             concurrent_requests_count,
         );
         super::record_request_id(&req);
-        let req = match state.read_waits() {
-            Some(waits) => {
-                let timer = ReadTimer::new(waits);
-                req.map(|body| RequestBody::new(body).with_read_timer(timer))
+        let req = match state.request_body_reads() {
+            Some(reads) => {
+                let meter = RequestBodyMeter::new(reads);
+                req.map(|body| RequestBody::new(body).with_meter(meter))
             }
             None => req.map(RequestBody::new),
         };
@@ -346,6 +346,8 @@ mod tests {
             Duration::ZERO,
             "reading an already-available body does not wait"
         );
+        assert_eq!(metrics.request_body_read_length(), 0, "the request body was not read");
+        assert_eq!(metrics.response_body_sent_length(), Some(4));
     }
 
     /// A request body whose data is sent through a channel, so that reading it can wait.
@@ -421,6 +423,7 @@ mod tests {
 
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert_eq!(metrics.request_read_duration(), Duration::from_secs(5));
+        assert_eq!(metrics.request_body_read_length(), 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -465,6 +468,68 @@ mod tests {
 
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert_eq!(metrics.request_read_duration(), Duration::from_secs(7));
+        assert_eq!(metrics.request_body_read_length(), 2, "replayed data is counted once");
+    }
+
+    /// A body that doubles each byte of its inner body, as a decompressing layer would expand it.
+    struct Doubling(RequestBody);
+
+    impl http_body::Body for Doubling {
+        type Data = Bytes;
+        type Error = crate::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            Pin::new(&mut self.0).poll_frame(cx).map(|frame| {
+                frame.map(|frame| {
+                    frame.map(|frame| {
+                        frame.map_data(|data| data.iter().flat_map(|&byte| [byte, byte]).collect::<Vec<_>>().into())
+                    })
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn request_body_read_length_counts_the_body_as_it_entered_the_service() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            let req = req.map(|body| RequestBody::new(Doubling(body)));
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "aabbcc");
+        });
+        let (data, rx) = tokio::sync::mpsc::channel(2);
+        // Sent in chunks, without a `Content-Length` header.
+        data.send(Bytes::from_static(b"a")).await.unwrap();
+        data.send(Bytes::from_static(b"bc")).await.unwrap();
+        drop(data);
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let response = svc.oneshot(http::Request::new(ChannelBody(rx))).await.unwrap();
+        response.into_body().collect().await.unwrap();
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_body_read_length(), 3);
+    }
+
+    #[tokio::test]
+    async fn request_body_read_length_counts_only_data_read() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |mut req| async move {
+            let first = req.body_mut().frame().await.unwrap().unwrap();
+            assert_eq!(first.into_data().unwrap(), "ab");
+        });
+        let (data, rx) = tokio::sync::mpsc::channel(2);
+        data.send(Bytes::from_static(b"ab")).await.unwrap();
+        data.send(Bytes::from_static(b"cde")).await.unwrap();
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let response = svc.oneshot(http::Request::new(ChannelBody(rx))).await.unwrap();
+        response.into_body().collect().await.unwrap();
+        drop(data);
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_body_read_length(), 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -497,6 +562,11 @@ mod tests {
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert_eq!(metrics.request_read_duration(), Duration::from_secs(3));
         assert_eq!(metrics.response_send_duration(), Some(Duration::from_secs(4)));
+        assert_eq!(
+            metrics.request_body_read_length(),
+            2,
+            "data read after the response is produced is counted"
+        );
         assert_eq!(
             metrics.end_time() - metrics.start_time().instant,
             Duration::from_secs(7)
@@ -555,6 +625,61 @@ mod tests {
 
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert_eq!(metrics.response_send_duration(), None);
+        assert_eq!(metrics.response_body_sent_length(), None);
+    }
+
+    /// A response body that sends `frames`, without a size hint, as a chunked body would.
+    struct Frames(std::collections::VecDeque<Frame<Bytes>>);
+
+    impl http_body::Body for Frames {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            Poll::Ready(self.0.pop_front().map(Ok))
+        }
+    }
+
+    fn frames() -> Frames {
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-trailer", http::HeaderValue::from_static("not counted"));
+        Frames(
+            [
+                Frame::data(Bytes::from_static(b"ab")),
+                Frame::data(Bytes::from_static(b"cde")),
+                Frame::trailers(trailers),
+            ]
+            .into(),
+        )
+    }
+
+    #[tokio::test]
+    async fn response_body_sent_length_counts_data_sent() {
+        let metrics = metrics_for(http::Response::new(frames()), true).await;
+        assert_eq!(metrics.response_body_sent_length(), Some(5));
+    }
+
+    #[tokio::test]
+    async fn response_body_sent_length_counts_only_data_sent_before_the_body_is_dropped() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = {
+            let seen = seen.clone();
+            service_fn(move |mut req: http::Request<RequestBody>| {
+                let seen = seen.clone();
+                req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
+                async { Ok::<_, Infallible>(http::Response::new(frames())) }
+            })
+        };
+        let response = MetricsService::new::<TestService>(inner, true)
+            .oneshot(http::Request::new(RequestBody::empty()))
+            .await
+            .unwrap();
+        let mut body = response.into_body();
+        body.frame().await.unwrap().unwrap();
+        drop(body);
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.response_body_sent_length(), Some(2));
     }
 
     #[tokio::test]

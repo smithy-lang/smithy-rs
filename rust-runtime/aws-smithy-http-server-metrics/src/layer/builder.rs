@@ -146,6 +146,19 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
         self
     }
 
+    /// Disable the default `smithy_server_request_body_read_length` metric
+    pub fn disable_default_request_body_read_length_metric(mut self) -> Self {
+        self.default_metrics_config.disable_request_body_read_length = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_response_body_sent_length` metric
+    pub fn disable_default_response_body_sent_length_metric(mut self) -> Self {
+        self.default_metrics_config
+            .disable_response_body_sent_length = true;
+        self
+    }
+
     /// Build the [`MetricsLayer`].
     pub fn build(self) -> MetricsLayer<Entry, Sink>
     where

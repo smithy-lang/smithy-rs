@@ -11,7 +11,7 @@ use crate::shape_id::ShapeId;
 
 #[doc(hidden)]
 pub use self::outcome::ModeledOutcome;
-pub(crate) use self::read_timer::ReadTimer;
+pub(crate) use self::request_body_meter::RequestBodyMeter;
 pub(crate) use self::state::{collecting, record_operation, record_request_id, MetricsState};
 pub use self::{
     outcome::{ErrorOutcome, Fault, Outcome, OutcomeSource, SuccessOutcome},
@@ -21,7 +21,7 @@ pub use self::{
 
 mod body;
 mod outcome;
-mod read_timer;
+mod request_body_meter;
 mod request_ext;
 mod service;
 mod state;
@@ -66,7 +66,9 @@ pub struct RequestMetrics {
     outcome: Option<Outcome>,
     operation: Option<ShapeId>,
     request_read_duration: Duration,
+    request_body_read_length: u64,
     response_send_duration: Option<Duration>,
+    response_body_sent_length: Option<u64>,
     concurrent_requests_count: usize,
     #[cfg(feature = "request-id")]
     request_id: Option<crate::request::request_id::ServerRequestId>,
@@ -159,6 +161,26 @@ impl RequestMetrics {
         self.request_read_duration
     }
 
+    /// The number of bytes of request body data the service read.
+    ///
+    /// This counts the data as it entered the Smithy service, before any component inside the
+    /// service, such as a [layer] or [HTTP plugin], transformed it (by decompressing it, for
+    /// example). Data read by such a component and then replayed to later readers is counted once.
+    /// It does not depend on a `Content-Length` header, so it also counts bodies sent with chunked
+    /// transfer encoding. Trailers are not counted.
+    ///
+    /// Only data that was read counts: if the service did not read the body to its end, this is
+    /// less than the length of the body the client sent. It is zero if the body was not read.
+    ///
+    /// Unlike [Self::request_read_duration], reads are counted toward `request_body_read_length`
+    /// regardless of whether they occur before or after the response is produced.
+    ///
+    /// [layer]: tower::Layer
+    /// [HTTP plugin]: crate::plugin::HttpMarker
+    pub fn request_body_read_length(&self) -> u64 {
+        self.request_body_read_length
+    }
+
     /// The time from when the service produced the response until the request finished (see
     /// [`end_time`](Self::end_time)), or `None` if the service did not produce a response.
     ///
@@ -168,6 +190,24 @@ impl RequestMetrics {
     /// the service spends handling the response.
     pub fn response_send_duration(&self) -> Option<Duration> {
         self.response_send_duration
+    }
+
+    /// The number of bytes of response body data the service sent, or `None` if the service did not
+    /// produce a response.
+    ///
+    /// This counts the data as it left the Smithy service, after every component inside the
+    /// service, such as a [layer] or [HTTP plugin], transformed it (by compressing it, for example),
+    /// but before any middleware wrapped around the service did. It does not depend on a
+    /// `Content-Length` header, so it also counts bodies sent with chunked transfer encoding, such
+    /// as event streams. Trailers are not counted.
+    ///
+    /// Only data sent before the request finished (see [`end_time`](Self::end_time)) counts: if
+    /// sending the body failed or was abandoned, this is less than the body's full length.
+    ///
+    /// [layer]: tower::Layer
+    /// [HTTP plugin]: crate::plugin::HttpMarker
+    pub fn response_body_sent_length(&self) -> Option<u64> {
+        self.response_body_sent_length
     }
 
     /// The number of requests to the Smithy service that had started but not finished, measured
