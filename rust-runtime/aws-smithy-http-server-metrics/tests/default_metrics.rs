@@ -40,13 +40,14 @@ const DEFAULT_METRIC_VALUES: [&str; 3] = [
     "smithy_server_service_version",
     "smithy_server_http_status_code",
 ];
-const DEFAULT_METRIC_METRICS: [&str; 8] = [
+const DEFAULT_METRIC_METRICS: [&str; 9] = [
     "smithy_server_outstanding_requests",
     "smithy_server_success",
     "smithy_server_client_error",
     "smithy_server_server_error",
     "smithy_server_total_time",
     "smithy_server_processing_time",
+    "smithy_server_success_processing_time",
     "smithy_server_request_body_read_length",
     "smithy_server_response_body_sent_length",
 ];
@@ -229,6 +230,11 @@ async fn publishes_standard_metrics() {
     assert!(entry.metrics.contains_key("smithy_server_total_time"));
     assert!(entry.metrics.contains_key("smithy_server_processing_time"));
     assert_eq!(
+        entry.metrics["smithy_server_success_processing_time"],
+        entry.metrics["smithy_server_processing_time"],
+        "a successful request's processing time is also published as its success processing time"
+    );
+    assert_eq!(
         entry.metrics["smithy_server_request_body_read_length"],
         REQUEST_CHUNKS.concat().len() as u64,
         "the chunked request body is counted"
@@ -257,6 +263,13 @@ async fn classifies_failures() {
     assert_eq!(entry.metrics["smithy_server_success"], false);
     assert_eq!(entry.metrics["smithy_server_client_error"], false);
     assert_eq!(entry.metrics["smithy_server_server_error"], true);
+    assert!(entry.metrics.contains_key("smithy_server_processing_time"));
+    assert!(
+        !entry
+            .metrics
+            .contains_key("smithy_server_success_processing_time"),
+        "success processing time is only published for successful requests"
+    );
 }
 
 fn assert_no_default_metrics(entry: &TestEntry) {
@@ -298,6 +311,7 @@ async fn individual_default_metrics_can_be_disabled() {
                 .disable_default_outstanding_requests_metric()
                 .disable_default_total_time_metric()
                 .disable_default_processing_time_metric()
+                .disable_default_success_processing_time_metric()
                 .disable_default_request_body_read_length_metric()
                 .disable_default_response_body_sent_length_metric()
                 .build()
@@ -310,6 +324,9 @@ async fn individual_default_metrics_can_be_disabled() {
         .contains_key("smithy_server_outstanding_requests"));
     assert!(!entry.metrics.contains_key("smithy_server_total_time"));
     assert!(!entry.metrics.contains_key("smithy_server_processing_time"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_success_processing_time"));
     assert!(!entry
         .metrics
         .contains_key("smithy_server_request_body_read_length"));

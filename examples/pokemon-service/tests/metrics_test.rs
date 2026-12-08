@@ -45,6 +45,7 @@ async fn test_metrics_content_via_tcp() {
         (r#""Timestamp":\d+"#, r#""Timestamp":"[timestamp]"#),
         (r#""smithy_server_total_time":[\d.]+"#, r#""smithy_server_total_time":"[total_time]"#),
         (r#""smithy_server_processing_time":[\d.]+"#, r#""smithy_server_processing_time":"[processing_time]"#),
+        (r#""smithy_server_success_processing_time":[\d.]+"#, r#""smithy_server_success_processing_time":"[success_processing_time]"#),
         (r#""middleware_time":[\d.]+"#, r#""middleware_time":"[middleware_time]"#),
         (r#""smithy_server_request_id":"[0-9a-f-]+""#, r#""smithy_server_request_id":"[request_id]"#),
     ]}, {

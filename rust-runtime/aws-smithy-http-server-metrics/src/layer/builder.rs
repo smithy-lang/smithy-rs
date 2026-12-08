@@ -146,6 +146,12 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
         self
     }
 
+    /// Disable the default `smithy_server_success_processing_time` metric
+    pub fn disable_default_success_processing_time_metric(mut self) -> Self {
+        self.default_metrics_config.disable_success_processing_time = true;
+        self
+    }
+
     /// Disable the default `smithy_server_request_body_read_length` metric
     pub fn disable_default_request_body_read_length_metric(mut self) -> Self {
         self.default_metrics_config.disable_request_body_read_length = true;
