@@ -15,7 +15,7 @@ use metrique::unit::Byte;
 use metrique::unit_of_work::metrics;
 use metrique_util::MetricsPool;
 
-use aws_smithy_http_server::metrics::{Fault, RequestMetrics};
+use aws_smithy_http_server::metrics::{Fault, OutcomeSource, RequestMetrics};
 
 /// The default metrics entry published by [`MetricsLayer`](crate::MetricsLayer) for each request.
 ///
@@ -118,6 +118,9 @@ pub(crate) struct DefaultMetrics {
     pub(crate) client_error: Option<bool>,
     /// Whether the request failed because of the server.
     pub(crate) server_error: Option<bool>,
+    /// Whether the request failed because of the server, with a response that wasn't serialized
+    /// from a modeled error (see the crate documentation).
+    pub(crate) internal_server_error: Option<bool>,
     /// Time from when the request reached the service until its response was fully sent.
     pub(crate) total_time: Option<Duration>,
     /// `total_time`, minus the time spent waiting for the request body and sending the response.
@@ -188,6 +191,13 @@ impl DefaultMetrics {
                 .as_ref()
                 .filter(|_| !config.disable_server_error)
                 .map(|fault| *fault == Some(Fault::Server)),
+            internal_server_error: metrics
+                .outcome()
+                .filter(|_| !config.disable_internal_server_error)
+                .map(|outcome| {
+                    outcome.source == OutcomeSource::Internal
+                        && matches!(&outcome.result, Err(error) if error.fault == Fault::Server)
+                }),
             total_time: (!config.disable_total_time).then_some(total_time),
             processing_time: (!config.disable_processing_time).then_some(processing_time),
             success_processing_time: (!config.disable_success_processing_time
@@ -215,6 +225,7 @@ pub(crate) struct DefaultMetricsConfig {
     pub(crate) disable_success: bool,
     pub(crate) disable_client_error: bool,
     pub(crate) disable_server_error: bool,
+    pub(crate) disable_internal_server_error: bool,
     pub(crate) disable_total_time: bool,
     pub(crate) disable_processing_time: bool,
     pub(crate) disable_success_processing_time: bool,

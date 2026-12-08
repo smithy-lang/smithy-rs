@@ -181,6 +181,7 @@
 //! | `smithy_server_success` | Whether the request succeeded |
 //! | `smithy_server_client_error` | Whether the request failed because of the client |
 //! | `smithy_server_server_error` | Whether the request failed because of the server |
+//! | `smithy_server_internal_server_error` | Whether the request failed because of the server, with a response that wasn't serialized from a modeled error: for example, a response constructed by a layer or HTTP plugin, an extractor rejection, or a failure while streaming the response body (a server error whose [`OutcomeSource`](aws_smithy_http_server::metrics::OutcomeSource) is `Internal`; see below) |
 //! | `smithy_server_total_time` | Time from when the request reached the Smithy service until its response was fully sent |
 //! | `smithy_server_processing_time` | `smithy_server_total_time`, minus the time spent waiting for the request body to arrive and sending the response |
 //! | `smithy_server_success_processing_time` | `smithy_server_processing_time`, published only for requests that succeeded |
@@ -191,10 +192,20 @@
 //! with chunked transfer encoding, which have no `Content-Length` header.
 //!
 //! `smithy_server_http_status_code`, `smithy_server_success`, `smithy_server_client_error`,
-//! `smithy_server_server_error` and `smithy_server_response_body_sent_length` are absent if the
-//! service produced no response. `smithy_server_success_processing_time` is absent unless the
-//! request succeeded. Requests are classified as successes, client errors or server errors as
-//! described by [`Outcome`](aws_smithy_http_server::metrics::Outcome).
+//! `smithy_server_server_error`, `smithy_server_internal_server_error` and
+//! `smithy_server_response_body_sent_length` are absent if the service produced no response.
+//! `smithy_server_success_processing_time` is absent unless the request succeeded. Requests are
+//! classified as successes, client errors or server errors as described by
+//! [`Outcome`](aws_smithy_http_server::metrics::Outcome).
+//!
+//! For `smithy_server_internal_server_error`, a *modeled error* is one serialized from the
+//! operation's error type, whether the operation handler or a model plugin returned it. A model
+//! plugin can also replace the handler's error with a hand-written error type. With schema-based
+//! serialization, such an error is a modeled error if its schema declares the `@error` trait,
+//! which then determines whether it's a client or server error. With generated serialization, it
+//! is never a modeled error. Otherwise, its response is classified by its status code, like a
+//! response constructed by a layer, and counts towards `smithy_server_internal_server_error` if
+//! that is a server error status code.
 //!
 //! `smithy_server_success_processing_time` is not limited to requests that reached an operation
 //! handler. It also includes early exits that are classified as successes: for example, a layer or

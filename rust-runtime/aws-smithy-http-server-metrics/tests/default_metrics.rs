@@ -14,7 +14,7 @@ use futures::StreamExt;
 use std::time::Duration;
 
 use aws_smithy_http_server::body::BoxBody;
-use aws_smithy_http_server::metrics::MetricsService;
+use aws_smithy_http_server::metrics::{Fault, MetricsService, ModeledOutcome, SuccessOutcome};
 use aws_smithy_http_server::request::FromParts;
 use aws_smithy_http_server::routing::IntoMakeService;
 use aws_smithy_http_server::serve::serve;
@@ -40,11 +40,12 @@ const DEFAULT_METRIC_VALUES: [&str; 3] = [
     "smithy_server_service_version",
     "smithy_server_http_status_code",
 ];
-const DEFAULT_METRIC_METRICS: [&str; 9] = [
+const DEFAULT_METRIC_METRICS: [&str; 10] = [
     "smithy_server_outstanding_requests",
     "smithy_server_success",
     "smithy_server_client_error",
     "smithy_server_server_error",
+    "smithy_server_internal_server_error",
     "smithy_server_total_time",
     "smithy_server_processing_time",
     "smithy_server_success_processing_time",
@@ -74,6 +75,8 @@ fn chunked(chunks: &'static [&'static str]) -> BoxBody {
 struct Respond {
     status: http::StatusCode,
     record: fn(&mut http::request::Parts),
+    /// If set, the response is marked as serialized from an operation's modeled result.
+    modeled: Option<Result<SuccessOutcome, Fault>>,
 }
 
 impl Respond {
@@ -81,6 +84,7 @@ impl Respond {
         Self {
             status,
             record: |_| {},
+            modeled: None,
         }
     }
 }
@@ -104,6 +108,7 @@ impl tower::Service<http::Request<aws_smithy_http_server::body::RequestBody>> fo
         let (mut parts, body) = req.into_parts();
         (self.record)(&mut parts);
         let status = self.status;
+        let modeled = self.modeled.clone();
         Box::pin(async move {
             let body = http_body_util::BodyExt::collect(body)
                 .await
@@ -112,6 +117,11 @@ impl tower::Service<http::Request<aws_smithy_http_server::body::RequestBody>> fo
             assert_eq!(body, REQUEST_CHUNKS.concat());
             let mut response = http::Response::new(chunked(&RESPONSE_CHUNKS));
             *response.status_mut() = status;
+            if let Some(result) = modeled {
+                response
+                    .extensions_mut()
+                    .insert(ModeledOutcome::new(result));
+            }
             Ok(response)
         })
     }
@@ -227,6 +237,7 @@ async fn publishes_standard_metrics() {
     assert_eq!(entry.metrics["smithy_server_success"], true);
     assert_eq!(entry.metrics["smithy_server_client_error"], false);
     assert_eq!(entry.metrics["smithy_server_server_error"], false);
+    assert_eq!(entry.metrics["smithy_server_internal_server_error"], false);
     assert!(entry.metrics.contains_key("smithy_server_total_time"));
     assert!(entry.metrics.contains_key("smithy_server_processing_time"));
     assert_eq!(
@@ -263,6 +274,10 @@ async fn classifies_failures() {
     assert_eq!(entry.metrics["smithy_server_success"], false);
     assert_eq!(entry.metrics["smithy_server_client_error"], false);
     assert_eq!(entry.metrics["smithy_server_server_error"], true);
+    assert_eq!(
+        entry.metrics["smithy_server_internal_server_error"], true,
+        "the response was not serialized from a modeled result"
+    );
     assert!(entry.metrics.contains_key("smithy_server_processing_time"));
     assert!(
         !entry
@@ -270,6 +285,43 @@ async fn classifies_failures() {
             .contains_key("smithy_server_success_processing_time"),
         "success processing time is only published for successful requests"
     );
+}
+
+#[tokio::test]
+async fn internal_client_errors_are_not_internal_server_errors() {
+    let entry = only(
+        entries_for(
+            true,
+            http::StatusCode::TOO_MANY_REQUESTS,
+            MetricsLayer::new_with_sink,
+        )
+        .await,
+    );
+    assert_eq!(entry.metrics["smithy_server_client_error"], true);
+    assert_eq!(entry.metrics["smithy_server_internal_server_error"], false);
+}
+
+#[tokio::test]
+async fn modeled_errors_are_not_internal_errors() {
+    for (fault, status) in [
+        (Fault::Client, http::StatusCode::BAD_REQUEST),
+        (Fault::Server, http::StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let handler = Respond {
+            modeled: Some(Err(fault.clone())),
+            ..Respond::with_status(status)
+        };
+        let entry = only(entries_for_handler(true, handler, MetricsLayer::new_with_sink).await);
+        assert_eq!(
+            entry.metrics["smithy_server_client_error"],
+            fault == Fault::Client
+        );
+        assert_eq!(
+            entry.metrics["smithy_server_server_error"],
+            fault == Fault::Server
+        );
+        assert_eq!(entry.metrics["smithy_server_internal_server_error"], false);
+    }
 }
 
 fn assert_no_default_metrics(entry: &TestEntry) {
@@ -309,6 +361,7 @@ async fn individual_default_metrics_can_be_disabled() {
                 .sink(sink)
                 .disable_default_service_version_metric()
                 .disable_default_outstanding_requests_metric()
+                .disable_default_internal_server_error_metric()
                 .disable_default_total_time_metric()
                 .disable_default_processing_time_metric()
                 .disable_default_success_processing_time_metric()
@@ -322,6 +375,9 @@ async fn individual_default_metrics_can_be_disabled() {
     assert!(!entry
         .metrics
         .contains_key("smithy_server_outstanding_requests"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_internal_server_error"));
     assert!(!entry.metrics.contains_key("smithy_server_total_time"));
     assert!(!entry.metrics.contains_key("smithy_server_processing_time"));
     assert!(!entry
@@ -358,6 +414,7 @@ async fn publishes_operation_metrics() {
     let handler = Respond {
         status: http::StatusCode::OK,
         record: record_handler_metrics,
+        modeled: None,
     };
     let entry = only(entries_for_handler(true, handler, MetricsLayer::new_with_sink).await);
     assert_eq!(entry.values["pokemon_name"], "pikachu");
@@ -377,6 +434,7 @@ async fn custom_metrics_entry_applies_its_attributes() {
     let handler = Respond {
         status: http::StatusCode::OK,
         record: record_handler_metrics,
+        modeled: None,
     };
     let entry = only(
         entries_for_handler(true, handler, |sink| {

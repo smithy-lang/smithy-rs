@@ -134,6 +134,12 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
         self
     }
 
+    /// Disable the default `smithy_server_internal_server_error` metric
+    pub fn disable_default_internal_server_error_metric(mut self) -> Self {
+        self.default_metrics_config.disable_internal_server_error = true;
+        self
+    }
+
     /// Disable the default `smithy_server_total_time` metric
     pub fn disable_default_total_time_metric(mut self) -> Self {
         self.default_metrics_config.disable_total_time = true;
