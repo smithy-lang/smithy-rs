@@ -14,7 +14,9 @@
 
 use crate::{provider::error::TokenError, provider::future, Token};
 use aws_smithy_runtime_api::client::{
-    identity::{IdentityCachePartition, IdentityFuture, ResolveIdentity},
+    identity::{
+        IdentityCachePartition, IdentityFuture, OwnedIdentityFutureFactory, ResolveIdentity,
+    },
     runtime_components::RuntimeComponents,
 };
 use aws_smithy_runtime_api::impl_shared_conversions;
@@ -90,6 +92,19 @@ impl ResolveIdentity for SharedTokenProvider {
     fn cache_partition(&self) -> Option<IdentityCachePartition> {
         Some(self.1)
     }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        _runtime_components: &RuntimeComponents,
+        _config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        // The future owns the provider, so the identity cache can share one token load
+        // between concurrent requests.
+        let provider = self.0.clone();
+        Some(Box::new(move || {
+            IdentityFuture::new(async move { Ok(provider.provide_token().await?.into()) })
+        }))
+    }
 }
 
 impl_shared_conversions!(convert SharedTokenProvider from ProvideToken using SharedTokenProvider::new);
@@ -111,5 +126,21 @@ mod tests {
         let identity_partition = identity_resolver.cache_partition();
 
         assert!(partition.unwrap() == identity_partition);
+    }
+
+    #[tokio::test]
+    async fn owned_resolution_resolves_the_token() {
+        use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
+
+        let resolver =
+            SharedIdentityResolver::new(SharedTokenProvider::new(Token::new("token", None)));
+        let start = resolver
+            .prepare_owned_resolution(
+                &RuntimeComponentsBuilder::for_tests().build().unwrap(),
+                &ConfigBag::base(),
+            )
+            .expect("token providers support owned resolutions");
+        let identity = start().await.unwrap();
+        assert_eq!("token", identity.data::<Token>().unwrap().token());
     }
 }

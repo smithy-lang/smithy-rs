@@ -177,7 +177,38 @@ pub trait ResolveIdentity: Send + Sync + Debug {
     fn cache_partition(&self) -> Option<IdentityCachePartition> {
         None
     }
+
+    /// Prepares an identity resolution that owns everything it uses, so that an identity cache
+    /// can share it between requests.
+    ///
+    /// The future from [`resolve_identity`](ResolveIdentity::resolve_identity) borrows the
+    /// resolver, runtime components, and config bag of one request, so an identity cache can't
+    /// store it or let another request poll it. When this method returns a factory, the cache can
+    /// store the factory's future and let every request that waits for it poll it, so concurrent
+    /// cache misses resolve one identity. When it returns `None` (the default), the cache calls
+    /// `resolve_identity`, and concurrent cache misses can each resolve an identity.
+    ///
+    /// Implementations clone what they need from `runtime_components` and `config_bag` before
+    /// returning. The factory should not start any work until it is called: the cache calls it at
+    /// most once, and only if this request's resolution is the one the cache runs.
+    ///
+    /// This is an extension point for the SDK's own crates and may change without notice.
+    #[doc(hidden)]
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        runtime_components: &RuntimeComponents,
+        config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        let _ = (runtime_components, config_bag);
+        None
+    }
 }
+
+/// Starts an identity resolution that owns all of its inputs.
+///
+/// Returned by `ResolveIdentity::prepare_owned_resolution`.
+#[doc(hidden)]
+pub type OwnedIdentityFutureFactory = Box<dyn FnOnce() -> IdentityFuture<'static> + Send + 'static>;
 
 /// Cache location for identity caching.
 ///
@@ -224,6 +255,20 @@ impl SharedIdentityResolver {
     pub fn cache_partition(&self) -> IdentityCachePartition {
         self.cache_partition
     }
+
+    /// Prepares an identity resolution that owns its inputs, if the inner resolver supports it.
+    ///
+    /// See `ResolveIdentity::prepare_owned_resolution`.
+    #[doc(hidden)]
+    pub fn prepare_owned_resolution(
+        &self,
+        runtime_components: &RuntimeComponents,
+        config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        self.inner
+            .clone()
+            .prepare_owned_resolution(runtime_components, config_bag)
+    }
 }
 
 impl ResolveIdentity for SharedIdentityResolver {
@@ -241,6 +286,16 @@ impl ResolveIdentity for SharedIdentityResolver {
 
     fn cache_partition(&self) -> Option<IdentityCachePartition> {
         Some(self.cache_partition())
+    }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        runtime_components: &RuntimeComponents,
+        config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        self.inner
+            .clone()
+            .prepare_owned_resolution(runtime_components, config_bag)
     }
 }
 
@@ -324,6 +379,16 @@ impl ResolveIdentity for Identity {
         _config_bag: &'a ConfigBag,
     ) -> IdentityFuture<'a> {
         IdentityFuture::ready(Ok(self.clone()))
+    }
+
+    fn prepare_owned_resolution(
+        self: Arc<Self>,
+        _runtime_components: &RuntimeComponents,
+        _config_bag: &ConfigBag,
+    ) -> Option<OwnedIdentityFutureFactory> {
+        Some(Box::new(move || {
+            IdentityFuture::ready(Ok(Identity::clone(&self)))
+        }))
     }
 }
 

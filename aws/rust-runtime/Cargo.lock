@@ -358,6 +358,7 @@ dependencies = [
  "aws-smithy-types",
  "bytes",
  "fastrand",
+ "futures-util",
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",

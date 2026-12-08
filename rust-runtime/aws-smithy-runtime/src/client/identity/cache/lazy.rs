@@ -21,7 +21,7 @@ use aws_smithy_types::DateTime;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tracing::Instrument;
 
 const DEFAULT_EXPIRATION: Duration = Duration::from_secs(15 * 60);
@@ -422,24 +422,10 @@ impl ResolveCachedIdentity for LazyCache {
         runtime_components: &'a RuntimeComponents,
         config_bag: &'a ConfigBag,
     ) -> IdentityFuture<'a> {
-        let (time_source, sleep_impl) = (
-            runtime_components.time_source().expect("validated"),
-            runtime_components.sleep_impl().expect("validated"),
-        );
-
+        let time_source = runtime_components.time_source().expect("validated");
         let now = time_source.now();
-        let load_timeout = self
-            .load_timeout
-            .unwrap_or_else(|| pessimistic_load_timeout(config_bag));
-        tracing::debug!(
-            load_timeout=?load_timeout,
-            explicitly_configured=self.load_timeout.is_some(),
-            "identity cache load timeout"
-        );
-        let timeout_future = sleep_impl.sleep(load_timeout);
         let partition = resolver.cache_partition();
         let cache = self.partitions.partition(partition);
-        let default_expiration = self.default_expiration;
 
         IdentityFuture::new(async move {
             // Attempt to get cached identity, or clear the cache if they're expired
@@ -450,62 +436,125 @@ impl ResolveCachedIdentity for LazyCache {
                     now=?now,
                     "loaded identity from cache"
                 );
-                Ok(identity)
-            } else {
-                // If we didn't get identity from the cache, then we need to try and load.
-                // There may be other threads also loading simultaneously, but this is OK
-                // since the futures are not eagerly executed, and the cache will only run one
-                // of them.
-                let start_time = time_source.now();
-                let result = cache
-                    .get_or_load(|| {
-                        let span = tracing::debug_span!("lazy_load_identity");
-                        async move {
-                            let fut = Timeout::new(
-                                resolver.resolve_identity(runtime_components, config_bag),
-                                timeout_future,
-                            );
-                            let identity = match fut.await {
-                                Ok(result) => result?,
-                                Err(_err) => match resolver.fallback_on_interrupt() {
-                                    Some(identity) => identity,
-                                    None => {
-                                        return Err(BoxError::from(TimedOutError(load_timeout)))
-                                    }
-                                },
-                            };
-                            // If the identity don't have an expiration time, then create a default one
-                            let expiration =
-                                identity.expiration().unwrap_or(now + default_expiration);
-
-                            let jitter = self
-                                .buffer_time
-                                .mul_f64((self.buffer_time_jitter_fraction)());
-
-                            // Logging for cache miss should be emitted here as opposed to after the call to
-                            // `cache.get_or_load` above. In the case of multiple threads concurrently executing
-                            // `cache.get_or_load`, logging inside `cache.get_or_load` ensures that it is emitted
-                            // only once for the first thread that succeeds in populating a cache value.
-                            let printable = DateTime::from(expiration);
-                            tracing::debug!(
-                                new_expiration=%printable,
-                                valid_for=?expiration.duration_since(time_source.now()).unwrap_or_default(),
-                                partition=?partition,
-                                "identity cache miss occurred; added new identity (took {:?})",
-                                time_source.now().duration_since(start_time).unwrap_or_default()
-                            );
-
-                            Ok((identity, expiration + jitter))
-                        }
-                        // Only instrument the the actual load future so that no span
-                        // is opened if the cache decides not to execute it.
-                        .instrument(span)
-                    })
-                    .await;
-                tracing::debug!("loaded identity");
-                result
+                return Ok(identity);
             }
+
+            // Timeout configuration and its sleep future are only needed for a cache miss.
+            let sleep_impl = runtime_components.sleep_impl().expect("validated");
+            let load_timeout = self
+                .load_timeout
+                .unwrap_or_else(|| pessimistic_load_timeout(config_bag));
+            tracing::debug!(
+                load_timeout=?load_timeout,
+                explicitly_configured=self.load_timeout.is_some(),
+                "identity cache load timeout"
+            );
+            let load = IdentityLoad {
+                time_source,
+                sleep_impl,
+                load_timeout,
+                buffer_time: self.buffer_time,
+                buffer_time_jitter_fraction: self.buffer_time_jitter_fraction,
+                default_expiration: self.default_expiration,
+                partition,
+            };
+
+            // If we didn't get identity from the cache, then we need to try and load.
+            // Other requests may miss at the same time.
+            let result = match resolver.prepare_owned_resolution(runtime_components, config_bag) {
+                // The resolution owns its inputs, so the cache runs one resolution for all of
+                // these requests, and any of them can drive it to completion. Only the request
+                // that starts it calls `resolve`.
+                Some(resolve) => {
+                    let resolver = resolver.clone();
+                    cache
+                        .get_or_load_coalesced(move || {
+                            // Only instrument the actual load future so that no span
+                            // is opened if the cache decides not to execute it.
+                            let span = tracing::debug_span!("lazy_load_identity");
+                            load.run(resolve(), resolver).instrument(span)
+                        })
+                        .await
+                }
+                // The resolution borrows this request's inputs, so it can't be shared with
+                // another request. Each request that misses resolves its own identity, and the
+                // first one to finish is cached. A request never waits for another request's
+                // resolution, which might not be polled.
+                None => {
+                    tracing::debug!(
+                        partition=?partition,
+                        "identity resolver can't share a resolution; concurrent cache misses each resolve an identity"
+                    );
+                    cache
+                        .get_or_load_uncoalesced(|| {
+                            let span = tracing::debug_span!("lazy_load_identity");
+                            load.run(
+                                resolver.resolve_identity(runtime_components, config_bag),
+                                resolver.clone(),
+                            )
+                            .instrument(span)
+                        })
+                        .await
+                }
+            };
+            tracing::debug!("loaded identity");
+            result
         })
+    }
+}
+
+/// The parts of a cache load that don't depend on how the identity is resolved.
+struct IdentityLoad {
+    time_source: SharedTimeSource,
+    sleep_impl: SharedAsyncSleep,
+    load_timeout: Duration,
+    buffer_time: Duration,
+    buffer_time_jitter_fraction: fn() -> f64,
+    default_expiration: Duration,
+    partition: IdentityCachePartition,
+}
+
+impl IdentityLoad {
+    /// Waits for `resolution` and computes the cache expiration of its identity.
+    ///
+    /// The load timeout starts when this future is first polled, so it measures the resolution
+    /// itself, not time a request spent waiting for another request's load.
+    async fn run(
+        self,
+        resolution: IdentityFuture<'_>,
+        resolver: SharedIdentityResolver,
+    ) -> Result<(Identity, SystemTime), BoxError> {
+        let start_time = self.time_source.now();
+        let timeout_future = self.sleep_impl.sleep(self.load_timeout);
+        let identity = match Timeout::new(resolution, timeout_future).await {
+            Ok(result) => result?,
+            Err(_err) => match resolver.fallback_on_interrupt() {
+                Some(identity) => identity,
+                None => return Err(BoxError::from(TimedOutError(self.load_timeout))),
+            },
+        };
+        // If the identity don't have an expiration time, then create a default one
+        let expiration = identity
+            .expiration()
+            .unwrap_or(start_time + self.default_expiration);
+
+        let jitter = self
+            .buffer_time
+            .mul_f64((self.buffer_time_jitter_fraction)());
+
+        // Logging for cache miss should be emitted here as opposed to after the call to
+        // `cache.get_or_load_coalesced`. Every request that waits for this load returns
+        // from that call, but this code runs once per identity actually resolved.
+        let printable = DateTime::from(expiration);
+        tracing::debug!(
+            new_expiration=%printable,
+            valid_for=?expiration.duration_since(self.time_source.now()).unwrap_or_default(),
+            partition=?self.partition,
+            "identity cache miss occurred; added new identity (took {:?})",
+            self.time_source.now().duration_since(start_time).unwrap_or_default()
+        );
+
+        Ok((identity, expiration + jitter))
     }
 }
 
@@ -527,6 +576,7 @@ mod tests {
     use aws_smithy_async::test_util::{instant_time_and_sleep, ManualTimeSource};
     use aws_smithy_async::time::TimeSource;
     use aws_smithy_runtime_api::client::identity::http::Token;
+    use aws_smithy_runtime_api::client::identity::OwnedIdentityFutureFactory;
     use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -537,7 +587,12 @@ mod tests {
 
     const BUFFER_TIME_NO_JITTER: fn() -> f64 = || 0_f64;
 
-    struct ResolverFn<F>(F);
+    /// An identity resolver that calls `f`. Unless `borrowed` is set, it supports owned
+    /// resolutions, like the SDK's credentials and token providers do.
+    struct ResolverFn<F> {
+        f: F,
+        borrowed: bool,
+    }
     impl<F> fmt::Debug for ResolverFn<F> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("ResolverFn")
@@ -545,14 +600,26 @@ mod tests {
     }
     impl<F> ResolveIdentity for ResolverFn<F>
     where
-        F: Fn() -> IdentityFuture<'static> + Send + Sync,
+        F: Fn() -> IdentityFuture<'static> + Send + Sync + 'static,
     {
         fn resolve_identity<'a>(
             &'a self,
             _: &'a RuntimeComponents,
             _config_bag: &'a ConfigBag,
         ) -> IdentityFuture<'a> {
-            (self.0)()
+            (self.f)()
+        }
+
+        fn prepare_owned_resolution(
+            self: Arc<Self>,
+            _: &RuntimeComponents,
+            _: &ConfigBag,
+        ) -> Option<OwnedIdentityFutureFactory> {
+            if self.borrowed {
+                None
+            } else {
+                Some(Box::new(move || (self.f)()))
+            }
         }
     }
 
@@ -560,7 +627,16 @@ mod tests {
     where
         F: Fn() -> IdentityFuture<'static> + Send + Sync + 'static,
     {
-        SharedIdentityResolver::new(ResolverFn(f))
+        SharedIdentityResolver::new(ResolverFn { f, borrowed: false })
+    }
+
+    /// Like `resolver_fn`, but without owned resolutions, like a custom `ResolveIdentity`
+    /// written before they existed.
+    fn borrowed_resolver_fn<F>(f: F) -> SharedIdentityResolver
+    where
+        F: Fn() -> IdentityFuture<'static> + Send + Sync + 'static,
+    {
+        SharedIdentityResolver::new(ResolverFn { f, borrowed: true })
     }
 
     fn test_cache(
@@ -569,12 +645,8 @@ mod tests {
     ) -> (LazyCache, SharedIdentityResolver) {
         #[derive(Debug)]
         struct Resolver(Mutex<Vec<Result<Identity, BoxError>>>);
-        impl ResolveIdentity for Resolver {
-            fn resolve_identity<'a>(
-                &'a self,
-                _: &'a RuntimeComponents,
-                _config_bag: &'a ConfigBag,
-            ) -> IdentityFuture<'a> {
+        impl Resolver {
+            fn next(&self) -> IdentityFuture<'static> {
                 let mut list = self.0.lock().unwrap();
                 if list.len() > 0 {
                     let next = list.remove(0);
@@ -584,6 +656,23 @@ mod tests {
                     drop(list);
                     panic!("no more identities")
                 }
+            }
+        }
+        impl ResolveIdentity for Resolver {
+            fn resolve_identity<'a>(
+                &'a self,
+                _: &'a RuntimeComponents,
+                _config_bag: &'a ConfigBag,
+            ) -> IdentityFuture<'a> {
+                self.next()
+            }
+
+            fn prepare_owned_resolution(
+                self: Arc<Self>,
+                _: &RuntimeComponents,
+                _: &ConfigBag,
+            ) -> Option<OwnedIdentityFutureFactory> {
+                Some(Box::new(move || self.next()))
             }
         }
 
@@ -715,6 +804,8 @@ mod tests {
             .with_sleep_impl(Some(TokioSleep::new()))
             .build()
             .unwrap();
+        // One identity per round. The resolver panics if it's called a fifth time, so each
+        // round must run exactly one load however many requests miss at once.
         let (cache, resolver) = test_cache(
             BUFFER_TIME_NO_JITTER,
             vec![
@@ -722,14 +813,16 @@ mod tests {
                 Ok(test_identity(1500)),
                 Ok(test_identity(2500)),
                 Ok(test_identity(3500)),
-                Ok(test_identity(4500)),
             ],
         );
         let cache: SharedIdentityCache = cache.into_shared();
 
-        // test_identity are available up until 4500 seconds after the unix epoch
-        // 4*50 = 200 tasks are launched => we can advance time 4500/20 => 225 seconds per advance
-        for _ in 0..4 {
+        // Each round starts after the previous round's identity expired. Its 50 requests advance
+        // time by up to 50 seconds, which stays well within the round's identity lifetime. (A
+        // request that misses while a load is in flight waits for that load, so its identity is
+        // only guaranteed to be fresh relative to when that load started.)
+        for round in 0..4 {
+            time.set_time(epoch_secs(round * 1000));
             let mut tasks = Vec::new();
             for _ in 0..50 {
                 let resolver = resolver.clone();
@@ -737,7 +830,7 @@ mod tests {
                 let time = time.clone();
                 let components = components.clone();
                 tasks.push(rt.spawn(async move {
-                    let now = time.advance(Duration::from_secs(22));
+                    let now = time.advance(Duration::from_secs(1));
 
                     let config_bag = ConfigBag::base();
                     let identity = cache
@@ -750,47 +843,195 @@ mod tests {
                         identity.expiration(),
                         now
                     );
+                    identity.expiration().unwrap()
                 }));
             }
             for task in tasks {
-                rt.block_on(task).unwrap();
+                assert_eq!(epoch_secs(round * 1000 + 500), rt.block_on(task).unwrap());
             }
         }
     }
 
     #[tokio::test]
     async fn load_timeout() {
-        let config_bag = ConfigBag::base();
-        let (time, sleep) = instant_time_and_sleep(epoch_secs(100));
-        let components = RuntimeComponentsBuilder::for_tests()
-            .with_time_source(Some(time.clone()))
-            .with_sleep_impl(Some(sleep))
+        for make_resolver in [resolver_fn, borrowed_resolver_fn] {
+            let config_bag = ConfigBag::base();
+            let (time, sleep) = instant_time_and_sleep(epoch_secs(100));
+            let components = RuntimeComponentsBuilder::for_tests()
+                .with_time_source(Some(time.clone()))
+                .with_sleep_impl(Some(sleep))
+                .build()
+                .unwrap();
+            let resolver = SharedIdentityResolver::new(make_resolver(|| {
+                IdentityFuture::new(async {
+                    aws_smithy_async::future::never::Never::new().await;
+                    Ok(test_identity(1000))
+                })
+            }));
+            let cache = LazyCache::new(
+                Some(Duration::from_secs(5)),
+                DEFAULT_BUFFER_TIME,
+                BUFFER_TIME_NO_JITTER,
+                DEFAULT_EXPIRATION,
+                DEFAULT_MAX_PARTITIONS,
+            );
+
+            let err: BoxError = cache
+                .resolve_cached_identity(resolver, &components, &config_bag)
+                .await
+                .expect_err("it should return an error");
+            let downcasted = err.downcast_ref::<TimedOutError>();
+            assert!(
+                downcasted.is_some(),
+                "expected a BoxError of TimedOutError, but was {err:?}"
+            );
+            assert_eq!(time.now(), epoch_secs(105));
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_errors_keep_their_type() {
+        #[derive(Debug)]
+        struct ProviderError;
+        impl fmt::Display for ProviderError {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("provider error")
+            }
+        }
+        impl std::error::Error for ProviderError {}
+
+        for make_resolver in [resolver_fn, borrowed_resolver_fn] {
+            let components = RuntimeComponentsBuilder::for_tests()
+                .with_time_source(Some(ManualTimeSource::new(epoch_secs(0))))
+                .with_sleep_impl(Some(TokioSleep::new()))
+                .build()
+                .unwrap();
+            let resolver = make_resolver(|| IdentityFuture::ready(Err(ProviderError.into())));
+            let cache = LazyCache::new(
+                Some(LOAD_TIMEOUT_FOR_TESTS),
+                DEFAULT_BUFFER_TIME,
+                BUFFER_TIME_NO_JITTER,
+                DEFAULT_EXPIRATION,
+                DEFAULT_MAX_PARTITIONS,
+            );
+            let err = cache
+                .resolve_cached_identity(resolver, &components, &ConfigBag::base())
+                .await
+                .expect_err("the resolver fails");
+            assert!(err.downcast_ref::<ProviderError>().is_some(), "{err:?}");
+        }
+    }
+
+    // smithy-rs#5089: a request in a `buffer_unordered` stream starts loading an identity, then
+    // stops being polled while the stream's consumer awaits another request on the same cache.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_is_not_polled_does_not_block_other_requests() {
+        use futures_util::future::{BoxFuture, FutureExt};
+        use futures_util::stream::{self, StreamExt};
+
+        // With an owned resolution, the second request drives the first request's load. Without
+        // one, the second request resolves its own identity.
+        for (make_resolver, expected_calls) in [
+            (resolver_fn as fn(_) -> SharedIdentityResolver, 1),
+            (borrowed_resolver_fn, 2),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let resolver = make_resolver({
+                let calls = calls.clone();
+                move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    IdentityFuture::new(async {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Ok(test_identity(1000))
+                    })
+                }
+            });
+            let components = RuntimeComponentsBuilder::for_tests()
+                .with_time_source(Some(ManualTimeSource::new(epoch_secs(0))))
+                .with_sleep_impl(Some(TokioSleep::new()))
+                .build()
+                .unwrap();
+            // The load timeout doesn't help: it only runs while the load is polled.
+            let cache = LazyCache::new(
+                Some(Duration::from_secs(1)),
+                DEFAULT_BUFFER_TIME,
+                BUFFER_TIME_NO_JITTER,
+                DEFAULT_EXPIRATION,
+                DEFAULT_MAX_PARTITIONS,
+            );
+            let config_bag = ConfigBag::base();
+            let resolve =
+                || cache.resolve_cached_identity(resolver.clone(), &components, &config_bag);
+
+            let work: Vec<BoxFuture<'_, ()>> = vec![
+                // Finishes first.
+                async { tokio::task::yield_now().await }.boxed(),
+                // Starts the identity load.
+                async { drop(resolve().await.expect("identity")) }.boxed(),
+            ];
+            let mut results = stream::iter(work).buffer_unordered(2);
+            let consumer = async {
+                while let Some(()) = results.next().await {
+                    // The stream isn't polled while this request runs.
+                    resolve().await.expect("identity");
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), consumer)
+                .await
+                .expect("a request that is no longer polled must not block another request");
+            assert_eq!(expected_calls, calls.load(Ordering::SeqCst));
+        }
+    }
+
+    #[test]
+    fn borrowed_resolutions_complete_under_contention() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_time()
+            .worker_threads(16)
             .build()
             .unwrap();
-        let resolver = SharedIdentityResolver::new(resolver_fn(|| {
-            IdentityFuture::new(async {
-                aws_smithy_async::future::never::Never::new().await;
-                Ok(test_identity(1000))
-            })
-        }));
-        let cache = LazyCache::new(
-            Some(Duration::from_secs(5)),
-            DEFAULT_BUFFER_TIME,
-            BUFFER_TIME_NO_JITTER,
-            DEFAULT_EXPIRATION,
-            DEFAULT_MAX_PARTITIONS,
-        );
+        let components = RuntimeComponentsBuilder::for_tests()
+            .with_time_source(Some(ManualTimeSource::new(epoch_secs(0))))
+            .with_sleep_impl(Some(TokioSleep::new()))
+            .build()
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver = borrowed_resolver_fn({
+            let calls = calls.clone();
+            move || {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                IdentityFuture::new(async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    Ok(Identity::new(
+                        Token::new(format!("token{call}"), Some(epoch_secs(1000))),
+                        Some(epoch_secs(1000)),
+                    ))
+                })
+            }
+        });
+        let (cache, _) = test_cache(BUFFER_TIME_NO_JITTER, Vec::new());
+        let cache: SharedIdentityCache = cache.into_shared();
 
-        let err: BoxError = cache
-            .resolve_cached_identity(resolver, &components, &config_bag)
-            .await
-            .expect_err("it should return an error");
-        let downcasted = err.downcast_ref::<TimedOutError>();
-        assert!(
-            downcasted.is_some(),
-            "expected a BoxError of TimedOutError, but was {err:?}"
-        );
-        assert_eq!(time.now(), epoch_secs(105));
+        let tasks: Vec<_> = (0..50)
+            .map(|_| {
+                let (cache, resolver, components) =
+                    (cache.clone(), resolver.clone(), components.clone());
+                rt.spawn(async move {
+                    let identity = cache
+                        .resolve_cached_identity(resolver, &components, &ConfigBag::base())
+                        .await
+                        .unwrap();
+                    identity.data::<Token>().unwrap().token().to_string()
+                })
+            })
+            .collect();
+        let tokens: Vec<_> = tasks
+            .into_iter()
+            .map(|task| rt.block_on(task).unwrap())
+            .collect();
+        // Requests that missed together may each resolve one, but they all return the first.
+        assert!(tokens.windows(2).all(|w| w[0] == w[1]), "{tokens:?}");
+        assert!(calls.load(Ordering::SeqCst) >= 1);
     }
 
     #[tokio::test]
