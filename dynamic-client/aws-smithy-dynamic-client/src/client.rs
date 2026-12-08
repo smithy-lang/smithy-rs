@@ -18,7 +18,7 @@ use aws_smithy_schema::serde::SerializableStruct;
 use aws_smithy_schema::OperationSchema;
 #[cfg(test)]
 use aws_smithy_types::config_bag::ConfigBag;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -111,10 +111,10 @@ impl DynamicClient {
     /// #     client: &aws_smithy_dynamic_client::DynamicClient,
     /// # ) -> Result<(), Box<dyn std::error::Error>> {
     /// use aws_smithy_dynamic_client::DynamicOutput;
-    /// use aws_smithy_types::Document;
+    /// use aws_smithy_types::DocumentV2;
     ///
-    /// let input = Document::Object(
-    ///     [("city".to_owned(), Document::String("Seattle".to_owned()))].into(),
+    /// let input = DocumentV2::Object(
+    ///     [("city".to_owned(), DocumentV2::String("Seattle".to_owned()))].into(),
     /// );
     /// let output: DynamicOutput = client.call("GetForecast").input(input).send().await?;
     /// println!("{:?}", output.members());
@@ -155,10 +155,10 @@ impl DynamicClient {
     /// # ) -> Result<(), Box<dyn std::error::Error>> {
     /// use aws_smithy_lang::ShapeId;
     /// use aws_smithy_schema::serde::SerializableStruct;
-    /// use aws_smithy_types::Document;
+    /// use aws_smithy_types::DocumentV2;
     ///
-    /// let value = Document::Object(
-    ///     [("key".to_owned(), Document::String("color".to_owned()))].into(),
+    /// let value = DocumentV2::Object(
+    ///     [("key".to_owned(), DocumentV2::String("color".to_owned()))].into(),
     /// );
     /// let tag = client.struct_value(&ShapeId::new("smithy.example#Tag")?, value)?;
     /// assert_eq!("smithy.example#Tag", tag.schema().shape_id().as_str());
@@ -173,7 +173,7 @@ impl DynamicClient {
     pub fn struct_value(
         &self,
         shape: &ShapeId,
-        value: Document,
+        value: DocumentV2,
     ) -> Result<impl SerializableStruct + Send + Sync + 'static, InputError> {
         let not_found =
             || InputError::for_shape(shape.as_str().to_owned(), InputErrorKind::UnknownShape);

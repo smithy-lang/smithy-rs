@@ -14,7 +14,7 @@ use aws_smithy_runtime_api::client::interceptors::context::Input;
 use aws_smithy_runtime_api::client::orchestrator::HttpResponse;
 use aws_smithy_runtime_api::client::result::SdkError;
 use aws_smithy_schema::serde::SerializableStruct;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 pub(crate) use plugin::operation_plugin;
 use plugin::per_call_plugins;
 use std::fmt;
@@ -42,7 +42,7 @@ pub struct CallBuilder {
     client: DynamicClient,
     // The index of the operation in the client's operations.
     operation: Result<usize, OperationNotFound>,
-    input: Document,
+    input: DocumentV2,
     config_override: Option<config::Builder>,
 }
 
@@ -51,16 +51,16 @@ impl CallBuilder {
         Self {
             client,
             operation,
-            input: Document::Object(Default::default()),
+            input: DocumentV2::Object(Default::default()),
             config_override: None,
         }
     }
 
-    /// Sets the input, as a [`Document`] object keyed by the Smithy member names of the input.
+    /// Sets the input, as a [`DocumentV2`] object keyed by the Smithy member names of the input.
     ///
     /// Without an input, the call sends an empty input. Interceptors see the input as a
     /// [`DynamicInput`].
-    pub fn input(mut self, input: impl Into<Document>) -> Self {
+    pub fn input(mut self, input: impl Into<DocumentV2>) -> Self {
         self.input = input.into();
         self
     }

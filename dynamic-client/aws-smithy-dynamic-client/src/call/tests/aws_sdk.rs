@@ -197,10 +197,10 @@ async fn sdk_config_sets_the_app_name_and_the_framework_metadata() {
 #[tokio::test]
 async fn the_user_agent_has_the_gzip_metric_of_a_compressed_call() {
     use crate::config::RequestMinCompressionSizeBytes;
-    use aws_smithy_types::Document;
+    use aws_smithy_types::DocumentV2;
     let config = Config::builder().put(RequestMinCompressionSizeBytes::new(0).unwrap());
     let (client, headers) = headers_client("smithy.example#CustomEndpoint", config, ok);
-    let input = Document::Object([("data".to_owned(), Document::String("a".into()))].into());
+    let input = DocumentV2::Object([("data".to_owned(), DocumentV2::String("a".into()))].into());
     client
         .call("UploadGauge")
         .input(input)

@@ -15,8 +15,8 @@ use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::shape::{MemberView, ShapeType as ModelShapeType};
 use aws_smithy_lang::ShapeId;
 use aws_smithy_schema::Schema;
-use aws_smithy_types::{Document, Number};
-use std::collections::HashMap;
+use aws_smithy_types::document::DocumentObject;
+use aws_smithy_types::{DocumentV2, Number};
 
 const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
 const DEFAULT: ShapeId = ShapeId::from_static("smithy.api#default");
@@ -28,7 +28,7 @@ const ENUM: ShapeId = ShapeId::from_static("smithy.api#enum");
 pub(super) fn fill_missing(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
-    members: &mut HashMap<String, Document>,
+    members: &mut DocumentObject,
 ) {
     if schema.is_union() {
         return;
@@ -57,9 +57,9 @@ pub(super) fn fill_missing(
 }
 
 // Returns the value of a member's `@default` trait.
-fn default_value(member: &MemberView<'_>, default: &Node) -> Option<Document> {
+fn default_value(member: &MemberView<'_>, default: &Node) -> Option<DocumentV2> {
     match member.target_shape().shape_type() {
-        // TODO(dynamic-client): Fill blob and timestamp defaults once outputs are DocumentV2.
+        // TODO(dynamic-client): Fill blob and timestamp defaults.
         ModelShapeType::Blob | ModelShapeType::Timestamp => None,
         _ => Some(document(default)),
     }
@@ -70,35 +70,34 @@ fn zero_value(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
     member: &MemberView<'_>,
-) -> Option<Document> {
+) -> Option<DocumentV2> {
     let target = member.target_shape();
     let value = match target.shape_type() {
         // TODO(aws-smithy-lang): Use `ShapeView::is_enum()`, once one exists, for both enum forms.
-        ModelShapeType::Enum => Document::String("no value was set".to_owned()),
+        ModelShapeType::Enum => DocumentV2::String("no value was set".to_owned()),
         ModelShapeType::String if target.has_trait(&ENUM) => {
-            Document::String("no value was set".to_owned())
+            DocumentV2::String("no value was set".to_owned())
         }
-        ModelShapeType::String => Document::String(String::new()),
-        ModelShapeType::Boolean => Document::Bool(false),
+        ModelShapeType::String => DocumentV2::String(String::new()),
+        ModelShapeType::Boolean => DocumentV2::Bool(false),
         ModelShapeType::Byte
         | ModelShapeType::Short
         | ModelShapeType::Integer
         | ModelShapeType::IntEnum
-        | ModelShapeType::Long => Document::Number(Number::PosInt(0)),
-        ModelShapeType::Float | ModelShapeType::Double => Document::Number(Number::Float(0.0)),
-        ModelShapeType::Document => Document::Null,
-        ModelShapeType::List => Document::Array(Vec::new()),
-        ModelShapeType::Map => Document::Object(HashMap::new()),
+        | ModelShapeType::Long => DocumentV2::Number(Number::PosInt(0)),
+        ModelShapeType::Float | ModelShapeType::Double => DocumentV2::Number(Number::Float(0.0)),
+        ModelShapeType::Document => DocumentV2::Null,
+        ModelShapeType::List => DocumentV2::Array(Vec::new()),
+        ModelShapeType::Map => DocumentV2::Object(DocumentObject::new()),
         ModelShapeType::Structure => {
             let target = target_schema(schemas, schema).ok()?;
-            let mut members = HashMap::new();
+            let mut members = DocumentObject::new();
             fill_missing(schemas, target, &mut members);
-            Document::Object(members)
+            DocumentV2::Object(members)
         }
         // A document has no unknown union variant.
         ModelShapeType::Union => return None,
-        // TODO(dynamic-client): Fill blob, timestamp, and big number zero values once outputs
-        // are DocumentV2.
+        // TODO(dynamic-client): Fill blob, timestamp, and big number zero values.
         _ => return None,
     };
     Some(value)
@@ -106,18 +105,18 @@ fn zero_value(
 
 // TODO(aws-smithy-lang): Use a `Node` to document conversion behind the `runtime-schema` feature,
 // once one exists. With DocumentV2, it takes the target type, so blob and timestamp values work.
-fn document(node: &Node) -> Document {
+fn document(node: &Node) -> DocumentV2 {
     match node.value() {
-        NodeValue::Null => Document::Null,
-        NodeValue::Bool(value) => Document::Bool(*value),
-        NodeValue::Number(number) => Document::Number(match (number.as_u64(), number.as_i64()) {
+        NodeValue::Null => DocumentV2::Null,
+        NodeValue::Bool(value) => DocumentV2::Bool(*value),
+        NodeValue::Number(number) => DocumentV2::Number(match (number.as_u64(), number.as_i64()) {
             (Some(value), _) if !number.is_float() => Number::PosInt(value),
             (_, Some(value)) if !number.is_float() => Number::NegInt(value),
             _ => Number::Float(number.as_f64()),
         }),
-        NodeValue::String(value) => Document::String(value.clone()),
-        NodeValue::Array(items) => Document::Array(items.iter().map(document).collect()),
-        NodeValue::Object(entries) => Document::Object(
+        NodeValue::String(value) => DocumentV2::String(value.clone()),
+        NodeValue::Array(items) => DocumentV2::Array(items.iter().map(document).collect()),
+        NodeValue::Object(entries) => DocumentV2::Object(
             entries
                 .iter()
                 .map(|(key, value)| (key.to_owned(), document(value)))

@@ -88,6 +88,14 @@ impl RuleValue {
             })
     }
 
+    // Returns the value as an endpoint property or an auth scheme field. `Endpoint` and
+    // `EndpointAuthScheme` in `aws-smithy-types` store properties and fields as `Document` values.
+    // `Endpoint::properties()` returns the stored values by reference, so a move to `DocumentV2`
+    // would break code downstream of `aws-smithy-types`, a 1.x crate. A rule value fits in a
+    // `Document` with no loss.
+    // TODO(dynamic-client): Return a `DocumentV2` once `Endpoint` and `EndpointAuthScheme` take
+    // `DocumentV2` values, as https://github.com/smithy-lang/smithy-rs/issues/5071 asks, so the
+    // crate uses one document type.
     pub(crate) fn into_document(self) -> Document {
         match self {
             RuleValue::String(value) => Document::String(value.into_owned()),

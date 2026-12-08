@@ -16,7 +16,7 @@ use aws_smithy_schema::protocol::SharedClientProtocol;
 use aws_smithy_schema::Schema;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::retry::ErrorKind;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 
 const RETRYABLE: ShapeId = ShapeId::from_static("smithy.api#retryable");
 const ERROR: ShapeId = ShapeId::from_static("smithy.api#error");
@@ -48,11 +48,9 @@ pub(super) fn read_error(
     let mut members =
         read_struct(schemas, schema, &mut *deserializer).map_err(OrchestratorError::other)?;
     // A generated error takes its message from the error metadata when the body has none.
-    if let (Some(message), Document::Object(members)) = (meta.message(), &mut members) {
-        if let Some(name) = message_member(schema) {
-            members
-                .entry(name.to_owned())
-                .or_insert_with(|| Document::String(message.to_owned()));
+    if let (Some(message), DocumentV2::Object(members)) = (meta.message(), &mut members) {
+        if let Some(name) = message_member(schema).filter(|name| !members.contains_key(name)) {
+            members.insert(name.to_owned(), DocumentV2::String(message.to_owned()));
         }
     }
     let shape_id =

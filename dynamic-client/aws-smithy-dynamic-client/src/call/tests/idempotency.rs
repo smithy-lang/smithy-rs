@@ -7,7 +7,7 @@ use super::client_with;
 use crate::config::Config;
 use aws_smithy_http_client::test_util::infallible_client_fn;
 use aws_smithy_types::body::SdkBody;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::sync::{Arc, Mutex};
 
 // Returns a client for the Sprockets test model with `config` layered over the test config,
@@ -42,8 +42,8 @@ fn tokens(bodies: &Mutex<Vec<String>>) -> Vec<Option<String>> {
         .collect()
 }
 
-fn client_token(token: Document) -> Document {
-    Document::Object([("clientToken".to_owned(), token)].into())
+fn client_token(token: DocumentV2) -> DocumentV2 {
+    DocumentV2::Object([("clientToken".to_owned(), token)].into())
 }
 
 // Whether `token` has the form of a version 4 UUID.
@@ -63,7 +63,7 @@ async fn an_unset_or_null_idempotency_token_gets_a_new_uuid() {
     client.call("StartSprocket").send().await.unwrap();
     client
         .call("StartSprocket")
-        .input(client_token(Document::Null))
+        .input(client_token(DocumentV2::Null))
         .send()
         .await
         .unwrap();
@@ -79,7 +79,7 @@ async fn a_set_idempotency_token_is_kept() {
     for token in ["abcd", ""] {
         client
             .call("StartSprocket")
-            .input(client_token(Document::String(token.to_owned())))
+            .input(client_token(DocumentV2::String(token.to_owned())))
             .send()
             .await
             .unwrap();

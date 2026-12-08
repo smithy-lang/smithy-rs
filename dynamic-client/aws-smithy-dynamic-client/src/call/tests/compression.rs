@@ -6,7 +6,7 @@
 use super::client_with;
 use crate::config::Config;
 use aws_smithy_http_client::test_util::capture_request;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 
 // Returns the 111-byte request body that `upload` sends.
 fn upload_body() -> String {
@@ -42,7 +42,8 @@ async fn upload(
 ) -> Sent {
     let (http_client, request) = capture_request(None);
     let client = client_with(Config::builder().http_client(http_client).merge(config));
-    let input = Document::Object([("data".to_owned(), Document::String("a".repeat(100)))].into());
+    let input =
+        DocumentV2::Object([("data".to_owned(), DocumentV2::String("a".repeat(100)))].into());
     client
         .call(operation)
         .input(input)

@@ -8,7 +8,7 @@ use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::result::CreateUnhandledError;
 use aws_smithy_types::error::metadata::{ErrorMetadata, ProvideErrorMetadata};
 use aws_smithy_types::retry::{ErrorKind, ProvideErrorKind};
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::error::Error;
 use std::fmt;
 
@@ -27,14 +27,14 @@ pub struct DynamicOperationError {
 #[derive(Debug)]
 struct Modeled {
     shape_id: ShapeId,
-    members: Document,
+    members: DocumentV2,
     retryable: Option<ErrorKind>,
 }
 
 impl DynamicOperationError {
     pub(crate) fn modeled(
         shape_id: ShapeId,
-        members: Document,
+        members: DocumentV2,
         retryable: Option<ErrorKind>,
         meta: ErrorMetadata,
     ) -> Self {
@@ -64,7 +64,7 @@ impl DynamicOperationError {
 
     /// Returns the members of the error structure, as a document object keyed by Smithy member
     /// names, or `None` for an unhandled error.
-    pub fn members(&self) -> Option<&Document> {
+    pub fn members(&self) -> Option<&DocumentV2> {
         self.modeled.as_ref().map(|modeled| &modeled.members)
     }
 }

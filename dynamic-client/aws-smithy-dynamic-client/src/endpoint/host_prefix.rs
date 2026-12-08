@@ -11,7 +11,7 @@ use crate::endpoint_lib::host::is_valid_host_label;
 use aws_smithy_lang::shape::OperationView;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::client::endpoint::EndpointPrefix;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 
 const ENDPOINT: ShapeId = ShapeId::from_static("smithy.api#endpoint");
 const HOST_LABEL: ShapeId = ShapeId::from_static("smithy.api#hostLabel");
@@ -92,7 +92,7 @@ impl HostPrefix {
 
     // Expands the template with the input `members`. Fails when a label member is unset, empty,
     // not a string, or not a valid host label, or when the expanded prefix isn't valid in a host.
-    pub(crate) fn expand(&self, members: &Document) -> Result<EndpointPrefix, String> {
+    pub(crate) fn expand(&self, members: &DocumentV2) -> Result<EndpointPrefix, String> {
         let mut prefix = String::new();
         for part in &self.parts {
             match part {
@@ -101,7 +101,7 @@ impl HostPrefix {
                     let value = members
                         .as_object()
                         .and_then(|members| members.get(member))
-                        .and_then(Document::as_string)
+                        .and_then(DocumentV2::as_string)
                         .filter(|value| !value.is_empty())
                         .ok_or_else(|| {
                             format!(

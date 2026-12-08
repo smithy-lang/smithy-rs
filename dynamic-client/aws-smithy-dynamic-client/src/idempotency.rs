@@ -13,7 +13,7 @@ use aws_smithy_runtime_api::client::interceptors::context::BeforeSerializationIn
 use aws_smithy_runtime_api::client::interceptors::Intercept;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::config_bag::{ConfigBag, Storable, StoreReplace};
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::sync::{Arc, Mutex, PoisonError};
 
 const IDEMPOTENCY_TOKEN: ShapeId = ShapeId::from_static("smithy.api#idempotencyToken");
@@ -152,17 +152,17 @@ impl Intercept for IdempotencyTokenInterceptor {
             .input_mut()
             .downcast_mut::<DynamicInput>()
             .expect("the input of a call is a `DynamicInput`");
-        let Document::Object(members) = input.members_mut() else {
+        let DocumentV2::Object(members) = input.members_mut() else {
             return Ok(());
         };
-        if !matches!(members.get(&self.member), None | Some(Document::Null)) {
+        if !matches!(members.get(&self.member), None | Some(DocumentV2::Null)) {
             return Ok(());
         }
         let token = match cfg.load::<IdempotencyTokenProvider>() {
             Some(provider) => provider.make_idempotency_token(),
             None => uuid_v4(fastrand::u128(..)),
         };
-        members.insert(self.member.clone(), Document::String(token));
+        members.insert(self.member.clone(), DocumentV2::String(token));
         Ok(())
     }
 }

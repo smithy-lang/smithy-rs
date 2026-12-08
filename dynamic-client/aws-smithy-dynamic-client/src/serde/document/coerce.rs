@@ -14,13 +14,14 @@ use crate::error::{InputError, InputErrorKind};
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_schema::{Schema, ShapeType};
-use aws_smithy_types::{Document, Number};
+use aws_smithy_types::document::DocumentObject;
+use aws_smithy_types::{DocumentV2, Number};
 
 // Checks that `input`, the members of an operation input, matches the input schema `schema`.
 pub(crate) fn check_input(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
-    input: &Document,
+    input: &DocumentV2,
 ) -> Result<(), InputError> {
     check_value(schemas, schema, input)
 }
@@ -28,19 +29,19 @@ pub(crate) fn check_input(
 fn check_value(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
-    value: &Document,
+    value: &DocumentV2,
 ) -> Result<(), InputError> {
     let error = |kind| Err(InputError::new(schema, kind));
     match (schema.shape_type(), value) {
-        (ShapeType::Boolean, Document::Bool(_))
-        | (ShapeType::String, Document::String(_))
-        | (ShapeType::Float | ShapeType::Double, Document::Number(_))
+        (ShapeType::Boolean, DocumentV2::Bool(_))
+        | (ShapeType::String, DocumentV2::String(_))
+        | (ShapeType::Float | ShapeType::Double, DocumentV2::Number(_))
         | (ShapeType::Document, _) => Ok(()),
-        (ShapeType::Byte, Document::Number(number)) => fits::<i8>(*number, error),
-        (ShapeType::Short, Document::Number(number)) => fits::<i16>(*number, error),
-        (ShapeType::Integer, Document::Number(number)) => fits::<i32>(*number, error),
-        (ShapeType::Long, Document::Number(number)) => fits::<i64>(*number, error),
-        (ShapeType::List, Document::Array(items)) => {
+        (ShapeType::Byte, DocumentV2::Number(number)) => fits::<i8>(*number, error),
+        (ShapeType::Short, DocumentV2::Number(number)) => fits::<i16>(*number, error),
+        (ShapeType::Integer, DocumentV2::Number(number)) => fits::<i32>(*number, error),
+        (ShapeType::Long, DocumentV2::Number(number)) => fits::<i64>(*number, error),
+        (ShapeType::List, DocumentV2::Array(items)) => {
             let member = schema.member().expect("list schemas have a member");
             let sparse = is_sparse(schemas, schema);
             for (index, item) in items.iter().enumerate() {
@@ -49,7 +50,7 @@ fn check_value(
             }
             Ok(())
         }
-        (ShapeType::Map, Document::Object(entries)) => {
+        (ShapeType::Map, DocumentV2::Object(entries)) => {
             let member = schema.member().expect("map schemas have a value");
             let sparse = is_sparse(schemas, schema);
             for (key, entry) in entries {
@@ -57,15 +58,15 @@ fn check_value(
             }
             Ok(())
         }
-        (ShapeType::Structure | ShapeType::Union, Document::Object(members)) => {
+        (ShapeType::Structure | ShapeType::Union, DocumentV2::Object(members)) => {
             let Ok(target) = target_schema(schemas, schema) else {
                 return error(InputErrorKind::Unsupported);
             };
             check_members(schemas, target, members)
         }
-        // TODO(dynamic-client): Accept blob, timestamp, and big number values once inputs are
-        // DocumentV2. A blob takes a binary value only, and never a string. A timestamp takes
-        // epoch seconds as a number, or a date-time string, as in Smithy model nodes.
+        // TODO(dynamic-client): Accept blob, timestamp, and big number values. A blob takes only
+        // a binary value. A timestamp takes epoch seconds as a number, or a date-time string, as
+        // in Smithy model nodes.
         (
             ShapeType::Blob | ShapeType::Timestamp | ShapeType::BigInteger | ShapeType::BigDecimal,
             _,
@@ -79,12 +80,12 @@ fn check_value(
 fn check_entry(
     schemas: &RuntimeSchemaSet,
     member: &Schema<'_>,
-    entry: &Document,
+    entry: &DocumentV2,
     sparse: bool,
 ) -> Result<(), InputError> {
     match entry {
-        Document::Null if sparse => Ok(()),
-        Document::Null => Err(InputError::new(member, InputErrorKind::WrongType)),
+        DocumentV2::Null if sparse => Ok(()),
+        DocumentV2::Null => Err(InputError::new(member, InputErrorKind::WrongType)),
         entry => check_value(schemas, member, entry),
     }
 }
@@ -100,15 +101,17 @@ const SPARSE: ShapeId = ShapeId::from_static("smithy.api#sparse");
 fn check_members(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
-    members: &std::collections::HashMap<String, Document>,
+    members: &DocumentObject,
 ) -> Result<(), InputError> {
-    let set = members
-        .iter()
-        .filter(|(_, value)| !matches!(value, Document::Null));
-    if schema.shape_type() == ShapeType::Union && set.clone().count() != 1 {
+    let set = || {
+        members
+            .iter()
+            .filter(|(_, value)| !matches!(value, DocumentV2::Null))
+    };
+    if schema.shape_type() == ShapeType::Union && set().count() != 1 {
         return Err(InputError::new(schema, InputErrorKind::InvalidUnion));
     }
-    for (name, value) in set {
+    for (name, value) in set() {
         let Some(member) = schema.member_schema(name) else {
             return Err(InputError::new(schema, InputErrorKind::UnknownMember).under(name));
         };
@@ -133,7 +136,7 @@ mod tests {
     use crate::error::InputErrorKind;
     use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
     use aws_smithy_lang::{Model, ShapeId};
-    use aws_smithy_types::{Document, Number};
+    use aws_smithy_types::{DocumentV2, Number};
     use std::path::PathBuf;
 
     fn schemas() -> RuntimeSchemaSet {
@@ -145,8 +148,8 @@ mod tests {
             .unwrap()
     }
 
-    fn object<const N: usize>(members: [(&str, Document); N]) -> Document {
-        Document::Object(
+    fn object<const N: usize>(members: [(&str, DocumentV2); N]) -> DocumentV2 {
+        DocumentV2::Object(
             members
                 .into_iter()
                 .map(|(name, value)| (name.to_owned(), value))
@@ -154,16 +157,16 @@ mod tests {
         )
     }
 
-    fn string(value: &str) -> Document {
-        Document::String(value.to_owned())
+    fn string(value: &str) -> DocumentV2 {
+        DocumentV2::String(value.to_owned())
     }
 
-    fn number(value: u64) -> Document {
-        Document::Number(Number::PosInt(value))
+    fn number(value: u64) -> DocumentV2 {
+        DocumentV2::Number(Number::PosInt(value))
     }
 
     // Checks `input` against the input of `UpdateSprocket`, and returns the error's path and kind.
-    fn check(input: Document) -> Result<(), (String, InputErrorKind)> {
+    fn check(input: DocumentV2) -> Result<(), (String, InputErrorKind)> {
         let schemas = schemas();
         let id = ShapeId::new("smithy.example#UpdateSprocket").unwrap();
         let schema = schemas.operation(&id).unwrap().input();
@@ -178,11 +181,11 @@ mod tests {
             ("size", number(3)),
             (
                 "tags",
-                Document::Array(vec![object([("key", string("color"))]), Document::Null]),
+                DocumentV2::Array(vec![object([("key", string("color"))]), DocumentV2::Null]),
             ),
             ("labels", object([("a", string("b"))])),
-            ("shape", object([("round", Document::Bool(true))])),
-            ("note", Document::Null),
+            ("shape", object([("round", DocumentV2::Bool(true))])),
+            ("note", DocumentV2::Null),
         ]);
         assert_eq!(Ok(()), check(input));
     }
@@ -198,7 +201,7 @@ mod tests {
 
     #[test]
     fn a_nested_error_has_the_full_path() {
-        let tags = Document::Array(vec![
+        let tags = DocumentV2::Array(vec![
             object([("key", string("color"))]),
             object([("key", number(5))]),
         ]);
@@ -229,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_union_with_two_members_fails() {
-        let shape = object([("round", Document::Bool(true)), ("sides", number(4))]);
+        let shape = object([("round", DocumentV2::Bool(true)), ("sides", number(4))]);
         let input = object([("shape", shape)]);
         assert_eq!(
             Err(("/shape".to_owned(), InputErrorKind::InvalidUnion)),
@@ -239,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_null_value_in_a_map_without_sparse_fails() {
-        let input = object([("labels", object([("a", Document::Null)]))]);
+        let input = object([("labels", object([("a", DocumentV2::Null)]))]);
         assert_eq!(
             Err(("/labels/a".to_owned(), InputErrorKind::WrongType)),
             check(input)

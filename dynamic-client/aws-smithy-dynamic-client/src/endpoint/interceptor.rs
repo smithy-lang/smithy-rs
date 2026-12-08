@@ -20,7 +20,7 @@ use aws_smithy_runtime_api::client::endpoint::EndpointResolverParams;
 use aws_smithy_runtime_api::client::interceptors::context::BeforeSerializationInterceptorContextRef;
 use aws_smithy_runtime_api::client::interceptors::Intercept;
 use aws_smithy_types::config_bag::ConfigBag;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::sync::Arc;
 
 const REQUIRED: ShapeId = ShapeId::from_static("smithy.api#required");
@@ -168,8 +168,8 @@ impl Intercept for EndpointParamsInterceptor {
         {
             let value = members.and_then(|members| members.get(member));
             let blank = match value {
-                None | Some(Document::Null) => true,
-                Some(Document::String(value)) => value.trim().is_empty(),
+                None | Some(DocumentV2::Null) => true,
+                Some(DocumentV2::String(value)) => value.trim().is_empty(),
                 Some(_) => false,
             };
             if *required && blank {
@@ -181,9 +181,9 @@ impl Intercept for EndpointParamsInterceptor {
                 .into());
             }
             let value = match value {
-                None | Some(Document::Null) => continue,
-                Some(Document::String(value)) => RuleValue::String(value.clone().into()),
-                Some(Document::Bool(value)) => RuleValue::Bool(*value),
+                None | Some(DocumentV2::Null) => continue,
+                Some(DocumentV2::String(value)) => RuleValue::String(value.clone().into()),
+                Some(DocumentV2::Bool(value)) => RuleValue::Bool(*value),
                 Some(_) => {
                     return Err(format!(
                         "the endpoint parameter `{}` takes a string or a boolean, but the input \
