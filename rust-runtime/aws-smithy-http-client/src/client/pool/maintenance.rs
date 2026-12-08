@@ -628,6 +628,45 @@ mod tests {
         );
     }
 
+    /// A poll whose waker already wakes the task drops its clone outside the
+    /// scheduler lock.
+    ///
+    /// The poll keeps the stored waker, so the handle it drops is its own
+    /// clone. This waker shuts the scheduler down each time one of its handles
+    /// is dropped, so dropping the clone while the scheduler lock is held would
+    /// re-enter that lock.
+    #[test]
+    fn repolling_with_the_stored_waker_drops_the_clone_outside_the_scheduler_lock() {
+        let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
+        let observed = maintenance
+            .begin_scan()
+            .expect("new maintenance scheduler was shut down");
+        let drops = Arc::new(AtomicU64::new(0));
+        let hook = maintenance.clone();
+        let hook_drops = drops.clone();
+        let waker = crate::client::pool::test_waker::waker_with_drop_hook(move || {
+            hook_drops.fetch_add(1, Ordering::SeqCst);
+            hook.shutdown();
+        });
+
+        assert!(maintenance
+            .poll_revision(observed, &Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(
+            0,
+            drops.load(Ordering::SeqCst),
+            "the first poll did not store its clone"
+        );
+        assert!(maintenance
+            .poll_revision(observed, &Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(
+            1,
+            drops.load(Ordering::SeqCst),
+            "the second poll did not drop its clone"
+        );
+    }
+
     /// Shuts the scheduler down from its destructor, re-entering the scheduler lock.
     struct ReentrantWaker(Arc<PartitionMaintenance>);
 
@@ -675,35 +714,35 @@ mod tests {
     /// Parks the task behind a waker whose `wake` shuts the scheduler down.
     ///
     /// Shutting down re-enters the scheduler lock, so a wake that runs while
-    /// that lock is held trips the lock-nesting assertion.
-    fn park_with_wake_reentrant_waker(maintenance: &Arc<PartitionMaintenance>) -> u64 {
+    /// that lock is held trips the lock-nesting assertion. The returned flag
+    /// records that the wake ran.
+    fn park_with_wake_reentrant_waker(maintenance: &Arc<PartitionMaintenance>) -> Arc<AtomicBool> {
         let observed = maintenance
             .begin_scan()
             .expect("new maintenance scheduler was shut down");
+        let woken = Arc::new(AtomicBool::new(false));
         let hook = maintenance.clone();
-        let waker = crate::client::pool::test_waker::waker_with_wake_hook(move || hook.shutdown());
+        let hook_woken = woken.clone();
+        let waker = crate::client::pool::test_waker::waker_with_wake_hook(move || {
+            hook_woken.store(true, Ordering::SeqCst);
+            hook.shutdown();
+        });
         assert!(maintenance
             .poll_revision(observed, &Context::from_waker(&waker))
             .is_pending());
-        observed
+        woken
     }
 
     /// A deadline publication wakes the task after the scheduler lock is released.
     #[test]
     fn deadline_publication_wakes_the_task_outside_the_scheduler_lock() {
         let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
-        let observed = park_with_wake_reentrant_waker(&maintenance);
+        let woken = park_with_wake_reentrant_waker(&maintenance);
 
         maintenance.notify_deadline(Some(std::time::UNIX_EPOCH + Duration::from_secs(1)));
         assert!(
-            maintenance
-                .poll_revision(observed, &Context::from_waker(std::task::Waker::noop()))
-                .is_ready(),
+            woken.load(Ordering::SeqCst),
             "the published deadline did not wake the task"
-        );
-        assert!(
-            maintenance.begin_scan().is_none(),
-            "the wake did not shut the scheduler down"
         );
     }
 
@@ -711,13 +750,11 @@ mod tests {
     #[test]
     fn shutdown_wakes_the_task_outside_the_scheduler_lock() {
         let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
-        let observed = park_with_wake_reentrant_waker(&maintenance);
+        let woken = park_with_wake_reentrant_waker(&maintenance);
 
         maintenance.shutdown();
         assert!(
-            maintenance
-                .poll_revision(observed, &Context::from_waker(std::task::Waker::noop()))
-                .is_ready(),
+            woken.load(Ordering::SeqCst),
             "shutdown did not wake the task"
         );
     }

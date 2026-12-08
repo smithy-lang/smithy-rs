@@ -1273,7 +1273,7 @@ returns the supplier to its index and advances or settles the match. Dropping
 an `H1ReservationAction` or `H1CancellationAction` clears the cell reservation
 and settles the admission match. Dropping an `H1Candidate` returns its sender
 before the supplier cell becomes selectable again. Dropping a `DeliveryGuard`
-returns the permit to admission. Fallbacks run no connector, protocol, wake, or
+returns the permit to admission. Fallbacks run no connector, protocol, waker, or
 listener code while a pool lock is held.
 
 A fallback invoked from `Drop` may synchronously acquire a bounded sequence of pool locks to publish its

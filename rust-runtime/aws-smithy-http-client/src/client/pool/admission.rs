@@ -639,8 +639,8 @@ struct CapacityBudget {
     ///
     /// Capacity is conserved as `available + outstanding == limit`. Tracking
     /// identities rather than a count rejects a returned identity that is not
-    /// outstanding, such as a permit returned twice. A permit that is never
-    /// returned is reported by its own destructor.
+    /// outstanding at this origin. A permit that is never returned is reported
+    /// by its own destructor.
     #[cfg(any(debug_assertions, test))]
     outstanding: std::collections::BTreeSet<u64>,
 }

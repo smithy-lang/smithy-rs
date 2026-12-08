@@ -2238,6 +2238,45 @@ mod tests {
         assert!(OriginCell::cancel_waiter(&cell, parked));
     }
 
+    /// A poll whose waker already wakes the parked task drops its clone
+    /// outside the cell lock.
+    ///
+    /// The poll keeps the stored waker, so the handle it drops is its own
+    /// clone. This waker cancels another waiter each time one of its handles
+    /// is dropped, so dropping the clone while the cell lock is held would
+    /// re-enter that lock.
+    #[test]
+    fn repolling_with_the_stored_waker_drops_the_clone_outside_the_cell_lock() {
+        let (_admission, cell, _held) = saturated_bounded_cell();
+        let parked = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
+        let victim = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
+        let drops = StdArc::new(AtomicUsize::new(0));
+        let hook_cell = cell.clone();
+        let hook_drops = drops.clone();
+        let waker = crate::client::pool::test_waker::waker_with_drop_hook(move || {
+            hook_drops.fetch_add(1, Ordering::SeqCst);
+            OriginCell::cancel_waiter(&hook_cell, victim);
+        });
+
+        assert!(cell
+            .poll_waiter(parked, &mut Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(
+            0,
+            drops.load(Ordering::SeqCst),
+            "the first poll did not store its clone"
+        );
+        assert!(cell
+            .poll_waiter(parked, &mut Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(
+            1,
+            drops.load(Ordering::SeqCst),
+            "the second poll did not drop its clone"
+        );
+        assert!(OriginCell::cancel_waiter(&cell, parked));
+    }
+
     /// Parks `parked` behind a waker whose destructor cancels `victim`.
     ///
     /// The returned record then holds the only reference to the waker, so
@@ -4220,7 +4259,10 @@ mod loom_tests {
             let cancel_cell = cell.clone();
             let cancel = loom::thread::spawn(move || OriginCell::cancel_waiter(&cancel_cell, head));
             deliver.join().unwrap();
-            cancel.join().unwrap();
+            assert!(
+                cancel.join().unwrap(),
+                "the delivery's target waiter was not cancelled"
+            );
 
             assert!(
                 wakes(&head_counter) <= 1,
@@ -4375,28 +4417,32 @@ mod loom_tests {
         });
     }
 
-    /// Races HTTP/2 flight completion with cancellation of a second participant.
+    /// Races HTTP/2 flight completion with cancellation of the older of two
+    /// flight participants, with the younger one parked.
     ///
     /// Completion installs the generation and offers its first activation to
-    /// the oldest compatible waiter, which it wakes after unlocking. The second
-    /// participant's cancellation contends for the same cell lock and changes
-    /// which waiters remain eligible for that offer. In both orders the parked
-    /// flight owner must be woken exactly once and observe the activation, and
-    /// the cancelled participant must not be retained.
+    /// the oldest compatible waiter. If cancellation removes the older
+    /// participant first, the parked participant is the oldest and completion
+    /// wakes it. Otherwise the older participant receives the activation and
+    /// its activation turn, cancellation returns that activation, and
+    /// releasing the turn offers the generation to the parked participant. In
+    /// both orders the parked participant must be woken exactly once and
+    /// observe an activation, and the cancelled participant must not be
+    /// retained.
     #[test]
-    fn h2_flight_completion_wakes_the_parked_owner() {
+    fn h2_flight_completion_and_cancellation_wake_the_parked_participant() {
         loom::model(|| {
             let cell = unbounded_cell();
-            let owner = launching_h2_waiter(&cell);
-            let participant = launching_h2_waiter(&cell);
-            let h2::H2FlightDecision::RunFlight(flight) = cell.converge_h2_flight(owner) else {
+            let older = launching_h2_waiter(&cell);
+            let younger = launching_h2_waiter(&cell);
+            let h2::H2FlightDecision::RunFlight(flight) = cell.converge_h2_flight(older) else {
                 panic!("first launching waiter did not start an HTTP/2 flight");
             };
             assert!(matches!(
-                cell.converge_h2_flight(participant),
+                cell.converge_h2_flight(younger),
                 h2::H2FlightDecision::JoinedFlight
             ));
-            let counter = park_waiter(&cell, owner);
+            let counter = park_waiter(&cell, younger);
 
             let (connection, physical) = ConnectionState::unbounded(connection_info(1));
             let completing_cell = cell.clone();
@@ -4411,19 +4457,21 @@ mod loom_tests {
                 )
             });
             let cancelling_cell = cell.clone();
-            let cancelling = loom::thread::spawn(move || {
-                OriginCell::cancel_waiter(&cancelling_cell, participant)
-            });
+            let cancelling =
+                loom::thread::spawn(move || OriginCell::cancel_waiter(&cancelling_cell, older));
             let generation = completing
                 .join()
                 .unwrap()
                 .expect("the sole HTTP/2 flight did not install");
-            assert!(cancelling.join().unwrap());
+            assert!(
+                cancelling.join().unwrap(),
+                "the older flight participant was not cancelled"
+            );
 
             let Some(AcquisitionStep::Resolved(AcquisitionOutcome::H2(activation))) =
-                poll_parked_waiter(&cell, owner, &counter, "flight owner")
+                poll_parked_waiter(&cell, younger, &counter, "parked flight participant")
             else {
-                panic!("flight owner did not receive the installed generation");
+                panic!("parked flight participant did not receive the installed generation");
             };
             drop(activation);
             assert_eq!(0, cell.retained_waiters_for_test());

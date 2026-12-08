@@ -523,8 +523,8 @@ impl AcquisitionQueue {
     ) -> Option<WaiterCancellation> {
         let state = &self.records.get(&waiter)?.state;
         let cancellation = if matches!(state, WaiterState::Waiting { .. }) {
-            // Validate before detaching the waker. Once it is local, this
-            // method must return without another panic-capable check.
+            // Validate before detaching the waker, so a failed consistency
+            // check cannot unwind through its destructor.
             self.assert_consistent();
             let is_head = matches!(
                 self.waiting,
@@ -947,7 +947,7 @@ impl AcquisitionQueue {
 
     /// Offers an H2 activation to the oldest compatible acquisition.
     ///
-    /// `cutoff` is the peer-route priority boundary for this activation turn.
+    /// `cutoff` is the priority boundary of the gate that granted this turn.
     /// The caller passes one only when the oldest compatible acquisition is at
     /// or before it, so the offered acquisition is always within the boundary.
     pub(super) fn offer_h2_activation(
