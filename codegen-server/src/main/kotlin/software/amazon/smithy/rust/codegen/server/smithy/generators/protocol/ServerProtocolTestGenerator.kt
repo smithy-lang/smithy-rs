@@ -550,8 +550,9 @@ class ServerProtocolTestGenerator(
             """,
             *codegenScope,
         )
+        // Pass the value's bytes: since `http` 1.6.0, `HeaderValue`'s string conversions reject non-ASCII characters.
         for (header in headers) {
-            rust(".header(${header.key.dq()}, ${header.value.dq()})")
+            rust(".header(${header.key.dq()}, ${header.value.dq()}.as_bytes())")
         }
 
         // Determine if we need Sync bounds for the body (streaming operations)
