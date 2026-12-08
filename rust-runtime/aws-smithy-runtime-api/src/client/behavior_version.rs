@@ -25,7 +25,7 @@ enum Inner {
     V2026_01_12,
     V2026_11_10,
     V2026_11_17,
-    V2026_12_08,
+    V2026_12_14,
 }
 
 impl BehaviorVersion {
@@ -38,19 +38,19 @@ impl BehaviorVersion {
     /// If, however, you're writing a service that is very latency sensitive, or that has written
     /// code to tune Rust SDK behaviors, consider pinning to a specific major version.
     ///
-    /// The latest version is currently [`BehaviorVersion::v2026_12_08`]
+    /// The latest version is currently [`BehaviorVersion::v2026_12_14`]
     pub fn latest() -> Self {
-        Self::v2026_12_08()
+        Self::v2026_12_14()
     }
 
-    /// Behavior version for December 8th, 2026.
+    /// Behavior version for December 14th, 2026.
     ///
     /// This version changes the default identity cache for AWS SDK clients to one that supports
     /// consistent identity refresh behavior. Generic Smithy clients (non-AWS) continue to use the
     /// lazy identity cache.
-    pub fn v2026_12_08() -> Self {
+    pub fn v2026_12_14() -> Self {
         Self {
-            inner: Inner::V2026_12_08,
+            inner: Inner::V2026_12_14,
         }
     }
 
@@ -76,7 +76,7 @@ impl BehaviorVersion {
     /// [AWS SDK for Rust Developer Guide](https://docs.aws.amazon.com/sdk-for-rust/latest/dg/behavior-versions.html).
     #[deprecated(
         since = "1.23.0",
-        note = "Superseded by v2026_12_08, which changes the default identity cache for AWS SDK clients to one that supports consistent identity refresh behavior."
+        note = "Superseded by v2026_12_14, which changes the default identity cache for AWS SDK clients to one that supports consistent identity refresh behavior."
     )]
     pub fn v2026_11_17() -> Self {
         Self {
@@ -212,10 +212,10 @@ mod tests {
         assert!(BehaviorVersion::latest().is_at_least(BehaviorVersion::v2026_01_12()));
         assert!(BehaviorVersion::latest().is_at_least(BehaviorVersion::v2026_11_10()));
         assert!(BehaviorVersion::latest().is_at_least(BehaviorVersion::v2026_11_17()));
-        assert!(BehaviorVersion::latest().is_at_least(BehaviorVersion::v2026_12_08()));
+        assert!(BehaviorVersion::latest().is_at_least(BehaviorVersion::v2026_12_14()));
         assert!(!BehaviorVersion::v2023_11_09().is_at_least(BehaviorVersion::v2024_03_28()));
         assert!(!BehaviorVersion::v2026_11_10().is_at_least(BehaviorVersion::v2026_11_17()));
-        assert!(!BehaviorVersion::v2026_11_17().is_at_least(BehaviorVersion::v2026_12_08()));
+        assert!(!BehaviorVersion::v2026_11_17().is_at_least(BehaviorVersion::v2026_12_14()));
         assert!(Inner::V2024_03_28 > Inner::V2023_11_09);
         assert!(Inner::V2023_11_09 < Inner::V2024_03_28);
         assert!(Inner::V2024_03_28 < Inner::V2025_01_17);
@@ -223,6 +223,6 @@ mod tests {
         assert!(Inner::V2025_08_07 < Inner::V2026_01_12);
         assert!(Inner::V2026_01_12 < Inner::V2026_11_10);
         assert!(Inner::V2026_11_10 < Inner::V2026_11_17);
-        assert!(Inner::V2026_11_17 < Inner::V2026_12_08);
+        assert!(Inner::V2026_11_17 < Inner::V2026_12_14);
     }
 }

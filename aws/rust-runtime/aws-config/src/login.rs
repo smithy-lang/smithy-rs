@@ -58,7 +58,7 @@ struct Inner {
     sdk_config: SdkConfig,
     time_source: SharedTimeSource,
     last_refresh_attempt: Mutex<Option<SystemTime>>,
-    // This flag is true at v2026_12_08 and later, where the default identity cache is the
+    // This flag is true at v2026_12_14 and later, where the default identity cache is the
     // StaticStabilityCache. That cache owns caching and refresh scheduling, so this provider
     // loads the token from disk on every call and returns an error when a refresh fails. For
     // older behavior versions the flag is false, and this provider keeps its own token cache
@@ -330,7 +330,7 @@ impl Builder {
         let static_stability_via_cache = provider_config
             .behavior_version()
             .unwrap_or_else(BehaviorVersion::latest)
-            .is_at_least(BehaviorVersion::v2026_12_08());
+            .is_at_least(BehaviorVersion::v2026_12_14());
         let inner = Arc::new(Inner {
             fs,
             env,

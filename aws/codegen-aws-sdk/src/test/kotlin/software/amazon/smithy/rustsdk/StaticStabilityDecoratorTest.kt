@@ -15,7 +15,7 @@ import software.amazon.smithy.rust.codegen.core.testutil.integrationTest
 
 internal class StaticStabilityDecoratorTest {
     @Test
-    fun `bare AWS client defaults to the static-stability cache at v2026_12_08`() {
+    fun `bare AWS client defaults to the static-stability cache at v2026_12_14`() {
         awsSdkIntegrationTest(SdkCodegenIntegrationTest.model) { ctx, rustCrate ->
             val rc = ctx.runtimeConfig
             val moduleName = ctx.moduleUseName()
@@ -116,8 +116,8 @@ internal class StaticStabilityDecoratorTest {
                     ##[::tokio::test]
                     async fn static_stability_cache_serves_cached_on_refresh_failure() {
                         assert!(
-                            second_call_succeeds(#{BehaviorVersion}::v2026_12_08()).await,
-                            "at v2026_12_08 the static-stability cache should serve the cached credential",
+                            second_call_succeeds(#{BehaviorVersion}::v2026_12_14()).await,
+                            "at v2026_12_14 the static-stability cache should serve the cached credential",
                         );
                     }
 
@@ -191,7 +191,7 @@ internal class StaticStabilityDecoratorTest {
                         ]);
 
                         let config = $moduleName::Config::builder()
-                            .behavior_version(#{BehaviorVersion}::v2026_12_08())
+                            .behavior_version(#{BehaviorVersion}::v2026_12_14())
                             .http_client(http_client)
                             .time_source(#{StaticTimeSource}::new(now))
                             .sleep_impl(#{SharedAsyncSleep}::new(#{TokioSleep}::new()))
@@ -215,7 +215,7 @@ internal class StaticStabilityDecoratorTest {
                         );
                     }
 
-                    // Before v2026_12_08, an invalid credential error is returned without a retry.
+                    // Before v2026_12_14, an invalid credential error is returned without a retry.
                     // The test uses v2026_11_17 because AWS SDK clients turn off retries by default
                     // before v2026_01_12, and an older version would pass without the gate.
                     ##[allow(deprecated)]
@@ -387,7 +387,7 @@ internal class StaticStabilityDecoratorTest {
                             ),
                         ]);
                         let config = $moduleName::Config::builder()
-                            .behavior_version(#{BehaviorVersion}::v2026_12_08())
+                            .behavior_version(#{BehaviorVersion}::v2026_12_14())
                             .http_client(http_client.clone())
                             .time_source(#{StaticTimeSource}::new(now))
                             .sleep_impl(#{SharedAsyncSleep}::new(#{TokioSleep}::new()))

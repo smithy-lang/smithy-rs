@@ -51,7 +51,7 @@ class OperationRetryClassifiersFeature(
  * [builderCalls] adds calls on the classifier builder, such as `.transient_errors(..)`.
  *
  * The plugin is rendered in `operation_runtime_plugins`, where `client_config` is in scope. The
- * classifier retries invalid credential errors only at `BehaviorVersion::v2026_12_08` and later.
+ * classifier retries invalid credential errors only at `BehaviorVersion::v2026_12_14` and later.
  * Clients on older behavior versions do not retry them.
  */
 fun awsErrorCodeClassifierPlugin(
@@ -70,7 +70,7 @@ fun awsErrorCodeClassifierPlugin(
                         .invalid_credential_errors(
                             if client_config
                                 .behavior_version
-                                .is_some_and(|bv| bv.is_at_least(#{BehaviorVersion}::v2026_12_08()))
+                                .is_some_and(|bv| bv.is_at_least(#{BehaviorVersion}::v2026_12_14()))
                             {
                                 &[$codes] as &[&'static str]
                             } else {

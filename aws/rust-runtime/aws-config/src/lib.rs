@@ -1061,7 +1061,7 @@ mod loader {
                 None => match self.behavior_version {
                     // For this behavior version and later, the default identity cache is the
                     // static-stability cache.
-                    Some(bv) if bv.is_at_least(BehaviorVersion::v2026_12_08()) => {
+                    Some(bv) if bv.is_at_least(BehaviorVersion::v2026_12_14()) => {
                         Some(StaticStabilityCache::builder().build())
                     }
                     #[allow(deprecated)]
