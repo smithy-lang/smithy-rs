@@ -131,7 +131,7 @@ pub async fn main() {
         .expect("failed to build an instance of PokemonService");
 
     let metrics_layer = MetricsLayer::builder()
-        .init_metrics(|_req| {
+        .init_metrics(|_parts| {
             let mut metrics = PokemonMetrics::default();
             metrics.request_metrics.test_request_metric = Some("test request metric".to_string());
 

@@ -23,7 +23,8 @@ use crate::traits::InitMetrics;
 use crate::traits::ResponseMetrics;
 use crate::traits::ThreadSafeCloseEntry;
 use crate::traits::ThreadSafeEntrySink;
-use crate::types::HttpRequest;
+use crate::types::GenericHttpRequest;
+use crate::types::HttpRequestParts;
 use crate::types::HttpResponse;
 
 pin_project! {
@@ -87,7 +88,7 @@ where
     pub(crate) init_metrics: Init,
     pub(crate) response_metrics: Option<Res>,
     pub(crate) default_metrics_extension_fn: fn(
-        &mut HttpRequest,
+        &mut HttpRequestParts,
         &mut Entry,
         DefaultRequestMetricsConfig,
         DefaultResponseMetricsConfig,
@@ -121,10 +122,10 @@ where
         }
     }
 }
-impl<Ser, Entry, Sink, Init, Res> Service<HttpRequest>
+impl<B, Ser, Entry, Sink, Init, Res> Service<GenericHttpRequest<B>>
     for MetricsLayerService<Ser, Entry, Sink, Init, Res>
 where
-    Ser: Service<HttpRequest, Response = HttpResponse> + Clone,
+    Ser: Service<GenericHttpRequest<B>, Response = HttpResponse> + Clone,
     Ser::Future: Send + 'static,
     Entry: ThreadSafeCloseEntry + HasSmithyMetrics,
     Sink: ThreadSafeEntrySink<Entry>,
@@ -139,16 +140,16 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, mut req: HttpRequest) -> Self::Future {
-        let mut metrics = (self.init_metrics)(&mut req);
+    fn call(&mut self, req: GenericHttpRequest<B>) -> Self::Future {
+        let (mut parts, body) = req.into_parts();
+        let mut metrics = (self.init_metrics)(&mut parts);
 
         // Obtain a producer handle for this request's metrics pool and store it
         // in the request extensions as a `SmithyMetricsPool`. Independently-owned
         // middleware and libraries that hold the request can pull it out and
         // contribute child metrics that flatten into this request's entry.
         let pool_handle = metrics.smithy_metrics().metrics_pool.handle();
-        req.extensions_mut()
-            .insert(SmithyMetricsPool::new(pool_handle));
+        parts.extensions.insert(SmithyMetricsPool::new(pool_handle));
 
         // We increment the outstanding requests and get the count at this layer
         // (typically outer middleware) so we can get this as close to the time
@@ -159,7 +160,7 @@ where
             .increment();
 
         (self.default_metrics_extension_fn)(
-            &mut req,
+            &mut parts,
             &mut metrics,
             self.default_req_metrics_config.clone(),
             self.default_res_metrics_config.clone(),
@@ -169,7 +170,7 @@ where
         );
 
         MetricsLayerServiceFuture {
-            inner: self.inner.call(req),
+            inner: self.inner.call(GenericHttpRequest::from_parts(parts, body)),
             metrics,
             response_metrics: self.response_metrics.clone(),
             default_service_state: self.default_service_counters.clone(),
