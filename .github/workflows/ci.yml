@@ -562,6 +562,8 @@ jobs:
       # i686-unknown-linux-gnu. Only the test leg excludes the two AWS crates, because the AWS build leg passes no features.
       # Each is still compiled on these legs as a dependency of a selected member, so what they lose is their own tests and
       # optional features.
+      # We exclude `aws-smithy-http-server`, `aws-smithy-http-server-metrics` and `aws-smithy-http-server-metrics-macro` from
+      # the 32-bit powerpc leg, because they need `AtomicU64`, which powerpc-unknown-linux-gnu does not support
       # We exclude `aws-smithy-wasm` because it is only meant to build for WASM targets
       # We exclude `aws-smithy-lang` from tests (it is still built) because its endpoint compiler parity tests are too slow under emulation
       matrix:
@@ -597,6 +599,7 @@ jobs:
             --exclude aws-smithy-http-server-typescript
             --exclude aws-smithy-experimental
             --exclude aws-smithy-http-client
+            --exclude aws-smithy-http-server
             --exclude aws-smithy-http-server-metrics
             --exclude aws-smithy-http-server-metrics-macro
             --exclude aws-smithy-wasm
@@ -608,6 +611,7 @@ jobs:
             --exclude aws-smithy-http-server-typescript
             --exclude aws-smithy-experimental
             --exclude aws-smithy-http-client
+            --exclude aws-smithy-http-server
             --exclude aws-smithy-http-server-metrics
             --exclude aws-smithy-http-server-metrics-macro
             --exclude aws-smithy-wasm
