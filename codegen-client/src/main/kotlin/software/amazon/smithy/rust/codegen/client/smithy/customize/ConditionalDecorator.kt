@@ -187,4 +187,14 @@ open class ConditionalDecorator(
         false.maybeApply(codegenContext) {
             delegateTo.requiresLegacySerde(codegenContext)
         }
+
+    final override fun requiresSchemaSerde(codegenContext: ClientCodegenContext): Boolean =
+        false.maybeApply(codegenContext) {
+            delegateTo.requiresSchemaSerde(codegenContext)
+        }
+
+    final override fun schemaTraits(codegenContext: ClientCodegenContext): Set<ShapeId> =
+        emptySet<ShapeId>().maybeApply(codegenContext) {
+            delegateTo.schemaTraits(codegenContext)
+        }
 }

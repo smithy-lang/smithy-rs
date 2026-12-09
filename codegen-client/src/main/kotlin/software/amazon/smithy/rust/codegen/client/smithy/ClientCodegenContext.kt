@@ -15,6 +15,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.CodegenTarget
 import software.amazon.smithy.rust.codegen.core.smithy.ModuleDocProvider
 import software.amazon.smithy.rust.codegen.core.smithy.RustSymbolProvider
 import software.amazon.smithy.rust.codegen.core.smithy.generators.BuilderInstantiator
+import software.amazon.smithy.rust.codegen.core.smithy.generators.SchemaTraitFilter
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.Protocol
 
 /**
@@ -38,6 +39,20 @@ data class ClientCodegenContext(
         model, symbolProvider, moduleDocProvider, serviceShape, protocol, settings, CodegenTarget.CLIENT,
     ) {
     val enableUserConfigurableRuntimePlugins: Boolean get() = settings.codegenConfig.enableUserConfigurableRuntimePlugins
+
+    // Both lazies are evaluated once per context, after the last `copy()` of the visitor's setup (a `copy()` resets a
+    // `by lazy` delegate), so every schema of the run agrees on them.
+
+    /** The root decorator's [ClientCodegenDecorator.requiresSchemaSerde] answer, which is a per-service constant. */
+    val requiresSchemaSerde: Boolean by lazy { rootDecorator.requiresSchemaSerde(this) }
+
+    /**
+     * The trait filter every schema generated for this service is rendered with: the
+     * [SchemaTraitFilter.DEFAULT_INCLUDED_TRAITS] plus whatever [ClientCodegenDecorator.schemaTraits] contributes.
+     */
+    override val schemaTraitFilter: SchemaTraitFilter by lazy {
+        SchemaTraitFilter(model, rootDecorator.schemaTraits(this))
+    }
 
     override fun builderInstantiator(): BuilderInstantiator {
         return ClientBuilderInstantiator(this)
