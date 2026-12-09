@@ -1,6 +1,9 @@
 <!-- Do not manually edit this file. Use the `changelogger` tool. -->
 December 8th, 2026
 ==================
+
+December 8th, 2026
+==================
 **Breaking Changes:**
 - :warning: (client, [smithy-rs#4805](https://github.com/smithy-lang/smithy-rs/issues/4805), [smithy-rs#4828](https://github.com/smithy-lang/smithy-rs/issues/4828), @yychen23) Generated AWS SDK crates no longer enable the legacy `rustls` feature by default, so a default build no longer compiles the `hyper` 0.14 / `http` 0.2.x stack. Combined with the companion change making `http` 0.2.x opt-in across the runtime crates, a crate that depends on a generated SDK crate with default features has no `http` 0.2.x in its dependency tree, in either normal or dev scope. A default S3 client drops 12 packages, and only the 1.x generation resolves: `rustls` 0.23, `rustls-webpki` 0.103, `hyper` 1.x, `http` 1.x.
 
