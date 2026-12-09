@@ -569,27 +569,68 @@ jobs:
         - target: i686-unknown-linux-gnu
           build_smithy_rs_features: --all-features
           build_aws_exclude: ''
-          build_smithy_rs_exclude: --exclude aws-smithy-http-server-python --exclude aws-smithy-http-server-typescript --exclude aws-smithy-experimental --exclude aws-smithy-http-client --exclude aws-smithy-wasm --exclude aws-smithy-checksums --exclude aws-smithy-runtime
+          build_smithy_rs_exclude: >-
+            --exclude aws-smithy-http-server-python
+            --exclude aws-smithy-http-server-typescript
+            --exclude aws-smithy-experimental
+            --exclude aws-smithy-http-client
+            --exclude aws-smithy-wasm
+            --exclude aws-smithy-checksums
+            --exclude aws-smithy-runtime
           test_smithy_rs_features: --all-features
           test_aws_features: --all-features
           test_aws_exclude: --exclude aws-sigv4 --exclude aws-runtime
-          test_smithy_rs_exclude: --exclude aws-smithy-http-server-python --exclude aws-smithy-http-server-typescript --exclude aws-smithy-experimental --exclude aws-smithy-http-client  --exclude aws-smithy-wasm --exclude aws-smithy-checksums --exclude aws-smithy-runtime --exclude aws-smithy-lang
+          test_smithy_rs_exclude: >-
+            --exclude aws-smithy-http-server-python
+            --exclude aws-smithy-http-server-typescript
+            --exclude aws-smithy-experimental
+            --exclude aws-smithy-http-client
+            --exclude aws-smithy-wasm
+            --exclude aws-smithy-checksums
+            --exclude aws-smithy-runtime
+            --exclude aws-smithy-lang
         - target: powerpc-unknown-linux-gnu
           build_smithy_rs_features: ''
           build_aws_exclude: --exclude aws-inlineable
-          build_smithy_rs_exclude: --exclude aws-smithy-http-server-python --exclude aws-smithy-http-server-typescript --exclude aws-smithy-experimental --exclude aws-smithy-http-client --exclude aws-smithy-http-server-metrics --exclude aws-smithy-http-server-metrics-macro  --exclude aws-smithy-wasm
+          build_smithy_rs_exclude: >-
+            --exclude aws-smithy-http-server-python
+            --exclude aws-smithy-http-server-typescript
+            --exclude aws-smithy-experimental
+            --exclude aws-smithy-http-client
+            --exclude aws-smithy-http-server-metrics
+            --exclude aws-smithy-http-server-metrics-macro
+            --exclude aws-smithy-wasm
           test_smithy_rs_features: ''
           test_aws_features: ''
           test_aws_exclude: --exclude aws-inlineable
-          test_smithy_rs_exclude: --exclude aws-smithy-http-server-python --exclude aws-smithy-http-server-typescript --exclude aws-smithy-experimental --exclude aws-smithy-http-client --exclude aws-smithy-http-server-metrics --exclude aws-smithy-http-server-metrics-macro  --exclude aws-smithy-wasm --exclude aws-smithy-lang
+          test_smithy_rs_exclude: >-
+            --exclude aws-smithy-http-server-python
+            --exclude aws-smithy-http-server-typescript
+            --exclude aws-smithy-experimental
+            --exclude aws-smithy-http-client
+            --exclude aws-smithy-http-server-metrics
+            --exclude aws-smithy-http-server-metrics-macro
+            --exclude aws-smithy-wasm
+            --exclude aws-smithy-lang
         - target: powerpc64-unknown-linux-gnu
           build_smithy_rs_features: ''
           build_aws_exclude: --exclude aws-inlineable
-          build_smithy_rs_exclude: --exclude aws-smithy-http-server-python --exclude aws-smithy-http-server-typescript --exclude aws-smithy-experimental --exclude aws-smithy-http-client  --exclude aws-smithy-wasm
+          build_smithy_rs_exclude: >-
+            --exclude aws-smithy-http-server-python
+            --exclude aws-smithy-http-server-typescript
+            --exclude aws-smithy-experimental
+            --exclude aws-smithy-http-client
+            --exclude aws-smithy-wasm
           test_smithy_rs_features: ''
           test_aws_features: ''
           test_aws_exclude: --exclude aws-inlineable
-          test_smithy_rs_exclude: --exclude aws-smithy-http-server-python --exclude aws-smithy-http-server-typescript --exclude aws-smithy-experimental --exclude aws-smithy-http-client  --exclude aws-smithy-wasm --exclude aws-smithy-lang
+          test_smithy_rs_exclude: >-
+            --exclude aws-smithy-http-server-python
+            --exclude aws-smithy-http-server-typescript
+            --exclude aws-smithy-experimental
+            --exclude aws-smithy-http-client
+            --exclude aws-smithy-wasm
+            --exclude aws-smithy-lang
     steps:
     - name: Checkout
       uses: actions/checkout@v4
