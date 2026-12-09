@@ -5,6 +5,7 @@
 
 package software.amazon.smithy.rust.codegen.core.smithy.protocols.parse
 
+import software.amazon.smithy.rust.codegen.core.rustlang.rust
 import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
 import software.amazon.smithy.rust.codegen.core.smithy.CodegenContext
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
@@ -20,6 +21,9 @@ import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
  *     </SomeOperationResult>
  * </SomeOperationResponse>
  * ```
+ *
+ * Elements other than the result inside the response, such as `ResponseMetadata`, are skipped,
+ * whatever their order.
  *
  * This class wraps [XmlBindingTraitParserGenerator] and uses it to render the vast majority
  * of the response parsing, but it overrides [operationParser] to add the protocol differences.
@@ -40,22 +44,18 @@ class AwsQueryParserGenerator(
                 if !(${XmlBindingTraitParserGenerator.XmlName(responseWrapperName).matchExpression("start_el")}) {
                     return Err(#{XmlDecodeError}::custom(format!("invalid root, expected $responseWrapperName got {start_el:?}")))
                 }
-                if let Some(mut result_tag) = decoder.next_tag() {
+                loop {
+                    let Some(mut result_tag) = decoder.next_tag() else {
+                        return Err(#{XmlDecodeError}::custom("expected $resultWrapperName tag"));
+                    };
                     let start_el = result_tag.start_el();
                     if !(${XmlBindingTraitParserGenerator.XmlName(resultWrapperName).matchExpression("start_el")}) {
-                        return Err(#{XmlDecodeError}::custom(format!("invalid result, expected $resultWrapperName got {start_el:?}")))
+                        continue;
                     }
                 """,
                 "XmlDecodeError" to context.xmlDecodeErrorType,
             )
             inner("result_tag")
-            rustTemplate(
-                """
-                } else {
-                    return Err(#{XmlDecodeError}::custom("expected $resultWrapperName tag"))
-                };
-                """,
-                "XmlDecodeError" to context.xmlDecodeErrorType,
-            )
+            rust("break; }")
         },
 ) : StructuredDataParserGenerator by xmlBindingTraitParserGenerator

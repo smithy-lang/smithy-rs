@@ -69,6 +69,38 @@ class AwsQueryParserGeneratorTest {
                     assert_eq!(output.some_val, Some("Some value".to_string()));
                 """,
             )
+            unitTest(
+                name = "result_after_response_metadata",
+                test = """
+                    let xml = br#"
+                    <SomeOperationResponse>
+                        <ResponseMetadata>
+                            <RequestId>request-id</RequestId>
+                        </ResponseMetadata>
+                        <SomeOperationResult someAttribute="5">
+                            <someVal>Some value</someVal>
+                        </SomeOperationResult>
+                    </SomeOperationResponse>
+                    "#;
+                    let output = ${format(operationParser)}(xml, test_output::SomeOperationOutput::builder()).unwrap().build();
+                    assert_eq!(output.some_attribute, Some(5));
+                    assert_eq!(output.some_val, Some("Some value".to_string()));
+                """,
+            )
+            unitTest(
+                name = "missing_result",
+                test = """
+                    let xml = br#"
+                    <SomeOperationResponse>
+                        <ResponseMetadata>
+                            <RequestId>request-id</RequestId>
+                        </ResponseMetadata>
+                    </SomeOperationResponse>
+                    "#;
+                    let err = ${format(operationParser)}(xml, test_output::SomeOperationOutput::builder()).unwrap_err();
+                    assert!(err.to_string().contains("expected SomeOperationResult tag"), "{err}");
+                """,
+            )
         }
         model.lookup<StructureShape>("test#SomeOutput").also { struct ->
             struct.renderWithModelBuilder(model, symbolProvider, project)
