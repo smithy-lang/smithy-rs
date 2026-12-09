@@ -5,7 +5,7 @@
 
 // This module reads an error response into a modeled or unhandled `DynamicOperationError`.
 
-use super::document::read_struct;
+use super::document::{model_member, read_members};
 use crate::error::DynamicOperationError;
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
@@ -13,8 +13,10 @@ use aws_smithy_runtime_api::client::interceptors::context::Error;
 use aws_smithy_runtime_api::client::orchestrator::{HttpResponse, OrchestratorError};
 use aws_smithy_schema::error_envelope::sanitize_error_code;
 use aws_smithy_schema::protocol::SharedClientProtocol;
+use aws_smithy_schema::serde::{SerdeError, ShapeDeserializer};
 use aws_smithy_schema::Schema;
 use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::error::metadata::ErrorMetadata;
 use aws_smithy_types::retry::ErrorKind;
 use aws_smithy_types::DocumentV2;
 
@@ -45,10 +47,19 @@ pub(super) fn read_error(
     let mut deserializer = protocol
         .deserialize_error_response(response, cfg)
         .map_err(OrchestratorError::other)?;
-    let mut members =
-        read_struct(schemas, schema, &mut *deserializer).map_err(OrchestratorError::other)?;
+    modeled_error(schemas, schema, &mut *deserializer, meta).map_err(OrchestratorError::other)
+}
+
+// Reads a modeled error of the error structure `schema` through a protocol's deserializer.
+pub(super) fn modeled_error(
+    schemas: &RuntimeSchemaSet,
+    schema: &Schema<'_>,
+    deserializer: &mut dyn ShapeDeserializer,
+    meta: ErrorMetadata,
+) -> Result<DynamicOperationError, SerdeError> {
+    let mut members = read_members(schemas, schema, deserializer)?;
     // A generated error takes its message from the error metadata when the body has none.
-    if let (Some(message), DocumentV2::Object(members)) = (meta.message(), &mut members) {
+    if let Some(message) = meta.message() {
         if let Some(name) = message_member(schema).filter(|name| !members.contains_key(name)) {
             members.insert(name.to_owned(), DocumentV2::String(message.to_owned()));
         }
@@ -57,8 +68,19 @@ pub(super) fn read_error(
         ShapeId::new(schema.shape_id().as_str()).expect("runtime schemas have valid shape IDs");
     let retryable = retryable_kind(schemas, &shape_id);
     Ok(DynamicOperationError::modeled(
-        shape_id, members, retryable, meta,
+        shape_id,
+        DocumentV2::Object(members),
+        retryable,
+        meta,
     ))
+}
+
+// Returns whether the member schema `member` targets an error structure, such as an exception
+// member of an event stream union.
+// TODO(aws-smithy-lang): Read `@error` from the schema, once runtime schemas carry every model
+// trait.
+pub(super) fn is_error(schemas: &RuntimeSchemaSet, member: &Schema<'_>) -> bool {
+    model_member(schemas, member).is_some_and(|member| member.target_shape().has_trait(&ERROR))
 }
 
 // Finds the error schema whose shape name matches the wire error `code`. A `namespace#` prefix

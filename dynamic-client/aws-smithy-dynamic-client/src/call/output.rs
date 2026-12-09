@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use super::EventReceiver;
 use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::DocumentV2;
 use std::fmt;
@@ -10,12 +11,19 @@ use std::fmt;
 /// The output of one successful call.
 pub struct DynamicOutput {
     members: DocumentV2,
-    payload: Option<ByteStream>,
+    stream: Option<OutputStream>,
+}
+
+// The `@streaming` member of an output. An output has at most one, so it has a payload or events,
+// never both.
+pub(crate) enum OutputStream {
+    Payload(ByteStream),
+    Events(EventReceiver),
 }
 
 impl DynamicOutput {
-    pub(crate) fn new(members: DocumentV2, payload: Option<ByteStream>) -> Self {
-        Self { members, payload }
+    pub(crate) fn new(members: DocumentV2, stream: Option<OutputStream>) -> Self {
+        Self { members, stream }
     }
 
     /// Returns the output members, as a document object keyed by the Smithy member names of the
@@ -33,11 +41,31 @@ impl DynamicOutput {
     /// body of a download.
     ///
     /// The payload streams the response body, so `send()` returns before the caller reads the
-    /// body.
-    /// Taking the payload leaves the members readable. Returns `None` for an operation without a
-    /// `@streaming` blob output member, and after the first take.
+    /// body. Taking the payload leaves the members readable. Returns `None` for an operation
+    /// without a `@streaming` blob output member, and after the first take.
     pub fn take_payload(&mut self) -> Option<ByteStream> {
-        self.payload.take()
+        match self.stream.take() {
+            Some(OutputStream::Payload(payload)) => Some(payload),
+            stream => {
+                self.stream = stream;
+                None
+            }
+        }
+    }
+
+    /// Takes the events of an operation with an output event stream.
+    ///
+    /// The events stream from the response body, so `send()` returns before the service sends
+    /// them. Taking the events leaves the members readable. Returns `None` for an operation
+    /// without an output event stream, and after the first take.
+    pub fn take_events(&mut self) -> Option<EventReceiver> {
+        match self.stream.take() {
+            Some(OutputStream::Events(events)) => Some(events),
+            stream => {
+                self.stream = stream;
+                None
+            }
+        }
     }
 }
 

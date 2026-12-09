@@ -60,9 +60,9 @@ fn key(key: &str) -> DocumentV2 {
 
 // `OneShot` is a one-shot body of unknown length. The orchestrator can't clone it for a retry.
 // Polling it sets `polled`.
-struct OneShot {
-    data: Option<Bytes>,
-    polled: Arc<AtomicBool>,
+pub(super) struct OneShot {
+    pub(super) data: Option<Bytes>,
+    pub(super) polled: Arc<AtomicBool>,
 }
 
 impl OneShot {
@@ -274,6 +274,7 @@ async fn a_download_has_the_output_members_and_the_payload() {
         .send()
         .await
         .unwrap();
+    assert!(output.take_events().is_none());
     let payload = output.take_payload().expect("the output has a payload");
     assert_eq!(&b"hello"[..], collect(payload).await);
     assert!(output.take_payload().is_none());

@@ -7,8 +7,10 @@
 
 mod document;
 mod error;
+mod events;
 
-use crate::call::{DynamicInput, DynamicOutput};
+use crate::call::{DynamicInput, DynamicOutput, EventReceiver, OutputStream};
+use aws_smithy_http::event_stream::Receiver;
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -24,15 +26,27 @@ use aws_smithy_types::DocumentV2;
 use document::read_struct;
 pub(crate) use document::{check_input, SerializableDocument};
 use error::read_error;
+use events::EventUnmarshaller;
 use std::sync::Arc;
 
-// Returns the `@streaming` blob member of an operation's input or output schema.
-pub(crate) fn streaming_blob<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>> {
+// Returns the `@streaming` member of an operation's input or output schema: a blob, or the union
+// of an event stream.
+fn streaming_member<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>> {
     schema
         .members()
         .iter()
         .copied()
-        .find(|member| member.streaming() && member.shape_type() == ShapeType::Blob)
+        .find(|member| member.streaming())
+}
+
+// Returns the `@streaming` blob member of an operation's input or output schema.
+pub(crate) fn streaming_blob<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>> {
+    streaming_member(schema).filter(|member| member.shape_type() == ShapeType::Blob)
+}
+
+// Returns the event stream member of an operation's input or output schema.
+fn event_stream<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>> {
+    streaming_member(schema).filter(|member| member.shape_type() == ShapeType::Union)
 }
 
 // The serializer writes the input through the protocol, by the input's schema.
@@ -66,6 +80,13 @@ impl SerializeRequest for DocumentSerializer {
                 if !headers.contains_key("Content-Length") {
                     headers.insert("Content-Length", length.to_string());
                 }
+            }
+        }
+        // A request for an output event stream also accepts event stream messages.
+        if event_stream(input.output_schema()).is_some() {
+            if let Some(accept) = request.headers().get("accept") {
+                let accept = format!("application/vnd.amazon.eventstream, {accept}");
+                request.headers_mut().insert("accept", accept);
             }
         }
         Ok(request)
@@ -109,24 +130,41 @@ impl DocumentDeserializer {
 }
 
 impl DeserializeResponse for DocumentDeserializer {
-    // Reads a successful response of an operation with a `@streaming` blob output member. The
-    // protocol reads the members from the headers and the status code. The body moves into the
-    // payload unread. For any other response, this method returns `None`, so the orchestrator
-    // reads the body and calls `deserialize_nonstreaming_with_config`.
+    // Reads a successful response of an operation with a `@streaming` output member. The
+    // protocol reads the members from the headers and the status code. The body moves unread
+    // into the payload of a blob, or into the receiver of an event stream. For any other
+    // response, this method returns `None`, so the orchestrator reads the body and calls
+    // `deserialize_nonstreaming_with_config`.
     fn deserialize_streaming_with_config(
         &self,
         response: &mut HttpResponse,
         cfg: &ConfigBag,
     ) -> Option<Result<Output, OrchestratorError<Error>>> {
-        streaming_blob(self.output_schema())?;
         if !response.status().is_success() {
             return None;
         }
-        let output = self.read_members(response, cfg).map(|members| {
-            let payload = ByteStream::new(response.take_body());
-            Output::erase(DynamicOutput::new(members, Some(payload)))
-        });
-        Some(output)
+        let schema = self.output_schema();
+        let output = if event_stream(schema).is_some() {
+            // The body moves into the receiver first, so an RPC protocol reads the output members
+            // from an empty body, even when the body is in memory.
+            let protocol = cfg
+                .load::<SharedClientProtocol>()
+                .expect("build() stores the protocol")
+                .clone();
+            let unmarshaller =
+                EventUnmarshaller::new(self.schemas.clone(), self.operation.clone(), protocol);
+            let events = EventReceiver::new(Receiver::new(unmarshaller, response.take_body()));
+            self.read_members(response, cfg)
+                .map(|members| DynamicOutput::new(members, Some(OutputStream::Events(events))))
+        } else if streaming_blob(schema).is_some() {
+            self.read_members(response, cfg).map(|members| {
+                let payload = ByteStream::new(response.take_body());
+                DynamicOutput::new(members, Some(OutputStream::Payload(payload)))
+            })
+        } else {
+            return None;
+        };
+        Some(output.map(Output::erase))
     }
 
     fn deserialize_nonstreaming_with_config(

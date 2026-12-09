@@ -9,7 +9,7 @@ mod coerce;
 mod correct;
 
 pub(crate) use coerce::check_input;
-use correct::fill_missing;
+pub(super) use correct::fill_missing;
 
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::shape::MemberView;
@@ -152,6 +152,27 @@ pub(crate) fn read_struct(
     schema: &Schema<'_>,
     deserializer: &mut dyn ShapeDeserializer,
 ) -> Result<DocumentV2, SerdeError> {
+    read_members(schemas, schema, deserializer).map(DocumentV2::Object)
+}
+
+// Reads the members of a structure or union through a protocol's deserializer.
+pub(super) fn read_members(
+    schemas: &RuntimeSchemaSet,
+    schema: &Schema<'_>,
+    deserializer: &mut dyn ShapeDeserializer,
+) -> Result<DocumentObject, SerdeError> {
+    read_members_filtered(schemas, schema, deserializer, |_| false)
+}
+
+// Reads the members of a structure or union through a protocol's deserializer. It skips the
+// members that `skip` returns true for. The skipped values are still consumed, so the
+// deserializer stays aligned.
+pub(super) fn read_members_filtered(
+    schemas: &RuntimeSchemaSet,
+    schema: &Schema<'_>,
+    deserializer: &mut dyn ShapeDeserializer,
+    skip: impl Fn(&Schema<'_>) -> bool,
+) -> Result<DocumentObject, SerdeError> {
     let schema = target_schema(schemas, schema)?;
     // The members keep their order from the response.
     let mut members = DocumentObject::new();
@@ -160,6 +181,9 @@ pub(crate) fn read_struct(
         let Some(name) = member.member_name() else {
             return deserializer.skip_value();
         };
+        if skip(member) {
+            return deserializer.skip_value();
+        }
         if deserializer.is_null() {
             return deserializer.read_null();
         }
@@ -167,7 +191,7 @@ pub(crate) fn read_struct(
         Ok(())
     })?;
     fill_missing(schemas, schema, &mut members);
-    Ok(DocumentV2::Object(members))
+    Ok(members)
 }
 
 fn read_value(
@@ -233,7 +257,7 @@ fn read_item(
 // looked up in the model.
 // TODO(aws-smithy-lang): Read the target schema of a member from `RuntimeSchemaSet` directly.
 // Then the model lookup goes away, along with the parse of the member ID into a model `ShapeId`.
-fn target_schema<'s>(
+pub(super) fn target_schema<'s>(
     schemas: &'s RuntimeSchemaSet,
     schema: &'s Schema<'s>,
 ) -> Result<&'s Schema<'s>, SerdeError> {
@@ -253,7 +277,10 @@ fn target_schema<'s>(
 // Returns the model member of a member schema.
 // TODO(aws-smithy-lang): Drop this lookup once runtime schemas carry every model trait, such as
 // `@required` and `@default`.
-fn model_member<'s>(schemas: &'s RuntimeSchemaSet, schema: &Schema<'_>) -> Option<MemberView<'s>> {
+pub(super) fn model_member<'s>(
+    schemas: &'s RuntimeSchemaSet,
+    schema: &Schema<'_>,
+) -> Option<MemberView<'s>> {
     let id = ShapeId::new(schema.shape_id().as_str()).ok()?;
     schemas.model().get_shape(&id)?.as_member()
 }

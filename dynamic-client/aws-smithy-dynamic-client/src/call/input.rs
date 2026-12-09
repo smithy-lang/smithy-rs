@@ -65,6 +65,14 @@ impl DynamicInput {
     pub(crate) fn take_payload(&mut self) -> Option<ByteStream> {
         self.payload.take()
     }
+
+    // Returns the output schema of the operation, for the serializer to read.
+    pub(crate) fn output_schema(&self) -> &Schema<'_> {
+        self.schemas
+            .operation(&self.operation)
+            .expect("the client found the operation")
+            .output()
+    }
 }
 
 impl SerializableStruct for DynamicInput {

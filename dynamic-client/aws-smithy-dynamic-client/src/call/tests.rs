@@ -26,6 +26,7 @@ mod aws_sdk;
 mod compression;
 mod config_override;
 mod errors;
+mod events;
 mod idempotency;
 mod input;
 mod operation_plugin;

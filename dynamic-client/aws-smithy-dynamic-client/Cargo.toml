@@ -34,6 +34,8 @@ aws-smithy-async = { path = "../../rust-runtime/aws-smithy-async" }
 aws-smithy-dynamic-client-api = { path = "../aws-smithy-dynamic-client-api" }
 aws-smithy-cbor = { path = "../../rust-runtime/aws-smithy-cbor" }
 aws-smithy-compression = { path = "../../rust-runtime/aws-smithy-compression" }
+aws-smithy-eventstream = { path = "../../rust-runtime/aws-smithy-eventstream" }
+aws-smithy-http = { path = "../../rust-runtime/aws-smithy-http", features = ["event-stream"] }
 aws-smithy-json = { path = "../../rust-runtime/aws-smithy-json" }
 aws-smithy-lang = { path = "../../rust-runtime/aws-smithy-lang", features = ["runtime-schema"] }
 aws-smithy-query = { path = "../../rust-runtime/aws-smithy-query" }

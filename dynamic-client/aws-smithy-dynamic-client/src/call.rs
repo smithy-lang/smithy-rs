@@ -22,12 +22,15 @@ use plugin::per_call_plugins;
 use std::fmt;
 use tracing::Instrument;
 
+mod events;
 mod input;
 mod output;
 mod plugin;
 
+pub use events::EventReceiver;
 pub use input::DynamicInput;
 pub use output::DynamicOutput;
+pub(crate) use output::OutputStream;
 
 /// The result of one call.
 pub type CallResult = Result<DynamicOutput, SdkError<DynamicOperationError, HttpResponse>>;

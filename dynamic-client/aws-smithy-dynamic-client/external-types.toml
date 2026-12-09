@@ -32,6 +32,7 @@ allowed_external_types = [
     "aws_smithy_types::config_bag::storable::StoreReplace",
     "aws_smithy_types::document::document_v2::DocumentV2",
     "aws_smithy_types::error::metadata::ProvideErrorMetadata",
+    "aws_smithy_types::event_stream::RawMessage",
     "aws_smithy_types::retry::ProvideErrorKind",
     "aws_smithy_types::retry::RetryConfig",
     "aws_smithy_types::timeout::TimeoutConfig",
