@@ -1,0 +1,9 @@
+---
+applies_to: ["client", "aws-sdk-rust"]
+authors: ["marcbrooker"]
+references: []
+breaking: false
+new_feature: false
+bug_fix: false
+---
+Speed up XML response decoding in `aws-smithy-xml`. Plain elements, text and the end of the root element are now scanned directly from the bytes. Documents with comments, CDATA, attributes below the root, prefixed or non-ASCII names, invalid characters or any error fall back to `xmlparser` and tokenize and fail exactly as before.
