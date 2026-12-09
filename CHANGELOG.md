@@ -1,4 +1,296 @@
 <!-- Do not manually edit this file. Use the `changelogger` tool. -->
+December 8th, 2026
+==================
+
+December 8th, 2026
+==================
+**Breaking Changes:**
+- :warning: (client, [smithy-rs#4805](https://github.com/smithy-lang/smithy-rs/issues/4805), [smithy-rs#4828](https://github.com/smithy-lang/smithy-rs/issues/4828), @yychen23) Generated AWS SDK crates no longer enable the legacy `rustls` feature by default, so a default build no longer compiles the `hyper` 0.14 / `http` 0.2.x stack. Combined with the companion change making `http` 0.2.x opt-in across the runtime crates, a crate that depends on a generated SDK crate with default features has no `http` 0.2.x in its dependency tree, in either normal or dev scope. A default S3 client drops 12 packages, and only the 1.x generation resolves: `rustls` 0.23, `rustls-webpki` 0.103, `hyper` 1.x, `http` 1.x.
+
+    Several opt-in features still reach `http` 0.2.x: `legacy-https-client` (the `hyper` 0.14.x stack) and `legacy-test-util` (the pre-1.x test helpers) on every crate, and `http-02x` (the deprecated `PresignedRequest::*_http_02x_request` methods) on crates with presignable operations.
+
+    This applies to the AWS SDK only. Clients smithy-rs generates for other Smithy services still enable `rustls` by default and still build the legacy stack.
+
+    The feature layout matches what `aws-config` already uses:
+
+    - `default-https-client` (the `hyper` 1.x client) remains a default feature.
+    - `rustls` is now a **synonym for `default-https-client`** and no longer a default feature. It was only ever a proxy for "give me an HTTPS client", so existing `features = ["rustls"]` call sites keep resolving and keep getting a working client, now the `hyper` 1.x one.
+    - The `hyper` 0.14.x + `rustls` 0.21.x stack is reachable only through the opt-in **`legacy-https-client`** feature, which already exists — it was added earlier as a second name for the same stack so call sites could pin it before `rustls` changed meaning. If you already use it, this change does not affect you.
+
+    **Breaking change:** if you use a `BehaviorVersion` older than `v2026_01_12` and rely on default features, your default HTTP client changes from the `hyper` 0.14 stack to `hyper` 1.x — a different TLS implementation, with different connection-pooling and timeout behavior. The same applies to `features = ["rustls"]`, which now selects the 1.x stack. This also affects you if you implement `HttpConnector`/`SharedHttpClient` against `http` 0.2.x types. To keep the legacy client:
+
+    ```toml
+    aws-sdk-s3 = { version = "...", features = ["legacy-https-client"] }
+    ```
+
+    **Breaking change:** with `default-features = false`, `features = ["rustls"]` now selects the `hyper` 1.x client on **every** behavior version, not just the old ones, since that spelling used to mean `tls-rustls` and enabled no `default-https-client`. It also builds `aws-lc-rs`/`aws-lc-sys` and its C build dependencies, where the old meaning resolved only `ring`; generated crates offer no `hyper` 1.x + `ring` alternative. Use `legacy-https-client` to keep the previous `ring`-based stack.
+
+    **Breaking change:** `aws-config`'s `legacy-client` feature is now a no-op. It supplied the legacy `hyper` 0.14.x client that behavior versions older than `v2026_01_12` selected; those now fall back to `hyper` 1.x, so enabling it no longer gets you that stack. It is still declared, so builds naming it keep resolving. To get the legacy stack, depend on `aws-smithy-runtime` directly:
+
+    ```toml
+    aws-smithy-runtime = { version = "...", features = ["client", "tls-rustls"] }
+    ```
+
+    `aws-smithy-runtime`'s `tls-rustls` no longer enables `aws-smithy-runtime-api/legacy-client`, which is likewise a deprecated no-op that gates no code. It stays declared, and still expands to `client` so that enabling `legacy-client` by itself keeps compiling. If you enable it directly, switch to `client`.
+
+    The advance-notice warning that announced this change is removed, since the change has now happened. A build that expected the legacy client but does not enable it gets the existing fallback warning instead, which reports the substitution rather than predicting it. That warning now fires the first time the substituted client is asked for a connector, once per process, so it no longer repeats for every client and operation and no longer appears for callers who supply their own `http_client`.
+- :warning: (client, [smithy-rs#5067](https://github.com/smithy-lang/smithy-rs/issues/5067), @yychen23) Generated crates no longer pull `http` 0.2.x into their dev-dependencies unasked: with default features, or with none, they resolve only the 1.x generation in both normal and dev scope. Reaching the pre-1.x crates now takes one of the opt-in features (`legacy-test-util`, `legacy-https-client`, or `http-02x`), so a `--all-features` build still compiles them. Two things previously put them in the dev tree unconditionally:
+
+    - Generated crates with integration tests carried a dev-dependency on `aws-smithy-http-client` with `legacy-test-util`, because `dvr::ReplayingClient::take_requests` returns `http_02x::Request`. It is replaced by **`take_requests_http_1x`**, which returns the requests as recorded, under plain `test-util`.
+    - `aws-smithy-protocol-test` defaults to its `http-02x` feature. `aws-smithy-http-client`'s `test-util` and every http 1.x generated crate now turn those defaults off and ask for `http-1x` instead.
+
+    `take_requests` is deprecated and renamed to **`take_requests_http_02x`**; it still converts to `http` 0.2.x and still lives behind `legacy-test-util`. Migrate to `take_requests_http_1x` to skip the conversion, or to `take_requests_http_02x` to keep the old return type.
+
+    **Breaking change:** `aws-smithy-http-client`'s `test-util` now selects the other generation of `aws-smithy-protocol-test`'s header helpers. Passing an `http` 1.x `HeaderMap` to a helper such as `validate_headers` compiles where it previously did not; passing an `http` 0.2.x one no longer compiles, failing with an unsatisfied `GetNormalizedHeader` bound. Enable `legacy-test-util`, which asks `aws-smithy-protocol-test` for its 0.2.x helpers as well, or name the feature yourself:
+
+    ```toml
+    aws-smithy-protocol-test = { version = "...", features = ["http-02x"] }
+    ```
+
+    The same applies to a hand-written test in a generated crate, which gets `aws-smithy-protocol-test` with `http-1x` instead of the default.
+
+**New this release:**
+- :tada: (client, [smithy-rs#5075](https://github.com/smithy-lang/smithy-rs/issues/5075)) `ClientCodegenDecorator.requiresLegacySerde` lets a codegen decorator keep a
+    client on the legacy `protocol_serde` serializers and parsers when it customizes
+    them and has no schema-serde equivalent. Like the `disableSchemaSerde` codegen
+    setting, it can only turn schema serde off.
+- :tada: (all, [smithy-rs#4721](https://github.com/smithy-lang/smithy-rs/issues/4721)) `aws-smithy-schema`'s `TypeRegistry` can now hold runtime entries alongside the
+    static entries that generated code registers. A runtime entry implements the new
+    `RuntimeRegistration` trait. It owns or shares its schema and deserialization
+    context, so a registry can hold schemas built at runtime from a loaded model
+    without leaking them. Generated code and the existing registry APIs are
+    unchanged.
+
+    - **Lookup:** `resolve`, `resolve_fqn`, and `resolve_error_code` on
+      `TypeRegistry` and `ComposedRegistry` return a `ResolvedEntry` for an entry of
+      either kind, and `resolved_entries` iterates every entry. The existing
+      `schema_for*`, `entry_for*`, and `iter` methods still return only static
+      entries, because they promise `'static` schemas
+    - **Construction:** `TypeRegistryBuilder::insert_runtime`,
+      `insert_shared_runtime`, and `extend_shared_runtime` index a registration by
+      its shape ID without building its schema
+    - **Behavior:** `deserialize_document`, `reify_error`, and `compose` handle both
+      kinds, and `len` and `is_empty` count both. A later insertion, or the argument
+      of `compose`, replaces an entry with the same shape ID whatever the kinds of
+      the two entries
+    - **Error codes:** when several entries have the shape name in a wire error
+      code, `entry_for_error_code` and `resolve_error_code` return the entry whose
+      shape ID the code names, if there is one, and otherwise the entry with the
+      smallest shape ID. `entry_for_error_code` used to return whichever entry came
+      first in hash order
+- :tada: (all, [smithy-rs#4853](https://github.com/smithy-lang/smithy-rs/issues/4853), [smithy-rs#5003](https://github.com/smithy-lang/smithy-rs/issues/5003)) Added `DocumentV2` to `aws-smithy-types`. `DocumentV2` represents the whole
+    Smithy data model. `Document` is unchanged.
+
+    - **Variants:** `DocumentV2` adds `Blob`, `Timestamp`, `BigInteger`, and
+      `BigDecimal` variants, keeps object entries in insertion order with the new
+      `DocumentObject` type, and is `#[non_exhaustive]`.
+    - **Conversions:** `From` converts a `Document` to a `DocumentV2` without loss.
+      `DocumentV2::to_document_lossy` converts back, encoding blobs as base64
+      strings, timestamps as epoch-seconds numbers, and arbitrary-precision numbers
+      as numbers, as `Document` reads them from JSON.
+      `DocumentV2::try_to_document` returns an error for those values instead.
+    - **Serde:** with `--cfg aws_sdk_unstable` and the `serde-serialize` or
+      `serde-deserialize` feature, `DocumentV2` implements serde's traits.
+      `document::to_document_v2` and `document::from_document_v2` convert between it
+      and other serde types, like `to_document` and `from_document` do for
+      `Document`.
+    - **`DiscriminatedDocument`:** it's now generic over the document it wraps, with
+      `Document` as the default. Use `DiscriminatedDocument::new_v2` to wrap a
+      `DocumentV2`, and the sealed `DocumentTrait` to write code that accepts either.
+      Existing uses of `DiscriminatedDocument` keep their meaning.
+- :tada: (all, [smithy-rs#4853](https://github.com/smithy-lang/smithy-rs/issues/4853), [smithy-rs#5007](https://github.com/smithy-lang/smithy-rs/issues/5007)) Schema serde can now write and read `DocumentV2` values.
+
+    - **Serializer and deserializer traits:** in `aws-smithy-schema`, the new
+      `ShapeSerializer::write_document_v2` and `ShapeDeserializer::read_document_v2`
+      methods write and read a `DocumentV2`. Their default implementations call
+      `write_document` and `read_document`, so existing implementations of the
+      traits keep compiling. A default write returns an error for a value that
+      `Document` can't represent.
+    - **Typed shapes:** `DocumentV2ShapeSerializer`, `DocumentV2ShapeDeserializer`,
+      and the `DiscriminatedDocumentV2Ext` trait (`from_struct_v2`, `as_shape_v2`,
+      and `shape_type_v2`) convert between typed shapes and
+      `DiscriminatedDocument<DocumentV2>`. They keep blobs, timestamps, and
+      arbitrary-precision numbers as native values, and members in order. Numbers
+      read from a `DocumentV2` follow its `coerce_*` methods' rules, which truncate
+      fractions.
+    - **Type registries:** `TypeRegistry::deserialize_document` accepts either
+      wrapper, through the new sealed `SchemaDocument` trait.
+      `DocumentShapeSerializer` stores a `DocumentV2` value as its
+      `to_document_lossy` conversion.
+    - **Union decode mode:** `DocumentUnionDecodeMode` selects whether a generated
+      client union reads a member that holds documents into its original variant
+      (`V1`, the default) or its `DocumentV2` variant (`V2`). The new
+      `ShapeDeserializer::document_union_decode_mode` method reports the mode and
+      returns `V1` by default, so existing implementations keep compiling.
+      `DocumentUnionDecodeMode::read_with` makes every value a read reaches report
+      the mode, without changes to the deserializers it reads through.
+    - **JSON:** in `aws-smithy-json`, `JsonSerializer` and `JsonDeserializer`
+      implement the new methods. Objects keep their member order. Blobs are written
+      as base64 strings, timestamps in the codec's default format, and
+      arbitrary-precision numbers as their exact text. A number read from JSON
+      becomes a `BigInteger` or `BigDecimal` when no `u64`, `i64`, or `f64` holds it
+      exactly. `JsonSerializer::write_discriminated_document_v2` and
+      `JsonDeserializer::read_discriminated_document_v2` write and read the `__type`
+      discriminator.
+    - **Timestamps from big decimals:** reading a timestamp from a `DocumentV2`
+      accepts a `BigDecimal`, which is how JSON epoch seconds with nanoseconds such
+      as `1700000000.123456789` are read. The new provided method
+      `DocumentSettings::coerce_big_decimal_to_timestamp` in `aws-smithy-types`
+      converts it when settings are attached. Its default rounds to the nearest
+      number and calls `coerce_number_to_timestamp`, and `JsonCodecSettings` reads
+      the exact epoch seconds. Without settings, epoch-seconds text is read exactly.
+    - **CBOR, XML, and Query:** the `aws-smithy-cbor`, `aws-smithy-xml`, and
+      `aws-smithy-query` serializers reject every `DocumentV2` value with the same
+      error as a `Document`, because their protocols have no document encoding.
+- :tada: (client, [smithy-rs#4853](https://github.com/smithy-lang/smithy-rs/issues/4853)) In clients generated with schema serde, structures now have a `DocumentV2` form
+    of each member that holds `Document` values. For a member
+    `payload: Option<Document>`, the structure gets a `payload_v2()` getter, and its
+    builder and the operation's fluent builder get `payload_v2`, `set_payload_v2`,
+    and `get_payload_v2`. Lists and maps of documents get the same methods with
+    `DocumentV2` elements. The `Document` field and methods are unchanged. Requests
+    send the `DocumentV2` form when it is set and the `Document` field still holds
+    its `DocumentV2::to_document_lossy` conversion, and the `Document` field
+    otherwise. So a change to the `Document` field of a value read from a response
+    is sent, and an unchanged value is sent in its exact `DocumentV2` form. After
+    such a change, `payload_v2()` returns `None`.
+    Responses are read into the `DocumentV2` form, which keeps numbers that don't
+    fit in a `u64`, `i64`, or `f64` exactly, and the order of object members. The
+    `Document` field holds its `DocumentV2::to_document_lossy` conversion, which is
+    the value it held before. When the `DocumentV2` form is set on a builder,
+    `build()` sets the `Document` field the same way, and either form satisfies a
+    required member. Clearing the `DocumentV2` form with `set_payload_v2(None)` lets
+    a value set with the `Document` methods take effect again. Equality and `Debug`
+    output still cover only the `Document` fields. An ordinary union member that
+    directly holds documents also gets an additive variant such as
+    `JsonV2(DocumentV2)`, with `as_json_v2` and `is_json_v2` methods. The original
+    and V2 variants serialize as the same Smithy member. Responses use the original
+    `Json(Document)` variant by default. An operation whose response can hold such a
+    union gets a `document_union_decode_mode` fluent builder method:
+    `.document_union_decode_mode(DocumentUnionDecodeMode::V2)` makes that
+    invocation's response, including nested unions, modeled errors, every page of
+    its paginator, and its event stream events, use the `DocumentV2` variant for
+    every such member. `DocumentUnionDecodeMode` is re-exported from the client's
+    `config` module. Other clients are unchanged.
+- :tada: (client, [smithy-rs#4681](https://github.com/smithy-lang/smithy-rs/issues/4681), @yychen23) Request signing, request checksums, and TLS can now be routed through the FIPS 140-3 validated build of [AWS-LC](https://github.com/aws/aws-lc) with a single feature on your service crate. This covers SigV4 HMAC-SHA256 signing, SigV4a ECDSA-P256 signing and its SP 800-108 key derivation, and SHA-1/SHA-256 request checksums, which were previously computed by the RustCrypto crates.
+
+    **A default build signs and checksums exactly as before.** RustCrypto remains the default backend; its SigV4a signatures are pinned byte for byte against the path they replace, and both backends are held to the same known-answer vectors for SHA-256, HMAC-SHA256, SigV4 signatures and the SigV4a derived key. The SigV4a signature itself is not deterministic on AWS-LC, so it is verified rather than compared. It stays the default because the AWS-LC backends do not cover every target the SDK builds.
+
+    ```toml
+    aws-sdk-s3 = { version = "...", features = ["aws-lc-fips"] }
+    ```
+
+    One feature on the service crate is all you need: it covers signing, checksums and TLS. `aws-config` has an `aws-lc-fips` feature too, but it reaches only signing and TLS, since checksums are a service-crate dependency -- so enabling it there *instead* is not equivalent.
+
+    That routes the cryptography through the validated module but leaves the RustCrypto crates compiled. To keep them out of the build as well, set the `aws_sdk_fips_only` cfg:
+
+    ```sh
+    RUSTFLAGS="--cfg aws_sdk_fips_only" cargo build
+    ```
+
+    Or, to check it in, `.cargo/config.toml`:
+
+    ```toml
+    [build]
+    rustflags = ["--cfg", "aws_sdk_fips_only"]
+    ```
+
+    **These two are alternatives, not additive.** Cargo takes the highest-precedence flag source and ignores the rest, so a `RUSTFLAGS` in the environment -- the `-D warnings` many pipelines set -- silently disables the config form: the build succeeds and `hmac` and `sha2` are back in the graph. Where a pipeline already sets `RUSTFLAGS`, append rather than assign, with `RUSTFLAGS="${RUSTFLAGS:-} --cfg aws_sdk_fips_only"`.
+
+    `hmac`, `sha2`, `sha1` and `md-5` are declared under `cfg(not(aws_sdk_fips_only))` in `aws-sigv4` and `aws-smithy-checksums`, so that flag drops them from the build and from `cargo tree -e normal`. (`aws-sigv4` also lists `sha2` as a dev-dependency for one test, so a plain `cargo tree` still shows it.) `RUSTFLAGS` is global, so one flag covers both crates; it is a cfg rather than a feature because features are additive, and "RustCrypto unless AWS-LC" cannot be expressed as one. On a service crate, also omit `rustls` when you turn default features off: that is the *legacy* TLS stack and pulls `ring` in. `aws-config`'s `rustls` is a synonym for `default-https-client` and is unaffected; its legacy stack is `legacy-client`.
+
+    Three cases stay regardless, since the cfg reaches only `aws-sigv4` and `aws-smithy-checksums`. Neither of the first two signs a request or computes a checksum: `sigv4a` declares `p256` and `ecdsa`, which bring `sha2` and `hmac` with them but are never called because the backend they serve isn't compiled, and `aws-sdk-s3` declares `hmac` and `sha2` to key an in-memory cache, which obfuscates rather than protects. The third is `aws-config` itself, which declares `sha1` and `sha2` to name its `sso` and `credentials-login` cache files, and `p256` to sign DPoP proofs under `credentials-login`. `sso` is on by default, so a default `aws-config` with the cfg set still links `sha1` 0.10.
+
+    `aws-sigv4` and `aws-smithy-checksums` declare `aws-lc-rs = "1.18.1"`, on the same `1.18` line `rustls` declares so that signing, checksums and TLS all ask for the same AWS-LC. If your own manifest pins `aws-lc-rs` below that, raise it.
+
+    **Which FIPS module you get.** The `1.18.1` floor requires `aws-lc-fips-sys` `^0.14.2`, which is the AWS-LC-FIPS module 4 line; it excludes 0.14.0 and 0.14.1, which do not build with Clang 20 or newer. NIST validated module 4 under certificates [#5595](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595) (dynamic library) and [#5596](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596) (static library). [aws/aws-lc#3826](https://github.com/aws/aws-lc/pull/3826) is the documentation update for those and is still open, so [FIPS.md](https://github.com/aws/aws-lc/blob/main/crypto/fipsmodule/FIPS.md) lists module 4 as in process until it merges. Note also that an `aws-lc-fips-sys` release may vendor a later 4.x than a certificate names: 0.14.4 vendors AWS-LC 4.2.0. `aws-lc-rs` moves to a new module in a minor release and Cargo takes that automatically inside `1.x`; we set no upper bound, so bound your own requirement if your compliance posture is tied to one module.
+
+    **Limits of the guarantee.** TLS is only made FIPS for the hyper 1.x client, `aws-lc-rs-fips` covers a narrower set of targets than `aws-lc-rs` (notably not i686, WASM, iOS or Android), and `aws-config`'s `credentials-login` DPoP signing is not routed through AWS-LC. [Full announcement](https://github.com/awslabs/aws-sdk-rust/discussions/1464).
+
+    ## Compatibility
+
+    Nothing breaks: `default-features = false` means what it always meant, and the new features are additive.
+
+    | crate | from | to | what is new |
+    |---|---|---|---|
+    | `aws-sigv4` | 1.6.6 | 1.7.0 | `aws-lc-rs`, `aws-lc-rs-fips` |
+    | `aws-smithy-checksums` | 0.65.1 | 0.65.2 | `aws-lc-rs`, `aws-lc-rs-fips` |
+    | `aws-runtime` | 1.10.4 | 1.11.0 | `aws-lc-fips` |
+    | `aws-config` | 1.13.4 | 1.14.0 | `aws-lc-fips` |
+    | `aws-smithy-runtime` | 1.16.4 | 1.17.0 | `aws-lc-fips` |
+
+    Of the documented configurations, the only one that does not compile is `--cfg aws_sdk_fips_only` with no AWS-LC feature enabled, since that removes the RustCrypto backend without selecting a replacement. It fails with a message naming the fix, reported ahead of the unresolved imports that the same missing backend causes.
+- :tada: (all, [smithy-rs#4853](https://github.com/smithy-lang/smithy-rs/issues/4853)) The new `TypeRegistry::serialize_document` writes a discriminated document as
+    the shape its discriminator names. It reads the document into that shape, then
+    passes the value to the new `ShapeSerializer::write_typed_document`, so the
+    protocol writes the members by the shape's schema, with traits such as
+    `@jsonName` and `@timestampFormat`, and writes the discriminator by its own
+    convention. The JSON codec writes the discriminator as a leading `__type`
+    member, and so writes the same bytes as for the typed value plus `__type`. A
+    document built with `DiscriminatedDocument::from_struct` or `from_struct_v2`
+    can now be sent over restJson1 and read back. The default
+    `write_typed_document` returns an unsupported-operation error, so protocols
+    without document support keep rejecting documents. Registry entries opt in
+    with the new `RegistryEntry::with_serializable`, and the registries of clients
+    generated with schema serde set it on every entry.
+- :bug: (client) HTTP clients built with `aws_smithy_http_client::Builder` or `hyper_014::HyperClientBuilder` keep a connector, with its own connection pool, for each combination of connect and read timeouts they are used with. They now keep at most 32 of these connectors, removing one of the least recently used to make room for a new one. Previously they kept every connector until the client was dropped.
+- :bug: (client, [smithy-rs#4853](https://github.com/smithy-lang/smithy-rs/issues/4853)) The error registries of clients generated with schema serde now match error
+    codes the way the operation's own error dispatch does, including
+    `@awsQueryError` codes in awsQueryCompatible services. Each entry whose code
+    differs from its shape name sets it with the new
+    `RegistryEntry::with_error_code`, and `TypeRegistry::entry_for_error_code`
+    matches these codes before shape names. When several entries match the same way,
+    it picks the smallest shape ID instead of depending on map order. An operation
+    that models no errors now also uses the service-wide error registry: when a
+    response's error code matches an error modeled elsewhere in the service, the
+    unhandled error's `source()` is that error.
+- :bug: (client) Fixed six bugs in the schema-based awsQuery protocol in `aws-smithy-query`,
+    which no released client used:
+
+    - `AwsQueryProtocol` now reads the error code and message from the
+      `<ErrorResponse><Error>` envelope. Previously every error response was
+      unhandled.
+    - A malformed error response remains an unhandled service error, matching the
+      legacy parser, rather than being returned as a response error.
+    - `AwsQueryProtocol` now rejects malformed or operation-mismatched success
+      envelopes instead of reading unrelated XML as a successful output.
+    - An output with no members no longer fails when the response body is empty.
+    - A list with present elements that serialize no members is no longer mistaken
+      for an empty list and emitted as a bare parameter.
+    - A list or map nested in a list or map now gets its element index, as in
+      `MapOfLists.entry.1.value.member.1`. Previously the index was dropped and the
+      next map key was written as a value.
+
+    `aws-smithy-xml` adds `parse_wrapped_error_metadata`, which parses the error
+    envelope that restXml and awsQuery share.
+- :bug: (client) `EndpointPrefix::new` in `aws-smithy-runtime-api` now only accepts host-name characters (ASCII letters, digits, `-`, and `.`). A prefix with any other character returns an `InvalidEndpointError`.
+- :bug: (all, [smithy-rs#4853](https://github.com/smithy-lang/smithy-rs/issues/4853)) Reading a typed shape from a document read over a JSON protocol that honors
+    `@jsonName`, such as restJson1, now matches the document's keys to members the
+    way the protocol does. Before, `TypeRegistry::deserialize_document`,
+    `DiscriminatedDocumentExt::as_shape`, and `DiscriminatedDocumentV2Ext::as_shape_v2`
+    matched every key against Smithy member names, so they skipped the members that
+    `@jsonName` renames. The new `DocumentSettings::use_json_name` method tells
+    them which names a document uses. It defaults to `false`, and `JsonCodecSettings`
+    returns its `use_json_name` setting. A document built from a typed shape, such
+    as with `DiscriminatedDocument::from_struct`, has no settings and still uses
+    member names.
+- :bug: (all, [smithy-rs#5111](https://github.com/smithy-lang/smithy-rs/issues/5111), [smithy-rs#5115](https://github.com/smithy-lang/smithy-rs/issues/5115), [smithy-rs#708](https://github.com/smithy-lang/smithy-rs/issues/708), @dnsmth) Header values that contain non-ASCII characters, such as S3 user metadata, can be sent and signed again when built against `http` 1.6.0. `http` 1.6.0 made `HeaderValue`'s string conversions reject non-ASCII characters, which broke these values in several places. Each now converts the value's UTF-8 bytes, which accepts the same values as `http` 1.5.0:
+
+    - **Generated serializers:** `@httpHeader` and `@httpPrefixHeaders` values failed with an `InvalidField` build error in clients and servers.
+    - **`aws-smithy-http-server`:** schema-based servers failed to serialize a response with a non-ASCII `@httpHeader` or `@httpPrefixHeaders` value.
+    - **`aws-smithy-runtime-api`:** `Headers::try_insert` and `try_append` returned an error for a non-ASCII value, and `insert` and `append` panicked on a non-ASCII `String`. `HeaderValue`'s `FromStr` and `TryFrom<String>` failed the same way.
+    - **`aws-smithy-runtime`:** applying an endpoint whose headers contain a non-ASCII value failed with `invalid header value`, and HTTP bearer auth rejected a non-ASCII token.
+    - **`aws-sigv4`:** building the canonical request failed with `InvalidHeaderValue`.
+    - **`aws-runtime`:** applying the signature panicked on a session token that contains a non-ASCII character. Every request failed when `AWS_EXECUTION_ENV` contained a non-ASCII character, and `InvocationId::new` panicked on a non-ASCII value.
+    - **`aws-config`:** the ECS credentials provider rejected a non-ASCII `AWS_CONTAINER_AUTHORIZATION_TOKEN`. A token read from `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` was already accepted.
+    - **`aws-smithy-http-client`:** the `test-util` DVR `ReplayingClient` panicked when replaying a recorded non-ASCII header value.
+- (client, @yychen23) For a service with more than 250 operations, the `From` impls converting operation errors into the crate's top-level `Error` are now generated into each operation's own module, next to the operation error they convert, instead of all together in `error_meta.rs`. Using `Error` is unchanged and no files are added. For `aws-sdk-ec2` this takes `error_meta.rs` from 1.02 MiB to under 3 KB, back below the 1 MiB limit on generated files. Services at or below 250 operations are unaffected.
+
+**Contributors**
+Thank you for your contributions! ❤
+- @dnsmth ([smithy-rs#5111](https://github.com/smithy-lang/smithy-rs/issues/5111), [smithy-rs#5115](https://github.com/smithy-lang/smithy-rs/issues/5115), [smithy-rs#708](https://github.com/smithy-lang/smithy-rs/issues/708))
+- @yychen23 ([smithy-rs#4681](https://github.com/smithy-lang/smithy-rs/issues/4681), [smithy-rs#4805](https://github.com/smithy-lang/smithy-rs/issues/4805), [smithy-rs#4828](https://github.com/smithy-lang/smithy-rs/issues/4828), [smithy-rs#5067](https://github.com/smithy-lang/smithy-rs/issues/5067))
+
+
 November 24th, 2026
 ===================
 **New this release:**
