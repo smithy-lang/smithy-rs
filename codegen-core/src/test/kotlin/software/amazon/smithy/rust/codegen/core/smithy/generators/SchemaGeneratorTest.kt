@@ -635,6 +635,51 @@ class SchemaGeneratorTest {
     }
 
     @Test
+    fun `members inherit sensitive from their targets`() {
+        val sensitiveModel =
+            """
+            namespace test
+            @sensitive
+            string Secret
+            list Secrets {
+                member: Secret
+            }
+            map SecretValues {
+                key: String,
+                value: Secret
+            }
+            structure Credentials {
+                token: Secret,
+                codes: Secrets,
+                values: SecretValues,
+                color: String
+            }
+            """.asSmithyModel()
+
+        val sensitiveProvider = testSymbolProvider(sensitiveModel)
+        val sensitiveContext = testCodegenContext(sensitiveModel)
+        val project = TestWorkspace.testProject(sensitiveProvider)
+        val shape = sensitiveModel.lookup<StructureShape>("test#Credentials")
+        project.useShapeWriter(shape) {
+            renderStructWithSchema(this, sensitiveModel, sensitiveProvider, sensitiveContext, shape, project)
+            unitTest(
+                "members_inherit_sensitive",
+                """
+                let s = Credentials::SCHEMA;
+                let member = |name| s.member_schema(name).expect(name);
+                assert!(member("token").sensitive().is_some());
+                assert!(member("codes").sensitive().is_none(), "the list itself is not sensitive");
+                assert!(member("codes").member().unwrap().sensitive().is_some());
+                assert!(member("values").key().unwrap().sensitive().is_none());
+                assert!(member("values").member().unwrap().sensitive().is_some());
+                assert!(member("color").sensitive().is_none());
+                """,
+            )
+        }
+        project.compileAndTest()
+    }
+
+    @Test
     fun `unknown traits stored in fallback TraitMap`() {
         val customTraitModel =
             """
