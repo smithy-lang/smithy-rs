@@ -12,8 +12,10 @@ use aws_smithy_xml::decode::{try_data, Document, ScopedDecoder, XmlDecodeError};
 #[allow(unused)]
 pub fn body_is_error(body: &[u8]) -> Result<bool, XmlDecodeError> {
     let mut doc = Document::try_from(body)?;
-    let scoped = doc.root_element()?;
-    Ok(scoped.start_el().matches("Error"))
+    let root = doc
+        .next_start_element()
+        .ok_or_else(|| XmlDecodeError::custom("no root element"))?;
+    Ok(root.matches("Error"))
 }
 
 // TODO(schema-serde): remove when the legacy XML codegen path is deleted.
@@ -56,6 +58,21 @@ pub fn parse_error_metadata(body: &[u8]) -> Result<ErrorMetadataBuilder, XmlDeco
 #[cfg(test)]
 mod test {
     use super::{body_is_error, parse_error_metadata};
+
+    #[test]
+    fn body_is_error_only_matches_the_root() {
+        let xml = br#"<?xml version="1.0"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <Contents><Key>example.txt</Key></Contents>
+    <Error><Code>Nested</Code></Error>
+</ListBucketResult>"#;
+        assert!(!body_is_error(xml).unwrap());
+    }
+
+    #[test]
+    fn body_is_error_requires_a_root_element() {
+        assert!(body_is_error(b"").is_err());
+    }
 
     #[test]
     fn parse_unwrapped_error() {
