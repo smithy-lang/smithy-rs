@@ -99,11 +99,12 @@ where
             concurrent_requests_count,
         );
         super::record_request_id(&req);
-        let req = if self.enabled {
-            let timer = ReadTimer::new(state.clone());
-            req.map(|body| RequestBody::new(body).with_read_timer(timer))
-        } else {
-            req.map(RequestBody::new)
+        let req = match state.read_waits() {
+            Some(waits) => {
+                let timer = ReadTimer::new(waits);
+                req.map(|body| RequestBody::new(body).with_read_timer(timer))
+            }
+            None => req.map(RequestBody::new),
         };
         MetricsServiceFuture {
             inner: self.inner.call(req),
@@ -464,6 +465,66 @@ mod tests {
 
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert_eq!(metrics.request_read_duration(), Duration::from_secs(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_read_duration_counts_only_waits_before_the_response() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            // As with an operation whose input and output are both event streams, the body is still
+            // read after the response is produced.
+            let mut body = req.into_body();
+            assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), "a");
+            tokio::spawn(async move {
+                assert_eq!(body.collect().await.unwrap().to_bytes(), "b");
+            });
+        });
+        let (data, rx) = tokio::sync::mpsc::channel(1);
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let request = tokio::spawn(svc.oneshot(http::Request::new(ChannelBody(rx))));
+        settle().await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        data.send(Bytes::from_static(b"a")).await.unwrap();
+        let response = request.await.unwrap().unwrap();
+        // The rest of the body is read while the response is being sent.
+        settle().await;
+        tokio::time::advance(Duration::from_secs(4)).await;
+        data.send(Bytes::from_static(b"b")).await.unwrap();
+        drop(data);
+        settle().await;
+        response.into_body().collect().await.unwrap();
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_read_duration(), Duration::from_secs(3));
+        assert_eq!(metrics.response_send_duration(), Some(Duration::from_secs(4)));
+        assert_eq!(
+            metrics.end_time() - metrics.start_time().instant,
+            Duration::from_secs(7)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_in_progress_when_the_response_is_produced_counts_until_then() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = recording(&seen, |req| async move {
+            let body = req.into_body();
+            let reader = tokio::spawn(async move { body.collect().await.unwrap().to_bytes() });
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            // The response is produced while the reader is still waiting for data.
+            drop(reader);
+        });
+        let (data, rx) = tokio::sync::mpsc::channel(1);
+        let svc = MetricsService::new::<TestService>(inner, true);
+        let response = svc.oneshot(http::Request::new(ChannelBody(rx))).await.unwrap();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        data.send(Bytes::from_static(b"a")).await.unwrap();
+        drop(data);
+        settle().await;
+        response.into_body().collect().await.unwrap();
+
+        let metrics = seen.lock().unwrap().take().expect("callback received metrics");
+        assert_eq!(metrics.request_read_duration(), Duration::from_secs(2));
+        assert_eq!(metrics.response_send_duration(), Some(Duration::from_secs(3)));
     }
 
     #[tokio::test]

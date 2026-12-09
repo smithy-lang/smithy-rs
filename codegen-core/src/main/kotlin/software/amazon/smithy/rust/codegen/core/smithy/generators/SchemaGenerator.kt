@@ -28,6 +28,7 @@ import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.shapes.TimestampShape
 import software.amazon.smithy.model.shapes.UnionShape
 import software.amazon.smithy.model.traits.EnumTrait
+import software.amazon.smithy.model.traits.SensitiveTrait
 import software.amazon.smithy.model.traits.SparseTrait
 import software.amazon.smithy.model.traits.StreamingTrait
 import software.amazon.smithy.model.traits.TimestampFormatTrait
@@ -54,6 +55,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.traits.SyntheticInputTrai
 import software.amazon.smithy.rust.codegen.core.smithy.traits.SyntheticOutputTrait
 import software.amazon.smithy.rust.codegen.core.util.PANIC
 import software.amazon.smithy.rust.codegen.core.util.dq
+import software.amazon.smithy.rust.codegen.core.util.hasTrait
 import software.amazon.smithy.rust.codegen.core.util.isTargetUnit
 import software.amazon.smithy.model.traits.Trait as SmithyTrait
 
@@ -1679,6 +1681,10 @@ class SchemaGenerator(
      *    so a member can never carry it directly, and without propagation a
      *    combined member schema cannot distinguish a streaming payload from a
      *    buffered one at runtime.
+     *  - `@sensitive` propagated from the target shape, as `ServerSchemaGenerator`
+     *    does. A simple-typed member schema has no link to its target's schema,
+     *    so without propagation the runtime could not tell that, for example, a
+     *    header bound to a member targeting a `@sensitive` string must be redacted.
      *
      * Used for struct/union members, list members, map keys, and map values —
      * any [MemberShape] that gets emitted as a `_MEMBER` / `_KEY` / `_VALUE`
@@ -1720,7 +1726,13 @@ class SchemaGenerator(
             } else {
                 ""
             }
-        return baseChain + targetTimestampFormat + targetMediaType + targetStreaming
+        val targetSensitive =
+            if (!member.hasTrait<SensitiveTrait>() && target.hasTrait<SensitiveTrait>()) {
+                "\n    .with_sensitive()"
+            } else {
+                ""
+            }
+        return baseChain + targetTimestampFormat + targetMediaType + targetStreaming + targetSensitive
     }
 
     /**

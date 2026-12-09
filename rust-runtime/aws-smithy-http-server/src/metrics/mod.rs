@@ -138,13 +138,20 @@ impl RequestMetrics {
         self.end_time
     }
 
-    /// The total time the service spent waiting for the request body's data to arrive.
+    /// The total time the service spent waiting for the request body's data to arrive, before it
+    /// produced the response.
     ///
     /// This counts the time from each read of the request body that had to wait for more data,
     /// until that data was available. It includes waits by every component inside the Smithy
     /// service that read the body, such as [layers], [HTTP plugins], and the operation's input
     /// deserializer. Reads that found data already available count as zero. It is zero if the
     /// body was not read.
+    ///
+    /// Only the waits before the service produced the response are counted: a wait in progress
+    /// at that point counts until then. The body may still be read after the response is
+    /// produced, as with an operation whose input and output are both event streams; that time is
+    /// part of the [`response_send_duration`](Self::response_send_duration). If the service did
+    /// not produce a response, waits count until the request finished.
     ///
     /// [layers]: tower::Layer
     /// [HTTP plugins]: crate::plugin::HttpMarker
@@ -156,8 +163,9 @@ impl RequestMetrics {
     /// [`end_time`](Self::end_time)), or `None` if the service did not produce a response.
     ///
     /// This includes the time spent producing any parts of the response body that are produced
-    /// while it is sent, such as the events of an event stream, and the time any middleware
-    /// wrapped around the service spends handling the response.
+    /// while it is sent, such as the events of an event stream, any time spent reading the
+    /// request body after the response was produced, and the time any middleware wrapped around
+    /// the service spends handling the response.
     pub fn response_send_duration(&self) -> Option<Duration> {
         self.response_send_duration
     }

@@ -17,7 +17,7 @@ use aws_smithy_async::time::SharedTimeSource;
 
 use crate::{service::ServiceShape, shape_id::ShapeId};
 
-use super::{Outcome, RequestMetrics, TimeAnchor};
+use super::{read_timer::ReadWaits, Outcome, RequestMetrics, TimeAnchor};
 
 /// A callback invoked once the request is finished.
 pub(crate) type FinishCallback = Box<dyn FnOnce(Option<RequestMetrics>) + Send>;
@@ -173,18 +173,22 @@ impl MetricsState {
             let mut metrics = metrics.lock().unwrap_or_else(PoisonError::into_inner);
             metrics.status_code = Some(status_code);
             metrics.outcome = Some(outcome);
-            metrics.response_time = Some(now());
+            let now = now();
+            metrics.response_time = Some(now);
+            metrics.request_read_duration = Some(metrics.read_waits.total(now));
         }
     }
 
-    /// Adds `duration` to the time spent waiting for request body data, if metrics are enabled.
-    pub(crate) fn add_request_read_duration(&self, duration: Duration) {
-        if let Some(metrics) = self.inner.metrics() {
+    /// The waits for the request body's data, for timing reads of the body, if metrics are enabled.
+    pub(crate) fn read_waits(&self) -> Option<Arc<ReadWaits>> {
+        let metrics = self.inner.metrics()?;
+        Some(
             metrics
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .request_read_duration += duration;
-        }
+                .read_waits
+                .clone(),
+        )
     }
 
     /// Records the request's [`ServerRequestId`](crate::request::request_id::ServerRequestId), if
@@ -277,8 +281,11 @@ struct InProgressMetrics {
     service: ServiceIdentity,
     outcome: Option<Outcome>,
     operation: Option<ShapeId>,
-    /// Time spent waiting for request body data so far.
-    request_read_duration: Duration,
+    /// The waits for request body data so far.
+    read_waits: Arc<ReadWaits>,
+    /// The time spent waiting for request body data before the service produced the response, if
+    /// it has.
+    request_read_duration: Option<Duration>,
     /// When the service produced the response, if it has.
     response_time: Option<Instant>,
     concurrent_requests_count: usize,
@@ -301,7 +308,8 @@ impl InProgressMetrics {
             service: service.clone(),
             outcome: None,
             operation: None,
-            request_read_duration: Duration::ZERO,
+            read_waits: Arc::default(),
+            request_read_duration: None,
             response_time: None,
         }
     }
@@ -320,7 +328,10 @@ impl InProgressMetrics {
             service_version: self.service.version,
             outcome: self.outcome.clone(),
             operation: self.operation.clone(),
-            request_read_duration: self.request_read_duration,
+            // Without a response, waits count until the request finished.
+            request_read_duration: self
+                .request_read_duration
+                .unwrap_or_else(|| self.read_waits.total(end_time)),
             response_send_duration: self
                 .response_time
                 .map(|response_time| end_time.saturating_duration_since(response_time)),
