@@ -21,6 +21,7 @@ use time::OffsetDateTime;
 
 /// Common test suite collection
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(not(feature = "sigv4a"), allow(dead_code))]
 enum Collection {
     V4,
     V4A,
@@ -43,6 +44,7 @@ impl SigningSuiteTest {
     }
 
     /// Create a new test from the V4a test suite
+    #[cfg_attr(not(feature = "sigv4a"), allow(dead_code))]
     pub(crate) fn v4a(test_name: &'static str) -> Self {
         Self {
             test_name,

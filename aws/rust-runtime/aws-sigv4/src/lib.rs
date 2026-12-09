@@ -12,17 +12,20 @@
 //! # Crypto backends
 //!
 //! HMAC-SHA256, SHA-256, and (under the `sigv4a` feature) ECDSA-P256 signing are performed by
-//! one of two backends, chosen by feature at compile time:
+//! one of three backends, chosen by feature at compile time:
 //!
 //! | Selected by | Implementation | FIPS 140-3 validated |
 //! |---|---|---|
 //! | nothing (the default) | the [RustCrypto](https://github.com/RustCrypto) crates | no |
 //! | `aws-lc-rs` | [aws-lc-rs](https://github.com/aws/aws-lc-rs) on the standard AWS-LC build | no |
 //! | `aws-lc-rs-fips` | aws-lc-rs on the FIPS build of AWS-LC | yes, for the module it binds |
+//! | `openssl` | the system OpenSSL library | depends on the linked OpenSSL build |
 //!
-//! `aws-lc-rs-fips` takes precedence over `aws-lc-rs`, and either over RustCrypto, so enabling
-//! more than one — which Cargo feature unification does routinely — resolves to the strongest
-//! backend rather than failing to build.
+//! `aws-lc-rs-fips` takes precedence over `aws-lc-rs`, either over `openssl`, and any of them over
+//! RustCrypto, so enabling more than one — which Cargo feature unification does routinely —
+//! resolves to the strongest backend rather than failing to build. OpenSSL covers SigV4 only;
+//! combining `openssl` with `sigv4a` is a compile-time error unless an aws-lc-rs feature is also
+//! on, in which case aws-lc-rs does the signing.
 //!
 //! ## Platform support
 //!
@@ -38,6 +41,15 @@
 //!
 //! Which AWS-LC-FIPS module `aws-lc-rs-fips` binds follows the resolved `aws-lc-rs` version; this
 //! crate's `Cargo.toml` documents the declared floor.
+//!
+//! `openssl` links the OpenSSL already on the system rather than building one, so that build needs
+//! its development headers and a way to find them: `pkg-config` and `libssl-dev`, or the
+//! equivalent, on Unix, and on Windows an installation discoverable through `vcpkg`. `OPENSSL_DIR`
+//! points the build at a specific one. This crate never enables the `openssl` crate's `vendored`
+//! feature, so nothing here falls back to compiling OpenSSL from source. A dependency declaration
+//! reaches no further than that: features are additive, so another crate in the same graph
+//! enabling `openssl/vendored` enables it for the whole build. `OPENSSL_NO_VENDOR=1` is what
+//! settles it for a build either way.
 //!
 //! ## What ends up in the dependency tree
 //!
@@ -57,12 +69,22 @@
 //! A Cargo feature could not do this: features are additive, so "RustCrypto unless AWS-LC" cannot
 //! be expressed as one. `RUSTFLAGS` is global, so one flag also covers `aws-smithy-checksums`.
 //!
+//! `openssl` behaves the same way: it imposes the system library requirement above whether or not
+//! it is the backend that wins, so a build that unifies it with `aws-lc-rs` runs AWS-LC and still
+//! links OpenSSL.
+//!
+//! `openssl` also satisfies the cfg, so `--features openssl` under `--cfg aws_sdk_fips_only` is a
+//! build of this crate with no RustCrypto in it. Note the scope: `RUSTFLAGS` is global, and
+//! `aws-smithy-checksums` has no OpenSSL backend, so that combination compiles only where nothing
+//! pulls that crate in. Anything reaching it -- a generated SDK crate modelling `@httpChecksum`,
+//! and so most of the SDK -- needs an AWS-LC feature there regardless of what signs.
+//!
 //! `sigv4a` declares `p256` and `ecdsa` under every backend, and they bring `sha2` and `hmac` back
 //! transitively even with the cfg set. Nothing reaches them on an AWS-LC backend -- they are the
 //! RustCrypto ECDSA implementation. `crypto-bigint` does the FIPS 186-5 A.2.2 candidate test in
 //! [`sign::v4a::generate_signing_key`], with the derivation itself going through the backend.
 //!
-//! SigV4 output does not depend on the backend: HMAC-SHA256 is deterministic, and both backends are
+//! SigV4 output does not depend on the backend: HMAC-SHA256 is deterministic, and all three are
 //! held to the same known-answer vectors and signing test suite in source.
 //!
 //! SigV4a output does. ECDSA leaves the per-signature nonce to the implementation. RustCrypto
