@@ -6,7 +6,7 @@
 use super::{client, object};
 use crate::error::InputErrorKind;
 use aws_smithy_schema::serde::SerializableStruct;
-use aws_smithy_types::{Document, Number};
+use aws_smithy_types::{DocumentV2, Number};
 
 fn shape(id: &str) -> aws_smithy_lang::ShapeId {
     aws_smithy_lang::ShapeId::new(id).unwrap()
@@ -15,7 +15,7 @@ fn shape(id: &str) -> aws_smithy_lang::ShapeId {
 #[test]
 fn a_struct_value_has_the_schema_of_its_shape() {
     let (client, _request) = client(200, "{}");
-    let tag = object([("key", Document::String("color".to_owned()))]);
+    let tag = object([("key", DocumentV2::String("color".to_owned()))]);
     let value = client
         .struct_value(&shape("smithy.example#Tag"), tag)
         .unwrap();
@@ -24,16 +24,16 @@ fn a_struct_value_has_the_schema_of_its_shape() {
 
 #[test]
 fn a_nested_struct_value_serializes_by_its_schema() {
-    use aws_smithy_schema::document::DiscriminatedDocumentExt;
+    use aws_smithy_schema::document::DiscriminatedDocumentV2Ext;
     use aws_smithy_types::DiscriminatedDocument;
     let (client, _request) = client(200, "{}");
     let members = object([
-        ("id", Document::String("1".to_owned())),
+        ("id", DocumentV2::String("1".to_owned())),
         (
             "tags",
-            Document::Array(vec![object([(
+            DocumentV2::Array(vec![object([(
                 "key",
-                Document::String("color".to_owned()),
+                DocumentV2::String("color".to_owned()),
             )])]),
         ),
     ]);
@@ -43,7 +43,7 @@ fn a_nested_struct_value_serializes_by_its_schema() {
             members.clone(),
         )
         .unwrap();
-    let document = DiscriminatedDocument::from_struct(value.schema(), &value).unwrap();
+    let document = DiscriminatedDocument::from_struct_v2(value.schema(), &value).unwrap();
     assert_eq!(
         Some("smithy.example#UpdateSprocketInput"),
         document.discriminator()
@@ -54,7 +54,7 @@ fn a_nested_struct_value_serializes_by_its_schema() {
 #[test]
 fn a_struct_value_that_does_not_match_its_schema_fails() {
     let (client, _request) = client(200, "{}");
-    let tag = object([("key", Document::Number(Number::PosInt(5)))]);
+    let tag = object([("key", DocumentV2::Number(Number::PosInt(5)))]);
     let err = client
         .struct_value(&shape("smithy.example#Tag"), tag)
         .err()

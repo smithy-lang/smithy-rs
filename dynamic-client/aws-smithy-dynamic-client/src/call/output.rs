@@ -3,27 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::fmt;
 
 /// The output of one successful call.
 pub struct DynamicOutput {
-    members: Document,
+    members: DocumentV2,
 }
 
 impl DynamicOutput {
-    pub(crate) fn new(members: Document) -> Self {
+    pub(crate) fn new(members: DocumentV2) -> Self {
         Self { members }
     }
 
     /// Returns the output members, as a document object keyed by the Smithy member names of the
     /// output.
-    pub fn members(&self) -> &Document {
+    pub fn members(&self) -> &DocumentV2 {
         &self.members
     }
 
     /// Returns the output members, consuming the output.
-    pub fn into_members(self) -> Document {
+    pub fn into_members(self) -> DocumentV2 {
         self.members
     }
 }

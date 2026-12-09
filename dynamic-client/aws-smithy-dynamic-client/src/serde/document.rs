@@ -4,13 +4,6 @@
  */
 
 // This module converts between documents and the schema serializers of a protocol.
-//
-// A document has no blob, timestamp, or big number value, so a member of those types fails with
-// an `unsupported` error in both directions.
-// TODO(dynamic-client): Use DocumentV2 from the `feature/documentv2` branch throughout the crate,
-// for inputs, outputs, and this conversion. DocumentV2 holds blob and timestamp values.
-// TODO(dynamic-client): Shape output documents by the output schema, including blobs,
-// timestamps, and big numbers.
 
 mod coerce;
 mod correct;
@@ -25,14 +18,14 @@ use aws_smithy_schema::serde::{
     SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer,
 };
 use aws_smithy_schema::{Schema, ShapeType};
-use aws_smithy_types::{Document, Number};
-use std::collections::HashMap;
+use aws_smithy_types::document::DocumentObject;
+use aws_smithy_types::{Blob, DateTime, DiscriminatedDocument, DocumentV2, Number};
 
 // `SerializableDocument` holds a structure or union document. A protocol's serializer writes
 // the document through the document's schema. The document was checked against the schema by
 // `check_input`, so only a value the check let through reaches the fallback errors below.
 pub(crate) struct SerializableDocument<'a> {
-    document: &'a Document,
+    document: &'a DocumentV2,
     schema: &'a Schema<'a>,
     schemas: &'a RuntimeSchemaSet,
 }
@@ -40,7 +33,7 @@ pub(crate) struct SerializableDocument<'a> {
 impl<'a> SerializableDocument<'a> {
     // `schema` is a structure or union schema, or a member schema that targets one.
     pub(crate) fn new(
-        document: &'a Document,
+        document: &'a DocumentV2,
         schema: &'a Schema<'a>,
         schemas: &'a RuntimeSchemaSet,
     ) -> Result<Self, SerdeError> {
@@ -58,14 +51,14 @@ impl SerializableStruct for SerializableDocument<'_> {
     }
 
     fn serialize_members(&self, serializer: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        let Document::Object(members) = self.document else {
+        let DocumentV2::Object(members) = self.document else {
             return Err(type_mismatch(self.schema, self.document));
         };
         for member in self.schema.members() {
             let name = member.member_name().expect("structure members have names");
             match members.get(name) {
                 // A null member is unset, as in a generated input.
-                None | Some(Document::Null) => {}
+                None | Some(DocumentV2::Null) => {}
                 Some(value) => write_value(self.schemas, member, value, serializer)?,
             }
         }
@@ -76,51 +69,70 @@ impl SerializableStruct for SerializableDocument<'_> {
 fn write_value(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
-    value: &Document,
+    value: &DocumentV2,
     serializer: &mut dyn ShapeSerializer,
 ) -> Result<(), SerdeError> {
     match (schema.shape_type(), value) {
-        (ShapeType::Boolean, Document::Bool(value)) => serializer.write_boolean(schema, *value),
-        (ShapeType::Byte, Document::Number(number)) => {
+        (ShapeType::Boolean, DocumentV2::Bool(value)) => serializer.write_boolean(schema, *value),
+        (ShapeType::Byte, DocumentV2::Number(number)) => {
             serializer.write_byte(schema, integer(schema, *number)?)
         }
-        (ShapeType::Short, Document::Number(number)) => {
+        (ShapeType::Short, DocumentV2::Number(number)) => {
             serializer.write_short(schema, integer(schema, *number)?)
         }
-        (ShapeType::Integer, Document::Number(number)) => {
+        (ShapeType::Integer, DocumentV2::Number(number)) => {
             serializer.write_integer(schema, integer(schema, *number)?)
         }
-        (ShapeType::Long, Document::Number(number)) => {
+        (ShapeType::Long, DocumentV2::Number(number)) => {
             serializer.write_long(schema, integer(schema, *number)?)
         }
-        (ShapeType::Float, Document::Number(number)) => {
+        (ShapeType::Float, DocumentV2::Number(number)) => {
             serializer.write_float(schema, number.to_f32_lossy())
         }
-        (ShapeType::Double, Document::Number(number)) => {
+        (ShapeType::Double, DocumentV2::Number(number)) => {
             serializer.write_double(schema, number.to_f64_lossy())
         }
-        (ShapeType::String, Document::String(value)) => serializer.write_string(schema, value),
-        (ShapeType::Document, value) => serializer.write_document(schema, value),
-        (ShapeType::List, Document::Array(items)) => {
+        (ShapeType::String, DocumentV2::String(value)) => serializer.write_string(schema, value),
+        (ShapeType::Blob, DocumentV2::Blob(value)) => {
+            serializer.write_blob(schema, Blob::new(value.clone()))
+        }
+        (ShapeType::Timestamp, value) => match timestamp(value) {
+            Some(value) => serializer.write_timestamp(schema, &value),
+            None => Err(type_mismatch(schema, value)),
+        },
+        (ShapeType::BigInteger, value) => {
+            let number = value
+                .coerce_big_integer()
+                .map_err(|_| type_mismatch(schema, value))?;
+            serializer.write_big_integer(schema, &number)
+        }
+        (ShapeType::BigDecimal, value) => {
+            let number = value
+                .coerce_big_decimal()
+                .map_err(|_| type_mismatch(schema, value))?;
+            serializer.write_big_decimal(schema, &number)
+        }
+        (ShapeType::Document, value) => serializer.write_document_v2(schema, value),
+        (ShapeType::List, DocumentV2::Array(items)) => {
             let member = schema.member().expect("list schemas have a member");
             serializer.write_list(schema, &|serializer| {
                 for item in items {
                     match item {
-                        Document::Null => serializer.write_null(member)?,
+                        DocumentV2::Null => serializer.write_null(member)?,
                         item => write_value(schemas, member, item, serializer)?,
                     }
                 }
                 Ok(())
             })
         }
-        (ShapeType::Map, Document::Object(entries)) => {
+        (ShapeType::Map, DocumentV2::Object(entries)) => {
             let key = schema.key().expect("map schemas have a key");
             let member = schema.member().expect("map schemas have a value");
             serializer.write_map(schema, &|serializer| {
                 for (name, entry) in entries {
                     serializer.write_string(key, name)?;
                     match entry {
-                        Document::Null => serializer.write_null(member)?,
+                        DocumentV2::Null => serializer.write_null(member)?,
                         entry => write_value(schemas, member, entry, serializer)?,
                     }
                 }
@@ -139,9 +151,10 @@ pub(crate) fn read_struct(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
     deserializer: &mut dyn ShapeDeserializer,
-) -> Result<Document, SerdeError> {
+) -> Result<DocumentV2, SerdeError> {
     let schema = target_schema(schemas, schema)?;
-    let mut members = HashMap::new();
+    // The members keep their order from the response.
+    let mut members = DocumentObject::new();
     deserializer.read_struct(schema, &mut |member, deserializer| {
         // A member the schema doesn't know, such as one added to the service later, is skipped.
         let Some(name) = member.member_name() else {
@@ -154,26 +167,30 @@ pub(crate) fn read_struct(
         Ok(())
     })?;
     fill_missing(schemas, schema, &mut members);
-    Ok(Document::Object(members))
+    Ok(DocumentV2::Object(members))
 }
 
 fn read_value(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
     deserializer: &mut dyn ShapeDeserializer,
-) -> Result<Document, SerdeError> {
+) -> Result<DocumentV2, SerdeError> {
     let value = match schema.shape_type() {
-        ShapeType::Boolean => Document::Bool(deserializer.read_boolean(schema)?),
+        ShapeType::Boolean => DocumentV2::Bool(deserializer.read_boolean(schema)?),
         ShapeType::Byte => signed(deserializer.read_byte(schema)?.into()),
         ShapeType::Short => signed(deserializer.read_short(schema)?.into()),
         ShapeType::Integer => signed(deserializer.read_integer(schema)?.into()),
         ShapeType::Long => signed(deserializer.read_long(schema)?),
         ShapeType::Float => {
-            Document::Number(Number::Float(deserializer.read_float(schema)?.into()))
+            DocumentV2::Number(Number::Float(deserializer.read_float(schema)?.into()))
         }
-        ShapeType::Double => Document::Number(Number::Float(deserializer.read_double(schema)?)),
-        ShapeType::String => Document::String(deserializer.read_string(schema)?),
-        ShapeType::Document => deserializer.read_document(schema)?,
+        ShapeType::Double => DocumentV2::Number(Number::Float(deserializer.read_double(schema)?)),
+        ShapeType::String => DocumentV2::String(deserializer.read_string(schema)?),
+        ShapeType::Blob => DocumentV2::Blob(deserializer.read_blob(schema)?.into_inner()),
+        ShapeType::Timestamp => DocumentV2::Timestamp(deserializer.read_timestamp(schema)?),
+        ShapeType::BigInteger => DocumentV2::BigInteger(deserializer.read_big_integer(schema)?),
+        ShapeType::BigDecimal => DocumentV2::BigDecimal(deserializer.read_big_decimal(schema)?),
+        ShapeType::Document => deserializer.read_document_v2(schema)?,
         ShapeType::List => {
             let member = schema.member().expect("list schemas have a member");
             let mut items = Vec::new();
@@ -181,16 +198,16 @@ fn read_value(
                 items.push(read_item(schemas, member, deserializer)?);
                 Ok(())
             })?;
-            Document::Array(items)
+            DocumentV2::Array(items)
         }
         ShapeType::Map => {
             let member = schema.member().expect("map schemas have a value");
-            let mut entries = HashMap::new();
+            let mut entries = DocumentObject::new();
             deserializer.read_map(schema, &mut |name, deserializer| {
                 entries.insert(name, read_item(schemas, member, deserializer)?);
                 Ok(())
             })?;
-            Document::Object(entries)
+            DocumentV2::Object(entries)
         }
         ShapeType::Structure | ShapeType::Union => read_struct(schemas, schema, deserializer)?,
         _ => return Err(unsupported(schema)),
@@ -203,10 +220,10 @@ fn read_item(
     schemas: &RuntimeSchemaSet,
     schema: &Schema<'_>,
     deserializer: &mut dyn ShapeDeserializer,
-) -> Result<Document, SerdeError> {
+) -> Result<DocumentV2, SerdeError> {
     if deserializer.is_null() {
         deserializer.read_null()?;
-        return Ok(Document::Null);
+        return Ok(DocumentV2::Null);
     }
     read_value(schemas, schema, deserializer)
 }
@@ -250,10 +267,21 @@ fn integer<T: TryFrom<Number>>(schema: &Schema<'_>, number: Number) -> Result<T,
     })
 }
 
-fn signed(value: i64) -> Document {
+// Returns the timestamp that the value of a timestamp member holds. As in a Smithy model node,
+// the value can be a timestamp, epoch seconds as a number, or a `date-time` string.
+fn timestamp(value: &DocumentV2) -> Option<DateTime> {
+    match value {
+        DocumentV2::Timestamp(value) => Some(*value),
+        value => DiscriminatedDocument::new_v2(value.clone())
+            .as_timestamp()
+            .ok(),
+    }
+}
+
+fn signed(value: i64) -> DocumentV2 {
     match u64::try_from(value) {
-        Ok(value) => Document::Number(Number::PosInt(value)),
-        Err(_) => Document::Number(Number::NegInt(value)),
+        Ok(value) => DocumentV2::Number(Number::PosInt(value)),
+        Err(_) => DocumentV2::Number(Number::NegInt(value)),
     }
 }
 
@@ -264,14 +292,20 @@ fn unsupported(schema: &Schema<'_>) -> SerdeError {
     ))
 }
 
-fn type_mismatch(schema: &Schema<'_>, value: &Document) -> SerdeError {
+fn type_mismatch(schema: &Schema<'_>, value: &DocumentV2) -> SerdeError {
     let kind = match value {
-        Document::Object(_) => "an object",
-        Document::Array(_) => "an array",
-        Document::Number(_) => "a number",
-        Document::String(_) => "a string",
-        Document::Bool(_) => "a boolean",
-        Document::Null => "null",
+        DocumentV2::Object(_) => "an object",
+        DocumentV2::Array(_) => "an array",
+        DocumentV2::Number(_) => "a number",
+        DocumentV2::String(_) => "a string",
+        DocumentV2::Bool(_) => "a boolean",
+        DocumentV2::Null => "null",
+        DocumentV2::Blob(_) => "a blob",
+        DocumentV2::Timestamp(_) => "a timestamp",
+        DocumentV2::BigInteger(_) => "a big integer",
+        DocumentV2::BigDecimal(_) => "a big decimal",
+        // `DocumentV2` is `#[non_exhaustive]`, so the match needs this arm.
+        _ => "a value",
     };
     SerdeError::type_mismatch(format!(
         "`{}` can't take {kind}",

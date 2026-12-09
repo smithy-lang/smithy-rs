@@ -6,7 +6,7 @@
 use super::{client, object, sprocket};
 use crate::error::DynamicOperationError;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 
 // Sends `GetSprocket` to a client whose response has status `status` and body `body`, and
 // returns the service error.
@@ -52,7 +52,7 @@ async fn a_service_error_gives_a_modeled_error() {
         Some("smithy.example#ServiceFooError"),
         err.shape_id().map(|id| id.as_str())
     );
-    let why = object([("why", Document::String("IDK".to_owned()))]);
+    let why = object([("why", DocumentV2::String("IDK".to_owned()))]);
     assert_eq!(Some(&why), err.members());
 }
 
@@ -68,6 +68,6 @@ async fn an_unknown_error_code_gives_an_unhandled_error() {
 #[tokio::test]
 async fn a_missing_message_member_comes_from_the_error_metadata() {
     let err = service_error(500, r#"{"__type":"SprocketBusy","Message":"slow down"}"#).await;
-    let message = object([("message", Document::String("slow down".to_owned()))]);
+    let message = object([("message", DocumentV2::String("slow down".to_owned()))]);
     assert_eq!(Some(&message), err.members());
 }

@@ -293,7 +293,7 @@ mod tests {
     };
     use aws_smithy_types::body::SdkBody;
     use aws_smithy_types::endpoint::Endpoint;
-    use aws_smithy_types::Document;
+    use aws_smithy_types::DocumentV2;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -449,8 +449,8 @@ mod tests {
         let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
         client
             .call("GetWidget")
-            .input(Document::Object(
-                [("name".to_owned(), Document::String("gear".to_owned()))].into(),
+            .input(DocumentV2::Object(
+                [("name".to_owned(), DocumentV2::String("gear".to_owned()))].into(),
             ))
             .send()
             .await
@@ -469,8 +469,9 @@ mod tests {
         let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
         // Without the member, the call uses the static value and succeeds.
         client.call("GetCount").send().await.unwrap();
-        let input =
-            Document::Object([("count".to_owned(), Document::Number(Number::PosInt(1)))].into());
+        let input = DocumentV2::Object(
+            [("count".to_owned(), DocumentV2::Number(Number::PosInt(1)))].into(),
+        );
         let error = client
             .call("GetCount")
             .input(input)
@@ -492,10 +493,10 @@ mod tests {
         use aws_smithy_runtime_api::client::result::SdkError;
         let (client, sent) = build("smithy.example#Bound", Config::builder()).unwrap();
         let bucket = |value: &str| {
-            Document::Object([("bucket".to_owned(), Document::String(value.to_owned()))].into())
+            DocumentV2::Object([("bucket".to_owned(), DocumentV2::String(value.to_owned()))].into())
         };
         for input in [
-            Document::Object(Default::default()),
+            DocumentV2::Object(Default::default()),
             bucket(""),
             bucket("   "),
         ] {
@@ -546,8 +547,8 @@ mod tests {
         client.call("GetWidget").send().await.unwrap();
         client
             .call("GetBucket")
-            .input(Document::Object(
-                [("bucket".to_owned(), Document::String("pail".to_owned()))].into(),
+            .input(DocumentV2::Object(
+                [("bucket".to_owned(), DocumentV2::String("pail".to_owned()))].into(),
             ))
             .send()
             .await
@@ -929,8 +930,8 @@ mod tests {
         assert!(sent.lock().unwrap().is_empty());
     }
 
-    fn named(name: &str) -> Document {
-        Document::Object([("name".to_owned(), Document::String(name.to_owned()))].into())
+    fn named(name: &str) -> DocumentV2 {
+        DocumentV2::Object([("name".to_owned(), DocumentV2::String(name.to_owned()))].into())
     }
 
     #[tokio::test]
@@ -965,7 +966,7 @@ mod tests {
         use aws_smithy_runtime_api::client::result::SdkError;
         let (client, sent) = build("smithy.example#Prefixed", Config::builder()).unwrap();
         let inputs = [
-            Document::Object(Default::default()),
+            DocumentV2::Object(Default::default()),
             named(""),
             named("a/b"),
             named("evil.example.com"),

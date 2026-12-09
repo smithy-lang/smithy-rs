@@ -8,7 +8,7 @@ use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::Schema;
-use aws_smithy_types::Document;
+use aws_smithy_types::DocumentV2;
 use std::fmt;
 use std::sync::Arc;
 
@@ -19,14 +19,14 @@ use std::sync::Arc;
 /// input schema is read with [`SerializableStruct::schema`].
 // TODO(dynamic-client): Add the `@streaming` payload of the input.
 pub struct DynamicInput {
-    members: Document,
+    members: DocumentV2,
     schemas: Arc<RuntimeSchemaSet>,
     operation: ShapeId,
 }
 
 impl DynamicInput {
     pub(crate) fn new(
-        members: Document,
+        members: DocumentV2,
         schemas: Arc<RuntimeSchemaSet>,
         operation: ShapeId,
     ) -> Self {
@@ -39,17 +39,17 @@ impl DynamicInput {
 
     /// Returns the input members, as a document object keyed by the Smithy member names of the
     /// input.
-    pub fn members(&self) -> &Document {
+    pub fn members(&self) -> &DocumentV2 {
         &self.members
     }
 
     // Returns the input members, for an interceptor of this crate to change.
-    pub(crate) fn members_mut(&mut self) -> &mut Document {
+    pub(crate) fn members_mut(&mut self) -> &mut DocumentV2 {
         &mut self.members
     }
 
     /// Returns the input members, consuming the input.
-    pub fn into_members(self) -> Document {
+    pub fn into_members(self) -> DocumentV2 {
         self.members
     }
 }

@@ -13,7 +13,7 @@ use aws_smithy_runtime_api::client::interceptors::{
 };
 use aws_smithy_schema::serde::SerializableStruct;
 use aws_smithy_types::config_bag::ConfigBag;
-use aws_smithy_types::{Document, Number};
+use aws_smithy_types::{DocumentV2, Number};
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 
@@ -75,7 +75,7 @@ async fn a_bad_input_fails_before_any_interceptor_runs() {
     let see = SeeInput::default();
     let seen = see.seen.clone();
     let client = client_with(Config::builder().interceptor(see));
-    let input = object([("id", Document::Number(Number::PosInt(1)))]);
+    let input = object([("id", DocumentV2::Number(Number::PosInt(1)))]);
     let err = client
         .call("GetSprocket")
         .input(input)
