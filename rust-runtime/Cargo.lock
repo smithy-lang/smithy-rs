@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-client"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-protocol-test",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.17.0"
+version = "1.17.1"
 dependencies = [
  "approx",
  "aws-smithy-async",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.22.3"
+version = "1.23.0"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",

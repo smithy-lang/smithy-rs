@@ -1,4 +1,19 @@
 <!-- Do not manually edit this file. Use the `changelogger` tool. -->
+December 9th, 2026
+==================
+**New this release:**
+- :tada: (client) Client decorators can enable schema-based serialization for a protocol defined outside smithy-rs.
+    They can also retain protocol traits in generated schemas.
+- :bug: (client, [smithy-rs#4678](https://github.com/smithy-lang/smithy-rs/issues/4678)) Redact request headers bound to `@sensitive` members in TRACE logs. Clients that use schema-based serialization now mark these header values as sensitive, and the `Debug` output of `Headers` in `aws-smithy-runtime-api` redacts any value marked sensitive. Previously only a fixed list of header names was redacted.
+
+    - **Covered:** the request headers of services using the awsJson1_0, awsJson1_1, or restJson1 protocols, plus the services allowlisted for schema-based serialization. Examples are Amazon Lex session and request attributes, Amazon Bedrock request metadata, and Amazon SageMaker custom attributes.
+    - **Not covered:** response headers, the headers of services that still use the generated serializers (such as Amazon S3), and the signer's TRACE output. The fixed list of header names still applies to all of them.
+- :bug: (client, [smithy-rs#4678](https://github.com/smithy-lang/smithy-rs/issues/4678)) Redact more credentials in TRACE logs. With TRACE logging enabled, the SSO credentials provider logged the IAM Identity Center access token, which `aws-sdk-sso` sends in the `x-amz-sso_bearer_token` header.
+
+    - **Header values:** The `Debug` output of `Headers` in `aws-smithy-runtime-api` and the canonical requests that `aws-sigv4` logs now also redact `x-amz-sso_bearer_token`, `x-amz-s3session-token` (S3 Express One Zone), and `authentication` (Amazon WorkDocs).
+    - **Signer logs:** The `Debug` output of `aws-sigv4`'s `SignableRequest`, which the signer logs before signing, now redacts the same headers. Logged canonical requests also redact the session token in the query string of presigned requests, and the session token header when `session_token_name_override` renames it.
+
+
 December 8th, 2026
 ==================
 
