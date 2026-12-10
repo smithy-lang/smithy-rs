@@ -146,6 +146,20 @@ fun testRustSettings(
 
 private const val SMITHY_VERSION = "1.0"
 
+/**
+ * Returns true if [asSmithyModel] skips the classpath model at [modelUrl] even when the caller doesn't deny it.
+ *
+ * Smithy's test corpus is huge and we almost never need all of it, so we don't load tests even if they're on the
+ * classpath. A model that builds on a skipped corpus has to be skipped with it, or the model fails to assemble.
+ */
+internal fun isModelDeniedByDefault(modelUrl: String): Boolean =
+    modelUrl.contains("smithy-protocol-tests") ||
+        modelUrl.contains("smithy-rules-engine-tests") ||
+        // The v2 AWS protocol tests mix in and apply tests to shapes from the `smithy-protocol-tests` v2 corpus. Keep
+        // loading the rest of `smithy-aws-protocol-tests`: it doesn't depend on `smithy-protocol-tests`, and other
+        // protocol test models use its `aws.protocoltests.shared` shapes.
+        (modelUrl.contains("smithy-aws-protocol-tests") && modelUrl.contains("/META-INF/smithy/v2/"))
+
 fun String.asSmithyModel(
     sourceLocation: String? = null,
     smithyVersion: String = SMITHY_VERSION,
@@ -153,18 +167,10 @@ fun String.asSmithyModel(
     additionalDeniedModels: Array<String> = emptyArray(),
 ): Model {
     val processed = letIf(!this.trimStart().startsWith("\$version")) { "\$version: ${smithyVersion.dq()}\n$it" }
-    val denyModelsContaining =
-        arrayOf(
-            // If Smithy protocol test models are in our classpath, don't load them, since they are fairly large and we
-            // almost never need them.
-            "smithy-protocol-tests",
-            "smithy-rules-engine-tests",
-        ) + additionalDeniedModels
     val urls =
         ModelDiscovery.findModels().filter { modelUrl ->
-            denyModelsContaining.none {
-                modelUrl.toString().contains(it)
-            }
+            val url = modelUrl.toString()
+            !isModelDeniedByDefault(url) && additionalDeniedModels.none { url.contains(it) }
         }
     val assembler = Model.assembler()
     for (url in urls) {
