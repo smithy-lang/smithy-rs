@@ -7,7 +7,7 @@ use super::error::SigningError;
 use super::{PayloadChecksumKind, SignatureLocation};
 use crate::http_request::canonical_request::header;
 use crate::http_request::canonical_request::param;
-use crate::http_request::canonical_request::{CanonicalRequest, StringToSign};
+use crate::http_request::canonical_request::{is_sensitive_sigv4, CanonicalRequest, StringToSign};
 use crate::http_request::error::CanonicalRequestError;
 use crate::http_request::SigningParams;
 use crate::sign::v4;
@@ -22,13 +22,42 @@ use std::str;
 const LOG_SIGNABLE_BODY: &str = "LOG_SIGNABLE_BODY";
 
 /// Represents all of the information necessary to sign an HTTP request.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct SignableRequest<'a> {
     method: &'a str,
     uri: Uri,
     headers: Vec<(&'a str, &'a str)>,
     body: SignableBody<'a>,
+}
+
+/// Redacts the values of sensitive headers, such as credentials and customer-provided keys.
+impl Debug for SignableRequest<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        struct Headers<'a, 'b>(&'a [(&'b str, &'b str)]);
+        impl Debug for Headers<'_, '_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                let mut list = f.debug_list();
+                for (name, value) in self.0 {
+                    if is_sensitive_sigv4(name) {
+                        list.entry(&(
+                            name,
+                            format_args!("** redacted (length={}) **", value.len()),
+                        ));
+                    } else {
+                        list.entry(&(name, value));
+                    }
+                }
+                list.finish()
+            }
+        }
+
+        f.debug_struct("SignableRequest")
+            .field("method", &self.method)
+            .field("uri", &self.uri)
+            .field("headers", &Headers(&self.headers))
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 impl<'a> SignableRequest<'a> {
@@ -232,7 +261,7 @@ impl SigningInstructions {
         // allocations
         let (new_headers, new_query) = self.into_parts();
         for header in new_headers.into_iter() {
-            let mut value = http::HeaderValue::from_str(&header.value).unwrap();
+            let mut value = http::HeaderValue::from_bytes(header.value.as_bytes()).unwrap();
             value.set_sensitive(header.sensitive);
             request.headers_mut().insert(header.key, value);
         }
@@ -800,7 +829,10 @@ mod tests {
 
         let original = http::Request::builder()
             .uri("https://some-endpoint.some-region.amazonaws.com")
-            .header("some-header", HeaderValue::from_str("テスト").unwrap())
+            .header(
+                "some-header",
+                HeaderValue::from_bytes("テスト".as_bytes()).unwrap(),
+            )
             .body("")
             .unwrap()
             .into();
@@ -816,7 +848,10 @@ mod tests {
 
         let expected = http::Request::builder()
             .uri("https://some-endpoint.some-region.amazonaws.com")
-            .header("some-header", HeaderValue::from_str("テスト").unwrap())
+            .header(
+                "some-header",
+                HeaderValue::from_bytes("テスト".as_bytes()).unwrap(),
+            )
             .header(
                 "x-amz-date",
                 HeaderValue::from_str("20150830T123600Z").unwrap(),
@@ -917,7 +952,7 @@ mod tests {
             .uri("https://some-endpoint.some-region.amazonaws.com")
             .header(
                 "some-header",
-                HeaderValue::from_str("  test  test   ").unwrap(),
+                HeaderValue::from_bytes("  test  test   ".as_bytes()).unwrap(),
             )
             .body("")
             .unwrap()
@@ -936,7 +971,7 @@ mod tests {
             .uri("https://some-endpoint.some-region.amazonaws.com")
             .header(
                 "some-header",
-                HeaderValue::from_str("  test  test   ").unwrap(),
+                HeaderValue::from_bytes("  test  test   ".as_bytes()).unwrap(),
             )
             .header(
                 "x-amz-date",
@@ -1065,6 +1100,43 @@ mod tests {
 
         let sut = SignableBody::StreamingUnsignedPayloadTrailer;
         assert_eq!("StreamingUnsignedPayloadTrailer", format!("{sut:?}"));
+    }
+
+    #[test]
+    fn test_debug_signable_request_redacts_sensitive_headers() {
+        let sut = SignableRequest::new(
+            "PUT",
+            "https://bucket.s3.us-east-1.amazonaws.com/key",
+            [
+                ("x-amz-server-side-encryption-customer-key", "SSECKEYMARKER"),
+                ("Authentication", "WORKDOCSTOKENMARKER"),
+                ("x-amz-meta-color", "blue"),
+            ]
+            .into_iter(),
+            SignableBody::Bytes(&[]),
+        )
+        .unwrap();
+        let output = format!("{sut:?}");
+        assert!(!output.contains("SSECKEYMARKER"), "{output}");
+        assert!(!output.contains("WORKDOCSTOKENMARKER"), "{output}");
+        assert!(
+            output.contains(
+                "(\"x-amz-server-side-encryption-customer-key\", ** redacted (length=13) **)"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("(\"Authentication\", ** redacted (length=19) **)"),
+            "{output}"
+        );
+        assert!(
+            output.contains("(\"x-amz-meta-color\", \"blue\")"),
+            "{output}"
+        );
+        assert!(
+            output.contains("uri: https://bucket.s3.us-east-1.amazonaws.com/key"),
+            "{output}"
+        );
     }
 
     // v4 test suite

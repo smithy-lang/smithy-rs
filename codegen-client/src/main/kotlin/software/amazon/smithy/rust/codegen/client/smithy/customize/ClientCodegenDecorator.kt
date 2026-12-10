@@ -6,6 +6,7 @@
 package software.amazon.smithy.rust.codegen.client.smithy.customize
 
 import software.amazon.smithy.build.PluginContext
+import software.amazon.smithy.codegen.core.CodegenException
 import software.amazon.smithy.model.shapes.OperationShape
 import software.amazon.smithy.model.shapes.ShapeId
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
@@ -21,6 +22,8 @@ import software.amazon.smithy.rust.codegen.client.smithy.generators.error.ErrorC
 import software.amazon.smithy.rust.codegen.core.rustlang.Writable
 import software.amazon.smithy.rust.codegen.core.smithy.customize.CombinedCoreCodegenDecorator
 import software.amazon.smithy.rust.codegen.core.smithy.customize.CoreCodegenDecorator
+import software.amazon.smithy.rust.codegen.core.smithy.generators.SchemaTraitFilter
+import software.amazon.smithy.rust.codegen.core.smithy.generators.UnionCustomization
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.ProtocolMap
 import java.util.ServiceLoader
 import java.util.logging.Logger
@@ -59,6 +62,12 @@ interface ClientCodegenDecorator : CoreCodegenDecorator<ClientCodegenContext, Cl
         baseCustomizations: List<ErrorCustomization>,
     ): List<ErrorCustomization> = baseCustomizations
 
+    /** Hook to add client-only variants and methods to generated unions. */
+    fun unionCustomizations(
+        codegenContext: ClientCodegenContext,
+        baseCustomizations: List<UnionCustomization>,
+    ): List<UnionCustomization> = baseCustomizations
+
     fun protocols(
         serviceId: ShapeId,
         currentProtocols: ClientProtocolMap,
@@ -86,6 +95,50 @@ interface ClientCodegenDecorator : CoreCodegenDecorator<ClientCodegenContext, Cl
         codegenContext: ClientCodegenContext,
         baseCustomizations: List<ServiceRuntimePluginCustomization>,
     ): List<ServiceRuntimePluginCustomization> = baseCustomizations
+
+    /**
+     * Returns true if this decorator needs the client to use the legacy `protocol_serde`
+     * serializers and parsers instead of schema serde.
+     *
+     * Override this when the decorator customizes the legacy generators (for example through
+     * `StructuredDataSerializerGenerator`, `JsonSerializerCustomization`, or
+     * `CborParserCustomization`) and has no schema-serde equivalent. The schema path ignores
+     * those customizations, so without this the generated client would silently drop them.
+     *
+     * One-way: returning false leaves the decision to `SchemaSerdeAllowlist` and the
+     * `disableSchemaSerde` setting. Answer true only for the protocols whose legacy serializers
+     * this decorator customizes: a true answer for a client that another decorator requires on
+     * schema serde ([requiresSchemaSerde]) fails codegen.
+     *
+     * `SchemaSerdeAllowlist.usesSchemaSerdeExclusively` calls this many times per build, so the
+     * result must be cheap to compute (cache any model scan) and must not depend on anything that
+     * changes during code generation. Implementations must not call
+     * `usesSchemaSerdeExclusively`, which would recurse.
+     */
+    fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean = false
+
+    /**
+     * Returns true if this decorator needs the client to use schema serde, whatever
+     * [software.amazon.smithy.rust.codegen.client.smithy.customizations.SchemaSerdeAllowlist] says. A decorator that
+     * brings a schema-only protocol through [protocols] answers true for services on that protocol.
+     *
+     * One-way: it can only turn schema serde on. A client that one decorator requires on schema serde and another
+     * requires on legacy serde ([requiresLegacySerde]) fails codegen, as
+     * [CombinedClientCodegenDecorator.requiresSchemaSerde] describes. So does setting `disableSchemaSerde` for such
+     * a client, because the legacy path would generate another protocol's serializers. A decorator whose protocol
+     * does have working legacy serializers can honor the setting by answering false when it is set. Evaluated once
+     * per service through [ClientCodegenContext.requiresSchemaSerde].
+     */
+    fun requiresSchemaSerde(codegenContext: ClientCodegenContext): Boolean = false
+
+    /**
+     * Trait IDs to retain in the generated schemas, in addition to [SchemaTraitFilter.DEFAULT_INCLUDED_TRAITS].
+     *
+     * Traits that are not modeled as a dedicated `Schema` field end up in the schema's `TraitMap`, where a runtime
+     * protocol can look them up by ID. The answers of all decorators are unioned, and the resulting filter is built once
+     * per codegen run (see [ClientCodegenContext.schemaTraitFilter]).
+     */
+    fun schemaTraits(codegenContext: ClientCodegenContext): Set<ShapeId> = emptySet()
 }
 
 /**
@@ -133,6 +186,14 @@ open class CombinedClientCodegenDecorator(decorators: List<ClientCodegenDecorato
             decorator.errorCustomizations(codegenContext, customizations)
         }
 
+    override fun unionCustomizations(
+        codegenContext: ClientCodegenContext,
+        baseCustomizations: List<UnionCustomization>,
+    ): List<UnionCustomization> =
+        combineCustomizations(baseCustomizations) { decorator, customizations ->
+            decorator.unionCustomizations(codegenContext, customizations)
+        }
+
     override fun protocols(
         serviceId: ShapeId,
         currentProtocols: ClientProtocolMap,
@@ -167,6 +228,41 @@ open class CombinedClientCodegenDecorator(decorators: List<ClientCodegenDecorato
         combineCustomizations(baseCustomizations) { decorator, customizations ->
             decorator.serviceRuntimePluginCustomizations(codegenContext, customizations)
         }
+
+    override fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean =
+        combineCustomizations(false) { decorator, required ->
+            required || decorator.requiresLegacySerde(codegenContext)
+        }
+
+    /**
+     * True if any decorator requires schema serde. A decorator requiring schema serde while another requires legacy
+     * serde ([ClientCodegenDecorator.requiresLegacySerde]) is a contradiction that fails codegen, naming both.
+     */
+    override fun requiresSchemaSerde(codegenContext: ClientCodegenContext): Boolean {
+        val requiringSchema =
+            addCustomizations { decorator ->
+                listOfNotNull(decorator.name.takeIf { decorator.requiresSchemaSerde(codegenContext) })
+            }
+        if (requiringSchema.isEmpty()) {
+            return false
+        }
+        val requiringLegacy =
+            addCustomizations { decorator ->
+                listOfNotNull(decorator.name.takeIf { decorator.requiresLegacySerde(codegenContext) })
+            }
+        if (requiringLegacy.isNotEmpty()) {
+            throw CodegenException(
+                "Conflicting serde requirements for service `${codegenContext.serviceShape.id}`: " +
+                    "decorator(s) ${requiringSchema.joinToString { "`$it`" }} require schema serde, " +
+                    "while decorator(s) ${requiringLegacy.joinToString { "`$it`" }} require legacy serde.",
+            )
+        }
+        return true
+    }
+
+    /** The union of every decorator's [ClientCodegenDecorator.schemaTraits]. */
+    override fun schemaTraits(codegenContext: ClientCodegenContext): Set<ShapeId> =
+        addCustomizations { decorator -> decorator.schemaTraits(codegenContext).toList() }.toSet()
 
     companion object {
         fun fromClasspath(

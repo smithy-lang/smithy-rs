@@ -278,8 +278,9 @@ class ClientProtocolTestGenerator(
             "Response" to RT.smithyRuntimeApi(rc).resolve("http::Response"),
             "HttpResponseBuilder" to RT.HttpResponseBuilder1x,
         )
+        // Pass the value's bytes: since `http` 1.6.0, `HeaderValue`'s string conversions reject non-ASCII characters.
         testCase.headers.forEach { (key, value) ->
-            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()})")
+            writeWithNoFormatting(".header(${key.dq()}, ${value.dq()}.as_bytes())")
         }
         rust(
             """
@@ -300,7 +301,7 @@ class ClientProtocolTestGenerator(
             let config = op.config().expect("the operation has config");
             let de = config.load::<#{SharedResponseDeserializer}>().expect("the config must have a deserializer");
 
-            // Build a config bag with the protocol for schema-based deserialization
+            // Build a config bag with the settings required for schema-based deserialization
             ##[allow(unused_mut)]
             let mut test_cfg = #{ConfigBag}::base();
             #{inject_protocol}
@@ -400,6 +401,7 @@ class ClientProtocolTestGenerator(
                 val smithySchema = RT.smithySchema(codegenContext.runtimeConfig)
                 val protocol = codegenContext.protocol
                 val serviceShapeName = codegenContext.serviceShape.id.name
+                val operationName = codegenContext.symbolProvider.toSymbol(operationShape).name
 
                 val smithyXml = CargoDependency.smithyXml(codegenContext.runtimeConfig).toType()
                 val (protocolType, constructor) =
@@ -432,12 +434,27 @@ class ClientProtocolTestGenerator(
                     {
                         let mut layer = #{Layer}::new("test_protocol");
                         layer.store_put(#{SharedClientProtocol}::new(#{ProtocolType}::$constructor));
+                        #{OperationMetadata}
                         test_cfg.push_shared_layer(layer.freeze());
                     }
                     """,
                     "Layer" to RT.smithyTypes(codegenContext.runtimeConfig).resolve("config_bag::Layer"),
                     "SharedClientProtocol" to smithySchema.resolve("protocol::SharedClientProtocol"),
                     "ProtocolType" to protocolType,
+                    "OperationMetadata" to
+                        writable {
+                            if (protocol == software.amazon.smithy.aws.traits.protocols.AwsQueryTrait.ID) {
+                                rustTemplate(
+                                    """
+                                    layer.store_put(#{Metadata}::new(
+                                        ${operationName.dq()},
+                                        ${serviceShapeName.dq()},
+                                    ));
+                                    """,
+                                    "Metadata" to RT.smithyRuntimeApiClient(rc).resolve("client::orchestrator::Metadata"),
+                                )
+                            }
+                        },
                 )
             }
         }

@@ -90,8 +90,8 @@ open class OperationGenerator(
 
             // These constants reference `InputType::SCHEMA` / `OutputType::SCHEMA`, which are
             // only emitted when `SchemaStructureCustomization` is active — i.e. when the
-            // service is on the schema-serde allowlist. Emitting them unconditionally would
-            // dangle on non-allowlisted services.
+            // service generates schema serde exclusively (allowlisted, or opted in by a
+            // decorator). Emitting them unconditionally would dangle on other services.
             if (SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)) {
                 rustTemplate(
                     """
