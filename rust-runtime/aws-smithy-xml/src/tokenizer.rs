@@ -19,10 +19,14 @@
 //!   with a letter or `_`;
 //! * whitespace after the root element has been closed.
 //!
-//! On anything else it discards its state and re-runs `xmlparser` from the start of the input,
-//! skipping the tokens it has already returned. `xmlparser` is deterministic, so the stream
-//! continues exactly where it would have been. `tests::agrees_with_xmlparser` checks this on
-//! generated and mutated documents.
+//! Inside the root element, anything else is handed to `xmlparser` in fragment mode, started at the
+//! current position, for just that construct (a start tag with attributes, a comment, a CDATA
+//! section, ...), and then the fast path continues. Fragment mode tokenizes element content exactly
+//! as `xmlparser`'s document mode does; the two differ only after the root element has closed.
+//! After the root element, where fragment mode doesn't apply, anything but whitespace makes the
+//! tokenizer re-run `xmlparser` from the start of the input, skipping the tokens it has already
+//! returned. `xmlparser` is deterministic, so in both cases the stream continues exactly where it
+//! would have been. `tests::agrees_with_xmlparser` checks this on generated and mutated documents.
 
 use crate::scan::{self, Step};
 use xmlparser::{ElementEnd, Token};
@@ -98,15 +102,25 @@ enum Mode<'a> {
         /// The second token of `<name>` or `<name/>`.
         pending: Option<Tok<'a>>,
     },
-    /// `xmlparser` for the rest of the document.
+    /// `xmlparser` in fragment mode, started where the fast path stopped inside the root element,
+    /// for one construct the fast path doesn't handle. As soon as it is back at a token boundary
+    /// in element content the tokenizer returns to `Fast`. `depth` is the number of open elements.
+    Fragment {
+        slow: xmlparser::Tokenizer<'a>,
+        depth: usize,
+    },
+    /// `xmlparser` for the content after the root element, replayed from the start of the input.
     Slow(xmlparser::Tokenizer<'a>),
 }
 
 pub(crate) struct Tokenizer<'a> {
     text: &'a str,
     mode: Mode<'a>,
-    /// Number of tokens returned so far, to resume `xmlparser` in the right place.
+    /// Number of tokens returned so far, to replay `xmlparser` to the right place.
     emitted: usize,
+    /// Whether `xmlparser` has read anything after the root start tag.
+    #[cfg(test)]
+    fell_back: bool,
 }
 
 impl<'a> Tokenizer<'a> {
@@ -118,16 +132,34 @@ impl<'a> Tokenizer<'a> {
                 seen_root_start: false,
             },
             emitted: 0,
+            #[cfg(test)]
+            fell_back: false,
         }
     }
 
-    /// Switches to `xmlparser`, positioned after the tokens returned so far.
+    /// Switches to `xmlparser` in document mode, replayed past the tokens returned so far. Used
+    /// after the root element has closed, where fragment mode doesn't apply.
     fn fall_back(&mut self) {
         let mut slow = xmlparser::Tokenizer::from(self.text);
         for _ in 0..self.emitted {
             slow.next();
         }
         self.mode = Mode::Slow(slow);
+        #[cfg(test)]
+        {
+            self.fell_back = true;
+        }
+    }
+
+    /// Hands the construct at `pos`, a token boundary inside the root element with `depth`
+    /// elements open, to `xmlparser`.
+    fn fall_back_for_fragment(&mut self, pos: usize, depth: usize) {
+        let slow = xmlparser::Tokenizer::from_fragment(self.text, pos..self.text.len());
+        self.mode = Mode::Fragment { slow, depth };
+        #[cfg(test)]
+        {
+            self.fell_back = true;
+        }
     }
 }
 
@@ -135,98 +167,122 @@ impl<'a> Iterator for Tokenizer<'a> {
     type Item = Result<Tok<'a>, xmlparser::Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            match &mut self.mode {
-                Mode::Slow(slow) => {
-                    let t = slow.next()?;
+        match &mut self.mode {
+            Mode::Fast {
+                pos,
+                depth,
+                pending,
+            } => {
+                if let Some(t) = pending.take() {
                     self.emitted += 1;
-                    return Some(t.map(Tok::from));
+                    return Some(Ok(t));
                 }
-                Mode::Prolog {
-                    slow,
-                    seen_root_start,
-                } => {
-                    let t = match slow.next()? {
-                        Ok(t) => t,
-                        Err(e) => {
-                            self.emitted += 1;
-                            // `xmlparser` has stopped; it keeps returning `None`.
-                            return Some(Err(e));
-                        }
-                    };
-                    self.emitted += 1;
-                    match &t {
-                        Token::ElementStart { .. } => *seen_root_start = true,
-                        Token::ElementEnd {
-                            end: ElementEnd::Open,
-                            ..
-                        } if *seen_root_start => {
-                            let pos = slow.stream().pos();
-                            self.mode = Mode::Fast {
-                                pos,
-                                depth: 1,
-                                pending: None,
-                            };
-                        }
-                        _ => {}
+                let text = self.text;
+                let (tok, next) = match scan::scan(text.as_bytes(), *pos, *depth) {
+                    Step::Text { end } => (Tok::Text(&text[*pos..end]), end),
+                    Step::Close {
+                        name_start,
+                        name_end,
+                        next,
+                    } => {
+                        *depth -= 1;
+                        let local = &text[name_start..name_end];
+                        (Tok::ElementEnd(End::Close { prefix: "", local }), next)
                     }
-                    return Some(Ok(t.into()));
-                }
-                Mode::Fast {
-                    pos,
-                    depth,
-                    pending,
-                } => {
-                    if let Some(t) = pending.take() {
-                        self.emitted += 1;
-                        return Some(Ok(t));
+                    Step::Open {
+                        name_start,
+                        name_end,
+                        next,
+                    } => {
+                        *depth += 1;
+                        *pending = Some(Tok::ElementEnd(End::Open));
+                        let local = &text[name_start..name_end];
+                        (Tok::ElementStart { prefix: "", local }, next)
                     }
-                    let text = self.text;
-                    let (tok, next) = match scan::scan(text.as_bytes(), *pos, *depth) {
-                        Step::Text { end } => (Tok::Text(&text[*pos..end]), end),
-                        Step::Close {
-                            name_start,
-                            name_end,
-                            next,
-                        } => {
-                            *depth -= 1;
-                            let local = &text[name_start..name_end];
-                            (Tok::ElementEnd(End::Close { prefix: "", local }), next)
-                        }
-                        Step::Open {
-                            name_start,
-                            name_end,
-                            next,
-                        } => {
-                            *depth += 1;
-                            *pending = Some(Tok::ElementEnd(End::Open));
-                            let local = &text[name_start..name_end];
-                            (Tok::ElementStart { prefix: "", local }, next)
-                        }
-                        Step::Empty {
-                            name_start,
-                            name_end,
-                            next,
-                        } => {
-                            *pending = Some(Tok::ElementEnd(End::Empty));
-                            let local = &text[name_start..name_end];
-                            (Tok::ElementStart { prefix: "", local }, next)
-                        }
-                        Step::End => {
-                            // Like `xmlparser`, which skips trailing whitespace before stopping.
-                            *pos = text.len();
-                            return None;
-                        }
-                        Step::Unsupported => {
-                            self.fall_back();
-                            continue;
-                        }
-                    };
-                    *pos = next;
-                    self.emitted += 1;
-                    return Some(Ok(tok));
-                }
+                    Step::Empty {
+                        name_start,
+                        name_end,
+                        next,
+                    } => {
+                        *pending = Some(Tok::ElementEnd(End::Empty));
+                        let local = &text[name_start..name_end];
+                        (Tok::ElementStart { prefix: "", local }, next)
+                    }
+                    Step::End => {
+                        // Like `xmlparser`, which skips trailing whitespace before stopping.
+                        *pos = text.len();
+                        return None;
+                    }
+                    Step::Unsupported if *depth > 0 => {
+                        let (pos, depth) = (*pos, *depth);
+                        self.fall_back_for_fragment(pos, depth);
+                        return self.next();
+                    }
+                    Step::Unsupported => {
+                        self.fall_back();
+                        return self.next();
+                    }
+                };
+                *pos = next;
+                self.emitted += 1;
+                Some(Ok(tok))
             }
+            Mode::Fragment { slow, depth } => {
+                let t = slow.next()?.map(Tok::from);
+                self.emitted += 1;
+                match t {
+                    // Still inside a start tag.
+                    Ok(Tok::ElementStart { .. } | Tok::Attribute { .. }) => {}
+                    // Back at a token boundary in element content, where the fast path can
+                    // continue.
+                    Ok(tok) => {
+                        let depth = match tok {
+                            Tok::ElementEnd(End::Open) => *depth + 1,
+                            Tok::ElementEnd(End::Close { .. }) => *depth - 1,
+                            _ => *depth,
+                        };
+                        self.mode = Mode::Fast {
+                            pos: slow.stream().pos(),
+                            depth,
+                            pending: None,
+                        };
+                    }
+                    // `xmlparser` has stopped; it keeps returning `None`.
+                    Err(_) => {}
+                }
+                Some(t)
+            }
+            Mode::Prolog {
+                slow,
+                seen_root_start,
+            } => {
+                let t = match slow.next()? {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.emitted += 1;
+                        // `xmlparser` has stopped; it keeps returning `None`.
+                        return Some(Err(e));
+                    }
+                };
+                self.emitted += 1;
+                match &t {
+                    Token::ElementStart { .. } => *seen_root_start = true,
+                    Token::ElementEnd {
+                        end: ElementEnd::Open,
+                        ..
+                    } if *seen_root_start => {
+                        let pos = slow.stream().pos();
+                        self.mode = Mode::Fast {
+                            pos,
+                            depth: 1,
+                            pending: None,
+                        };
+                    }
+                    _ => {}
+                }
+                Some(Ok(t.into()))
+            }
+            Mode::Slow(slow) => slow.next().map(|t| t.map(Tok::from)),
         }
     }
 }
@@ -235,7 +291,9 @@ impl Tokenizer<'_> {
     /// Byte offset of the first byte not yet consumed, as `xmlparser`'s stream position reports it.
     pub(crate) fn offset(&self) -> usize {
         match &self.mode {
-            Mode::Slow(slow) | Mode::Prolog { slow, .. } => slow.stream().pos(),
+            Mode::Slow(slow) | Mode::Prolog { slow, .. } | Mode::Fragment { slow, .. } => {
+                slow.stream().pos()
+            }
             Mode::Fast { pos, pending, .. } => match pending {
                 // `xmlparser` has read the name of `<name>` or `<name/>` but not the tag end.
                 Some(Tok::ElementEnd(End::Open)) => *pos - 1,
@@ -248,9 +306,9 @@ impl Tokenizer<'_> {
 
 #[cfg(test)]
 impl Tokenizer<'_> {
-    /// Whether this tokenizer has handed the document over to `xmlparser`.
+    /// Whether this tokenizer has handed anything after the root start tag to `xmlparser`.
     fn fell_back(&self) -> bool {
-        matches!(self.mode, Mode::Slow(_))
+        self.fell_back
     }
 }
 
