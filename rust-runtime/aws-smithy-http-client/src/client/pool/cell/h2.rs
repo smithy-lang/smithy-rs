@@ -1962,7 +1962,7 @@ mod tests {
         let mut state = cell.state.lock();
         let cancellation = state
             .acquisitions
-            .cancel_waiter(waiter, &cell.eligibility_group)
+            .cancel_waiter(waiter, &cell.eligibility_group, &mut None)
             .expect("launching waiter did not cancel");
         drop(cancellation);
         state.h2.assert_pending_waiters(&state.acquisitions);

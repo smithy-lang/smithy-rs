@@ -684,6 +684,9 @@ impl OriginCell {
     /// same cell lock as cancellation, so it never needs a same-cell peer
     /// H1 match. Demand publication, fallback, and waking remain outside the lock.
     pub(super) fn cancel_waiter(cell: &Arc<Self>, waiter: WaiterId) -> bool {
+        // Declared before the cell lock is taken, so the cancelled waiter's
+        // waker outlives the lock on every path, including unwinding.
+        let mut released_waker = None;
         let transition = {
             let mut state = cell.state.lock();
             state.h2.cancel_flight_participant(waiter);
@@ -691,7 +694,7 @@ impl OriginCell {
             state.h2.cancel_pending_waiter(waiter);
             state
                 .acquisitions
-                .cancel_waiter(waiter, &cell.eligibility_group)
+                .cancel_waiter(waiter, &cell.eligibility_group, &mut released_waker)
                 .map(|mut cancelled| {
                     let mut local_install = if state.acquisitions.has_h1_compatible_waiter() {
                         state.h1.select_idle().map(|owner| {
@@ -743,9 +746,9 @@ impl OriginCell {
 
         // Ready results, any locally rejected event, and the cancelled waiter's
         // waker cross the lock boundary before their destructors can re-enter
-        // the pool.
+        // the pool. The cancelled waiter is not woken.
         drop(cancelled.returned_steps);
-        drop(cancelled.released_waker);
+        drop(released_waker);
         if let Some((_, install)) = local_install {
             drop(install.returned_step);
             if let Some(waker) = install.waker {
@@ -2097,7 +2100,7 @@ mod tests {
             .state
             .lock()
             .acquisitions
-            .cancel_waiter(stale_waiter, &stale.eligibility_group)
+            .cancel_waiter(stale_waiter, &stale.eligibility_group, &mut None)
             .expect("stale waiter was not cancelled");
         drop(cancelled.returned_steps);
 
@@ -2165,20 +2168,15 @@ mod tests {
         assert_eq!(1, counter.0.load(Ordering::Relaxed));
     }
 
-    struct ReentrantWaker {
-        cell: Arc<OriginCell>,
-        victim: WaiterId,
-    }
-
-    impl Wake for ReentrantWaker {
-        fn wake(self: StdArc<Self>) {}
-        fn wake_by_ref(self: &StdArc<Self>) {}
-    }
-
-    impl Drop for ReentrantWaker {
-        fn drop(&mut self) {
-            OriginCell::cancel_waiter(&self.cell, self.victim);
-        }
+    /// Returns a waker whose destructor cancels `victim`.
+    ///
+    /// The destructor runs when the waker's last handle is dropped, so it
+    /// re-enters the cell lock if that drop happens while the lock is held.
+    fn reentrant_waker(cell: &Arc<OriginCell>, victim: WaiterId) -> Waker {
+        let cell = cell.clone();
+        crate::client::pool::test_waker::waker_with_last_drop_hook(move || {
+            OriginCell::cancel_waiter(&cell, victim);
+        })
     }
 
     /// A waker displaced by a later poll must drop outside the cell lock.
@@ -2187,18 +2185,14 @@ mod tests {
     /// If one re-enters the pool while the cell lock is held, a debug build
     /// trips the lock-nesting assertion and a release build deadlocks, so
     /// `poll_waiter` clones before locking and drops the displaced waker after
-    /// unlocking. This waker cancels another waiter from its destructor, which
-    /// is the cheapest faithful stand-in for that class of executor.
+    /// unlocking. This waker cancels another waiter from its destructor.
     #[test]
     fn replacing_a_stored_waker_drops_it_outside_the_cell_lock() {
         let (_admission, cell, _held) = saturated_bounded_cell();
         let parked = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
         let victim = OriginCell::register_waiter(&cell, ProtocolRequirement::H1Compatible);
 
-        let reentrant = Waker::from(StdArc::new(ReentrantWaker {
-            cell: cell.clone(),
-            victim,
-        }));
+        let reentrant = reentrant_waker(&cell, victim);
         let mut first = Context::from_waker(&reentrant);
         assert!(cell.poll_waiter(parked, &mut first).is_pending());
 
@@ -2282,10 +2276,7 @@ mod tests {
     /// The returned record then holds the only reference to the waker, so
     /// whichever code path discards that record runs the destructor.
     fn park_with_reentrant_waker(cell: &Arc<OriginCell>, parked: WaiterId, victim: WaiterId) {
-        let reentrant = Waker::from(StdArc::new(ReentrantWaker {
-            cell: cell.clone(),
-            victim,
-        }));
+        let reentrant = reentrant_waker(cell, victim);
         assert!(cell
             .poll_waiter(parked, &mut Context::from_waker(&reentrant))
             .is_pending());
@@ -2880,6 +2871,32 @@ mod loom_tests {
         counter.0.load(Ordering::SeqCst)
     }
 
+    /// Counts the explored schedules that reach one legal outcome of a model.
+    ///
+    /// A model with two legal outcomes passes if only one is ever explored, so
+    /// each such model records its outcomes and asserts afterwards that both
+    /// occurred. The count lives outside the modeled program, so it is a
+    /// standard atomic rather than a Loom one.
+    struct OutcomeCount(std::sync::atomic::AtomicUsize);
+
+    impl OutcomeCount {
+        const fn new() -> Self {
+            Self(std::sync::atomic::AtomicUsize::new(0))
+        }
+
+        fn record(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// Panics unless at least one explored schedule recorded this outcome.
+        fn assert_reached(&self, outcome: &str) {
+            assert!(
+                self.0.load(std::sync::atomic::Ordering::Relaxed) > 0,
+                "no explored schedule {outcome}"
+            );
+        }
+    }
+
     /// Polls one waiter with a waker whose wakes the test can count.
     ///
     /// [`OriginCell::take_ready_event`] polls with a no-op waker, so a wake
@@ -3047,12 +3064,8 @@ mod loom_tests {
     /// reason is the requested one.
     #[test]
     fn h1_return_to_waiter_linearizes_against_close() {
-        // Schedule counters live outside the modeled program, so they are plain
-        // std atomics rather than the loom-instrumented ones. Both winners must
-        // actually occur; a model that only ever explores one of them would pass
-        // for the wrong reason.
-        static DELIVERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        static REJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static DELIVERED: OutcomeCount = OutcomeCount::new();
+        static REJECTED: OutcomeCount = OutcomeCount::new();
 
         loom::model(|| {
             let cell = unbounded_cell();
@@ -3088,7 +3101,7 @@ mod loom_tests {
                 // immediately afterwards. The record must stay installed until
                 // that external owner comes back.
                 AcquisitionStep::Resolved(AcquisitionOutcome::H1(delivered)) => {
-                    DELIVERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    DELIVERED.record();
                     assert_eq!(11, delivered.test_sender_id());
                     assert!(delivered.is_reused());
                     assert_eq!(ConnectionId::new(1), delivered.connection_id());
@@ -3107,7 +3120,7 @@ mod loom_tests {
                 // the sender was destroyed with its record. The waiter keeps its
                 // establishment turn and retries on a new connection.
                 AcquisitionStep::StartEstablishment(permit) => {
-                    REJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    REJECTED.record();
                     assert_eq!(
                         (0, 0),
                         cell.h1_counts(),
@@ -3142,14 +3155,8 @@ mod loom_tests {
             assert_eq!(0, cell.probe().retained);
         });
 
-        assert!(
-            DELIVERED.load(std::sync::atomic::Ordering::Relaxed) > 0,
-            "no explored schedule let the return serve the waiter before close"
-        );
-        assert!(
-            REJECTED.load(std::sync::atomic::Ordering::Relaxed) > 0,
-            "no explored schedule let close reject the return"
-        );
+        DELIVERED.assert_reached("let the return serve the waiter before close");
+        REJECTED.assert_reached("let close reject the return");
     }
 
     /// Races an idle return with completion of an already-started establishment.
@@ -4072,6 +4079,9 @@ mod loom_tests {
     /// served rather than stranded.
     #[test]
     fn idle_h2_reclaim_races_direct_h2_activation() {
+        static ACTIVATED: OutcomeCount = OutcomeCount::new();
+        static RECLAIMED: OutcomeCount = OutcomeCount::new();
+
         loom::model(|| {
             let (admission, connection_cell, requesting_cell) =
                 bounded_peer_cells(EligibilityGroup::Pool, EligibilityGroup::Pool);
@@ -4105,6 +4115,7 @@ mod loom_tests {
             let closed = connection.probe().close_reason;
             let accepting = connection_cell.accepting_h2_generation();
             if activation.is_some() {
+                ACTIVATED.record();
                 assert_eq!(
                     None, closed,
                     "reclaim closed a generation that had already been activated"
@@ -4124,6 +4135,7 @@ mod loom_tests {
                     "aborted reclaim delivered capacity it never recovered"
                 );
             } else {
+                RECLAIMED.record();
                 assert_eq!(
                     Some(CloseReason::Reclaimed),
                     closed,
@@ -4163,6 +4175,9 @@ mod loom_tests {
             assert_eq!(1, admission.available_capacity_for_test());
             admission.clear_modeled_cells_for_test();
         });
+
+        ACTIVATED.assert_reached("let the activation abort the reclaim");
+        RECLAIMED.assert_reached("let the reclaim close the generation first");
     }
 
     /// Races a local HTTP/1 return with bounded-capacity delivery for a *parked*
@@ -4227,10 +4242,11 @@ mod loom_tests {
     /// admission. Whichever order they arrive in, the newer demand published
     /// for the successor must survive, and refusing the head must refunnel the
     /// permit to the successor and wake it. The successor is woken exactly once
-    /// when it becomes ready and never while it is still parked. The cancelled
-    /// head may legally receive one wake, because cancelling a reserved waiter
-    /// carries its waker into `WaiterState::DeliveryCancelled` and the delivery
-    /// commit then wakes it; it must never be woken twice.
+    /// when it becomes ready and never while it is still parked. The head is
+    /// woken once if the delivery commits to it before the cancellation, and
+    /// not at all if it is cancelled first or while the delivery is crossing;
+    /// the model cannot tell those orders apart, so it holds the head to at
+    /// most one wake.
     #[test]
     fn delivery_and_head_cancellation_wake_the_surviving_waiter() {
         // Exhaustive exploration of this model needs 196,857 iterations and
@@ -4238,8 +4254,8 @@ mod loom_tests {
         // admission and re-delivers to the successor inside the same thread.
         // Three preemptions still cover either actor entering first plus one
         // crossing that interrupts delivery between waiter reservation and
-        // capacity commit, which is the interleaving that carries a waker into
-        // `WaiterState::DeliveryCancelled`.
+        // capacity commit, which is the interleaving that cancels the waiter
+        // in `WaiterState::DeliveryPending`.
         let mut model = loom::model::Builder::new();
         model.preemption_bound.get_or_insert(3);
         model.check(|| {
@@ -4264,10 +4280,7 @@ mod loom_tests {
                 "the delivery's target waiter was not cancelled"
             );
 
-            assert!(
-                wakes(&head_counter) <= 1,
-                "cancelled head was woken more than once"
-            );
+            assert!(wakes(&head_counter) <= 1, "head was woken more than once");
             let probe = cell.probe();
             assert_eq!(
                 usize::from(probe.demand.is_some()),
@@ -4307,6 +4320,9 @@ mod loom_tests {
     /// `cancelling_h2_head_refunnels_reclaimed_capacity_to_successor`).
     #[test]
     fn head_cancellation_wakes_a_newly_compatible_successor() {
+        static SERVED_IDLE_SENDER: OutcomeCount = OutcomeCount::new();
+        static SERVED_CAPACITY: OutcomeCount = OutcomeCount::new();
+
         let mut model = loom::model::Builder::new();
         model.preemption_bound.get_or_insert(3);
         model.check(|| {
@@ -4340,10 +4356,12 @@ mod loom_tests {
 
             match poll_parked_waiter(&cell, successor, &successor_counter, "successor waiter") {
                 Some(AcquisitionStep::Resolved(AcquisitionOutcome::H1(selection))) => {
+                    SERVED_IDLE_SENDER.record();
                     assert_eq!(11, selection.test_sender_id());
                     drop(selection);
                 }
                 Some(AcquisitionStep::StartEstablishment(permit)) => {
+                    SERVED_CAPACITY.record();
                     assert!(OriginCell::cancel_waiter(&cell, successor));
                     drop(permit);
                 }
@@ -4355,6 +4373,9 @@ mod loom_tests {
             assert_eq!(1, admission.available_capacity_for_test());
             admission.clear_modeled_cells_for_test();
         });
+
+        SERVED_IDLE_SENDER.assert_reached("let cancellation offer the idle sender before close");
+        SERVED_CAPACITY.assert_reached("let close release the sender's capacity first");
     }
 
     /// Races establishment completion with a local HTTP/1 return for one
@@ -4850,6 +4871,9 @@ mod loom_tests {
     /// of those holds, the slot is conserved, and fresh demand can reach it.
     #[test]
     fn dropped_h1_candidate_returns_its_detached_sender() {
+        static SENDER_RETURNED: OutcomeCount = OutcomeCount::new();
+        static CONNECTION_RECLAIMED: OutcomeCount = OutcomeCount::new();
+
         let mut model = loom::model::Builder::new();
         model.preemption_bound.get_or_insert(3);
         model.check(|| {
@@ -4891,6 +4915,7 @@ mod loom_tests {
                 "candidate drop lost or duplicated the origin's only connection slot"
             );
             if installed == 1 {
+                SENDER_RETURNED.record();
                 assert_eq!(1, idle, "returned sender did not become reusable again");
                 assert_eq!(
                     vec![11],
@@ -4898,6 +4923,7 @@ mod loom_tests {
                     "candidate drop lost the detached sender"
                 );
             } else {
+                CONNECTION_RECLAIMED.record();
                 assert!(
                     supplier.h1_idle_sender_ids().is_empty(),
                     "reclaimed connection left a reusable sender behind"
@@ -4935,6 +4961,10 @@ mod loom_tests {
             }
             admission.clear_modeled_cells_for_test();
         });
+
+        SENDER_RETURNED.assert_reached("let cancellation win and return the sender");
+        CONNECTION_RECLAIMED
+            .assert_reached("let the dropped reclaim retry and close the connection");
     }
 
     /// Races the drop of a prepared idle probe with request cancellation.
@@ -4942,7 +4972,7 @@ mod loom_tests {
     /// `H1IdleProbeAction::drop` is the only path that returns a probed
     /// supplier to selection when the probe never reaches its cell. Both
     /// suppliers must keep their senders exactly once, and admission must stay
-    /// able to match either of them afterwards.
+    /// able to match each of them afterwards.
     #[test]
     fn dropped_h1_idle_probe_returns_the_probed_supplier() {
         let mut model = loom::model::Builder::new();
@@ -5025,13 +5055,26 @@ mod loom_tests {
             assert!(first.state.lock().h1.peer_reservation_available());
             assert!(second.state.lock().h1.peer_reservation_available());
 
-            // A dropped probe must leave both probed suppliers selectable.
-            let retry = OriginCell::register_waiter(&requester, ProtocolRequirement::H1Compatible);
-            let borrowed = requester
-                .take_ready_h1(retry)
+            // A dropped probe must leave both probed suppliers selectable: two
+            // fresh demands, the first still holding its sender, borrow both.
+            let first_retry =
+                OriginCell::register_waiter(&requester, ProtocolRequirement::H1Compatible);
+            let first_borrowed = requester
+                .take_ready_h1(first_retry)
                 .expect("dropped idle probe left every supplier unmatchable");
-            assert!(matches!(borrowed.test_sender_id(), 11 | 22));
-            drop(borrowed);
+            let second_retry =
+                OriginCell::register_waiter(&requester, ProtocolRequirement::H1Compatible);
+            let second_borrowed = requester
+                .take_ready_h1(second_retry)
+                .expect("dropped idle probe left one supplier unmatchable");
+            let mut borrowed_ids = [
+                first_borrowed.test_sender_id(),
+                second_borrowed.test_sender_id(),
+            ];
+            borrowed_ids.sort_unstable();
+            assert_eq!([11, 22], borrowed_ids);
+            drop(first_borrowed);
+            drop(second_borrowed);
             admission.clear_modeled_cells_for_test();
         });
     }

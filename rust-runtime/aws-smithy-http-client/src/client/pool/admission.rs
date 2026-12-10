@@ -500,23 +500,6 @@ impl OriginAdmission {
         self.state.lock().demand.len()
     }
 
-    /// Asserts that no unit of origin capacity is still held.
-    ///
-    /// Call at a point where every lease, delivery, and connection has been
-    /// released. A permit that was dropped instead of returned leaves this
-    /// non-zero.
-    #[cfg(test)]
-    pub(super) fn assert_capacity_conserved_for_test(&self) {
-        let state = self.state.lock();
-        assert_eq!(
-            0,
-            state.capacity.outstanding_permits(),
-            "origin capacity was not conserved at teardown: {} of {} units still held",
-            state.capacity.outstanding_permits(),
-            state.capacity.limit
-        );
-    }
-
     #[cfg(all(test, smithy_http_client_loom))]
     pub(super) fn clear_modeled_cells_for_test(&self) {
         // Loom has no modeled Weak, so its synchronization facade retains
@@ -918,7 +901,7 @@ mod tests {
         assert_eq!(0, origin.available_capacity_for_test());
         drop(first);
         drop(second);
-        origin.assert_capacity_conserved_for_test();
+        assert_eq!(0, origin.state.lock().capacity.outstanding_permits());
         assert_eq!(2, origin.available_capacity_for_test());
     }
 

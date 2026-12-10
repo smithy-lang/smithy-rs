@@ -667,33 +667,21 @@ mod tests {
         );
     }
 
-    /// Shuts the scheduler down from its destructor, re-entering the scheduler lock.
-    struct ReentrantWaker(Arc<PartitionMaintenance>);
-
-    impl std::task::Wake for ReentrantWaker {
-        fn wake(self: std::sync::Arc<Self>) {}
-        fn wake_by_ref(self: &std::sync::Arc<Self>) {}
-    }
-
-    impl Drop for ReentrantWaker {
-        fn drop(&mut self) {
-            self.0.shutdown();
-        }
-    }
-
     /// A waker displaced by a later poll must drop outside the scheduler lock.
     ///
     /// Raw-waker `clone` and `drop` callbacks run executor code. One that
     /// re-enters the pool while the scheduler lock is held trips the
     /// lock-nesting assertion in debug builds and deadlocks in release builds.
+    /// This waker shuts the scheduler down from its destructor.
     #[test]
     fn replacing_the_task_waker_drops_it_outside_the_scheduler_lock() {
         let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
         let observed = maintenance
             .begin_scan()
             .expect("new maintenance scheduler was shut down");
+        let hook = maintenance.clone();
         let reentrant =
-            std::task::Waker::from(std::sync::Arc::new(ReentrantWaker(maintenance.clone())));
+            crate::client::pool::test_waker::waker_with_last_drop_hook(move || hook.shutdown());
         assert!(maintenance
             .poll_revision(observed, &Context::from_waker(&reentrant))
             .is_pending());

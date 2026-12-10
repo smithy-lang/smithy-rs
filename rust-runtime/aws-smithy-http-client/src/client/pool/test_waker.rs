@@ -35,6 +35,30 @@ pub(super) fn waker_with_wake_hook(hook: impl Fn() + Send + Sync + 'static) -> W
     Waker::from(Arc::new(WakeHook(Box::new(hook))))
 }
 
+/// The hook a [`waker_with_last_drop_hook`] waker runs from its destructor.
+struct LastDropHook(Box<dyn Fn() + Send + Sync>);
+
+impl Wake for LastDropHook {
+    fn wake(self: Arc<Self>) {}
+
+    fn wake_by_ref(self: &Arc<Self>) {}
+}
+
+impl Drop for LastDropHook {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+/// Returns a waker that runs `hook` once, when its last handle is dropped.
+///
+/// The original waker and every clone are handles. Cloning the waker,
+/// waking it by reference, and dropping any other handle do not run the
+/// hook. Waking by value consumes a handle.
+pub(super) fn waker_with_last_drop_hook(hook: impl Fn() + Send + Sync + 'static) -> Waker {
+    Waker::from(Arc::new(LastDropHook(Box::new(hook))))
+}
+
 /// The hooks a raw-vtable test waker runs from its `clone` and `drop` callbacks.
 struct RawHooks {
     on_clone: Option<Box<dyn Fn() + Send + Sync>>,
