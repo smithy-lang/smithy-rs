@@ -4,6 +4,7 @@
  */
 
 use crate::endpoint::{EndpointParamsError, InvalidEndpointUrl};
+use aws_smithy_dynamic_client_api::customization::ModelTransformerError;
 use aws_smithy_lang::runtime_schema::SchemaBuildError;
 use aws_smithy_lang::{LoadError, ShapeId};
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -60,6 +61,19 @@ pub(crate) enum BuildErrorKind {
     },
     InvalidEndpointUrl {
         source: InvalidEndpointUrl,
+    },
+    UnclaimedCustomizations {
+        service: ShapeId,
+        ids: Vec<ShapeId>,
+    },
+    UnexpectedCustomizationClaims {
+        service: ShapeId,
+        ids: Vec<ShapeId>,
+    },
+    CustomizationTransformFailed {
+        transform: &'static str,
+        service: ShapeId,
+        source: ModelTransformerError,
     },
 }
 
@@ -145,6 +159,32 @@ impl BuildError {
     pub(crate) fn invalid_endpoint_url(source: InvalidEndpointUrl) -> Self {
         Self {
             kind: BuildErrorKind::InvalidEndpointUrl { source },
+        }
+    }
+
+    pub(crate) fn unclaimed_customizations(service: ShapeId, ids: Vec<ShapeId>) -> Self {
+        Self {
+            kind: BuildErrorKind::UnclaimedCustomizations { service, ids },
+        }
+    }
+
+    pub(crate) fn unexpected_customization_claims(service: ShapeId, ids: Vec<ShapeId>) -> Self {
+        Self {
+            kind: BuildErrorKind::UnexpectedCustomizationClaims { service, ids },
+        }
+    }
+
+    pub(crate) fn customization_transform_failed(
+        transform: &'static str,
+        service: ShapeId,
+        source: ModelTransformerError,
+    ) -> Self {
+        Self {
+            kind: BuildErrorKind::CustomizationTransformFailed {
+                transform,
+                service,
+                source,
+            },
         }
     }
 
@@ -235,6 +275,33 @@ impl fmt::Display for BuildError {
                 write!(f, "invalid `EndpointParams` for service `{service}`")
             }
             BuildErrorKind::InvalidEndpointUrl { .. } => write!(f, "invalid endpoint URL"),
+            BuildErrorKind::UnclaimedCustomizations { service, ids } => {
+                write!(
+                    f,
+                    "service `{service}` requires customizations that no plugin claims: "
+                )?;
+                write_ids(f, ids)?;
+                write!(
+                    f,
+                    "; add the plugin from `aws-customizations` with the service's feature"
+                )
+            }
+            BuildErrorKind::UnexpectedCustomizationClaims { service, ids } => {
+                write!(
+                    f,
+                    "plugins claim customizations that service `{service}` doesn't require: "
+                )?;
+                write_ids(f, ids)?;
+                write!(f, "; remove the plugins for other services")
+            }
+            BuildErrorKind::CustomizationTransformFailed {
+                transform, service, ..
+            } => {
+                write!(
+                    f,
+                    "model transform `{transform}` failed for service `{service}`"
+                )
+            }
         }
     }
 }
@@ -256,6 +323,9 @@ impl Error for BuildError {
             BuildErrorKind::UnknownEndpointFunction { .. } => None,
             BuildErrorKind::InvalidEndpointParam { source, .. } => Some(source),
             BuildErrorKind::InvalidEndpointUrl { source } => Some(source),
+            BuildErrorKind::UnclaimedCustomizations { .. } => None,
+            BuildErrorKind::UnexpectedCustomizationClaims { .. } => None,
+            BuildErrorKind::CustomizationTransformFailed { source, .. } => Some(source),
         }
     }
 }

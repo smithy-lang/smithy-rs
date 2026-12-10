@@ -11,6 +11,7 @@ use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
 use crate::endpoint::{apply_endpoint_url, RuleParameter, ServiceEndpoints};
 use crate::error::{BuildError, MissingHttpClient};
 use crate::protocol;
+use aws_smithy_dynamic_client_api::customization::SharedModelTransformer;
 use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet};
 use aws_smithy_lang::shape::ServiceView;
 use aws_smithy_lang::traversal::Walker;
@@ -25,7 +26,9 @@ use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
 use aws_smithy_runtime_api::client::runtime_components::{
     RuntimeComponentsBuilder, SharedConfigValidator,
 };
-use aws_smithy_runtime_api::client::runtime_plugin::{Order, RuntimePlugins, StaticRuntimePlugin};
+use aws_smithy_runtime_api::client::runtime_plugin::{
+    Order, RuntimePlugin, RuntimePlugins, StaticRuntimePlugin,
+};
 use aws_smithy_runtime_api::shared::IntoShared;
 use aws_smithy_schema::protocol::{
     ServiceShapeName, ServiceShapeNamespace, ServiceVersion, ServiceXmlNamespace,
@@ -87,6 +90,10 @@ impl DynamicClientBuilder {
     ///   that call a function the client lacks fail, unless a runtime plugin sets an endpoint
     ///   resolver.
     ///   An `endpoint_url` with no scheme or host also fails.
+    /// - **Customizations.** The service requires a customization that no runtime plugin
+    ///   claims, or a runtime plugin claims a customization the service doesn't require.
+    ///   `build()` reads each claim from
+    ///   [`ClaimedCustomization`](config::ClaimedCustomization).
     pub fn build(self) -> Result<DynamicClient, BuildError> {
         let path = self.model_file.ok_or_else(BuildError::missing_model)?;
         let mut config = self.config;
@@ -98,7 +105,17 @@ impl DynamicClientBuilder {
         // failure would report an IDL syntax error for a broken JSON file.
         let model = Model::from_json_file(&path)
             .map_err(|source| BuildError::model_load_failed(path, source))?;
-        let service = select_service(&model, self.service)?;
+        let service_id = select_service(&model, self.service)?.id().clone();
+        // Reads each plugin's config layer in plugin order, so the transforms apply in that
+        // order.
+        let mut transforms = Vec::new();
+        for plugin in &config.runtime_plugins {
+            if let Some(layer) = plugin.config() {
+                transforms.extend(layer.load::<SharedModelTransformer>().cloned());
+            }
+        }
+        let model = super::customization::transform(model, &service_id, &transforms)?;
+        let service = select_service(&model, Some(service_id))?;
         // A lazy set validates the service's shapes now, and builds each schema on first use.
         let schemas = RuntimeSchemaSet::builder(&model)
             .for_service(service.id())
@@ -108,7 +125,7 @@ impl DynamicClientBuilder {
         let puts = std::mem::take(&mut config.puts);
         let (mut runtime_plugins, endpoints) =
             client_plugins(config, behavior_version, &model, &service, &puts)?;
-        let endpoint_parameters = validate(&mut runtime_plugins, service.id(), endpoints)?;
+        let endpoint_parameters = validate(&mut runtime_plugins, &service, endpoints)?;
         let client = DynamicClient::new(schemas, &service, endpoint_parameters, runtime_plugins);
         // Runs after the last step that can fail, so a failed build logs no warning.
         warn_unused_keys(
@@ -264,13 +281,15 @@ fn static_service_id(service_id: String) -> &'static str {
 }
 
 // Applies the runtime plugins, then runs the checks generated clients run when they are created.
-// Then runs the endpoint checks. Adds the default endpoint resolver to `runtime_plugins` when the
-// service's rules make one, and returns the parameters of the endpoint rules.
+// Then checks the customization claims, and runs the endpoint checks. Adds the default endpoint
+// resolver to `runtime_plugins` when the service's rules make one, and returns the parameters of
+// the endpoint rules.
 fn validate(
     runtime_plugins: &mut RuntimePlugins,
-    service: &ShapeId,
+    service_view: &ServiceView<'_>,
     endpoints: Option<ServiceEndpoints>,
 ) -> Result<Option<Arc<[RuleParameter]>>, BuildError> {
+    let service = service_view.id();
     let mut cfg = ConfigBag::base();
     let mut components = runtime_plugins
         .apply_client_configuration(&mut cfg)
@@ -278,6 +297,11 @@ fn validate(
     components
         .validate_base_client_config(&cfg)
         .map_err(BuildError::invalid_config)?;
+    super::customization::check_claims(
+        service_view.id(),
+        &cfg,
+        super::customization::REQUIRED_CUSTOMIZATIONS,
+    )?;
     let Some(mut endpoints) = endpoints else {
         return Ok(None);
     };

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use struct_value::StructValue;
 
 mod builder;
+mod customization;
 mod struct_value;
 
 pub(crate) use builder::warn_unused_keys;
