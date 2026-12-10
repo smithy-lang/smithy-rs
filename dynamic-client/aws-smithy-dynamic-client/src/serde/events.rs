@@ -5,6 +5,7 @@
 
 // This module reads and writes the messages of an event stream.
 
+use super::check_input;
 use super::document::{
     fill_missing, read_members, read_members_filtered, target_schema, timestamp,
 };
@@ -177,14 +178,10 @@ impl MarshallMessage for EventMarshaller {
                 "event `{name}` is not an object"
             )));
         };
-        for name in event_members.keys() {
-            if event_schema.member_schema(name).is_none() {
-                return Err(Error::marshalling(format!(
-                    "event `{}` has no member named `{name}`",
-                    event_schema.shape_id().as_str()
-                )));
-            }
-        }
+        let event_document = DocumentV2::Object(event_members.clone());
+        // Check the event against its structure before reading header and payload members.
+        check_input(&self.schemas, event_schema, &event_document)
+            .map_err(|error| Error::marshalling(error.to_string()))?;
         let mut headers = vec![
             string_header(":message-type", "event"),
             string_header(":event-type", name),

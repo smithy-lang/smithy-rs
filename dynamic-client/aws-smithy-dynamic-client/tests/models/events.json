@@ -13,6 +13,9 @@
                 },
                 {
                     "target": "example.events#PublishTopic"
+                },
+                {
+                    "target": "example.events#SyncTopic"
                 }
             ],
             "traits": {
@@ -120,6 +123,57 @@
                 "smithy.api#output": {}
             }
         },
+        "example.events#SyncTopic": {
+            "type": "operation",
+            "input": {
+                "target": "example.events#SyncTopicInput"
+            },
+            "output": {
+                "target": "example.events#SyncTopicOutput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "POST",
+                    "uri": "/topics/{topic}/sync",
+                    "code": 200
+                }
+            }
+        },
+        "example.events#SyncTopicInput": {
+            "type": "structure",
+            "members": {
+                "topic": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                },
+                "events": {
+                    "target": "example.events#TopicEvents",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.events#SyncTopicOutput": {
+            "type": "structure",
+            "members": {
+                "events": {
+                    "target": "example.events#TopicEvents",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
         "example.events#GetTopic": {
             "type": "operation",
             "input": {
@@ -218,6 +272,12 @@
                 },
                 "throttled": {
                     "target": "example.events#Throttled"
+                },
+                "headerOnly": {
+                    "target": "example.events#HeaderOnly"
+                },
+                "boxedUnion": {
+                    "target": "example.events#BoxedUnion"
                 }
             },
             "traits": {
@@ -294,6 +354,39 @@
         "example.events#Ping": {
             "type": "structure",
             "members": {}
+        },
+        "example.events#HeaderOnly": {
+            "type": "structure",
+            "members": {
+                "count": {
+                    "target": "smithy.api#Integer",
+                    "traits": {
+                        "smithy.api#eventHeader": {}
+                    }
+                }
+            }
+        },
+        "example.events#BoxedUnion": {
+            "type": "structure",
+            "members": {
+                "value": {
+                    "target": "example.events#PayloadUnion",
+                    "traits": {
+                        "smithy.api#eventPayload": {}
+                    }
+                }
+            }
+        },
+        "example.events#PayloadUnion": {
+            "type": "union",
+            "members": {
+                "text": {
+                    "target": "smithy.api#String"
+                },
+                "count": {
+                    "target": "smithy.api#Integer"
+                }
+            }
         },
         "example.events#Throttled": {
             "type": "structure",
