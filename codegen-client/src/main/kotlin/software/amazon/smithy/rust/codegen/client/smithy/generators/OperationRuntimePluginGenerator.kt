@@ -56,6 +56,20 @@ class OperationRuntimePluginGenerator(
             """
             impl #{RuntimePlugin} for $operationStructName {
                 fn config(&self) -> #{Option}<#{FrozenLayer}> {
+                    // The layer is the same for every request, so build it once per process.
+                    static CONFIG: ::std::sync::OnceLock<#{FrozenLayer}> = ::std::sync::OnceLock::new();
+                    #{Some}(CONFIG.get_or_init(Self::build_config).clone())
+                }
+
+                fn runtime_components(&self, _: &#{RuntimeComponentsBuilder}) -> #{Cow}<'_, #{RuntimeComponentsBuilder}> {
+                    // As for `config`: the components do not depend on the request.
+                    static COMPONENTS: ::std::sync::OnceLock<#{RuntimeComponentsBuilder}> = ::std::sync::OnceLock::new();
+                    #{Cow}::Borrowed(COMPONENTS.get_or_init(Self::build_runtime_components))
+                }
+            }
+
+            impl $operationStructName {
+                fn build_config() -> #{FrozenLayer} {
                     let mut cfg = #{Layer}::new($layerName);
 
                     cfg.store_put(#{SharedRequestSerializer}::new(${operationStructName}RequestSerializer));
@@ -70,16 +84,13 @@ class OperationRuntimePluginGenerator(
 
                     #{additional_config}
 
-                    #{Some}(cfg.freeze())
+                    cfg.freeze()
                 }
 
-                fn runtime_components(&self, _: &#{RuntimeComponentsBuilder}) -> #{Cow}<'_, #{RuntimeComponentsBuilder}> {
-                    ##[allow(unused_mut)]
-                    let mut rcb = #{RuntimeComponentsBuilder}::new($layerName)
-                            #{interceptors}
-                            #{retry_classifiers};
-
-                    #{Cow}::Owned(rcb)
+                fn build_runtime_components() -> #{RuntimeComponentsBuilder} {
+                    #{RuntimeComponentsBuilder}::new($layerName)
+                        #{interceptors}
+                        #{retry_classifiers}
                 }
             }
 

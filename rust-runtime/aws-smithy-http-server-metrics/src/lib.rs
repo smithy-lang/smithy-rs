@@ -3,33 +3,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Metrics collection for Smithy Rust servers.
+//! Metrics publication for Smithy Rust servers.
 //!
-//! This crate provides two ways to collect metrics:
-//! 1. **Default metrics** via [`DefaultMetricsPlugin`] - collection of standard metrics at the operation level
-//! 2. **Custom metrics** via [`MetricsLayer`] - collection of custom metrics and standard metrics at the outer request level
+//! This crate provides [`MetricsLayer`], which publishes a [metrique] metrics entry for each
+//! request. Each entry can contain:
+//! 1. **Default metrics**: the standard server metrics collected by the server, if the generated
+//!    service config builder's `enable_standard_metrics()` method has been called. See [Default
+//!    metrics](#default-metrics) below.
+//! 2. **Custom metrics**: metrics you define, recorded by the layers, plugins, operation handlers,
+//!    and other middleware.
 //!
-//! # DefaultMetricsPlugin
+//! Each entry is published once its request has finished: its response has been fully sent, sending
+//! the response failed, or handling the request was abandoned.
 //!
-//! [`DefaultMetricsPlugin`] automatically collects standard metrics for every request at operation time.
-//! See the Collected Metrics section below:
+//! # Publishing default metrics
+//!
+//! Enable standard metrics in the service config, and add a [`MetricsLayer`] around the service:
 //!
 //! ```rust, ignore
-//! use aws_smithy_http_server_metrics::plugin::DefaultMetricsPlugin;
-//! use aws_smithy_http_server::plugin::HttpPlugins;
+//! use aws_smithy_http_server_metrics::MetricsLayer;
+//! use tower::Layer;
 //!
-//! let http_plugins = HttpPlugins::new()
-//!     .push(DefaultMetricsPlugin);
+//! let config = PokemonServiceConfig::builder()
+//!     .enable_standard_metrics()
+//!     .build();
+//! let app = PokemonService::builder(config)
+//!     /* operation handlers */
+//!     .build()?;
+//! let app = MetricsLayer::new().layer(app);
 //! ```
 //!
-//! **Important**: [`DefaultMetricsPlugin`] requires a metrics sink to be configured,
-//! otherwise metrics collection will be skipped and an info log will be emitted.
-//!
-//! To use a custom sink, you can add a [`MetricsLayer`]. See the MetricsLayer section below.
-//!
-//! If no [`MetricsLayer`] exists, [`DefaultMetricsPlugin`] will use metrique's global sink for
-//! application-wide metrics, [`ServiceMetrics`](metrique::ServiceMetrics). It will therefore
-//! need to be configured, e.g.:
+//! [`MetricsLayer::new`] publishes to metrique's global sink for application-wide metrics,
+//! [`ServiceMetrics`](metrique::ServiceMetrics), which must be configured, e.g.:
 //!
 //! ```rust
 //! use metrique::ServiceMetrics;
@@ -48,9 +53,9 @@
 //!         vec![
 //!             vec![],
 //!             vec![
-//!                 "service".to_string(),
-//!                 "service_version".to_string(),
-//!                 "operation".to_string(),
+//!                 "smithy_server_service".to_string(),
+//!                 "smithy_server_service_version".to_string(),
+//!                 "smithy_server_operation".to_string(),
 //!             ],
 //!         ],
 //!     )
@@ -63,181 +68,150 @@
 //! ServiceMetrics::attach_to_stream(emf);
 //! ```
 //!
-//! # MetricsLayer
+//! To publish to another sink, use [`MetricsLayer::new_with_sink`].
 //!
-//! Use [`MetricsLayer`] to customize metrics collection and/or define your own metrics:
+//! # Publishing custom metrics
 //!
-//! Default metrics from [`DefaultMetricsPlugin`]
-//! will be folded into metrics from this layer if it is in the service's HTTP plugins.
-//!
-//! A [`MetricsLayer`] can be used to customize the sink with the default metrics using
-//! [`MetricsLayer::new_with_sink`].
-//!
-//! For full control, use [`MetricsLayer::builder`].
-//!
-//! ```rust, ignore
-//! use aws_smithy_http_server_metrics::MetricsLayer;
-//! use metrique::ServiceMetrics;
-//! use metrique::writer::GlobalEntrySink;
-//! use metrique::unit_of_work::metrics;
-//! use metrique_macro::metrics;
-//!
-//! let metrics_layer = MetricsLayer::builder()
-//!     .init_metrics(|request| {
-//!         let mut metrics = MyMetrics::default().append_on_drop(ServiceMetrics::sink());
-//!         metrics.request_metrics.user_agent = request.headers()
-//!             .get("user-agent")
-//!             .and_then(|v| v.to_str().ok())
-//!             .map(Into::into);
-//!         metrics
-//!     })
-//!     .response_metrics(|response, metrics| {
-//!         metrics.response_metrics.content_length = response
-//!             .headers()
-//!             .get("content-length")
-//!             .and_then(|v| v.to_str().ok())
-//!             .and_then(|v| v.parse().ok());
-//!     })
-//!     .build();
-//!
-//! let app = app.layer(metrics_layer);
-//! ```
-//!
-//! Use the `#[smithy_metrics]` macro to integrate with a metrique metrics struct.
-//!
-//! Use the `#[smithy_metrics(operation)` macro on a field for metrics access of that
-//! field in operation handlers.
+//! Operation handlers record metrics by extracting [`OperationMetrics<T>`](OperationMetrics), where
+//! `T` is any [metrique] metrics struct implementing [`Default`]. Its fields are added to the
+//! request's entry when it is dropped:
 //!
 //! ```rust
-//! use aws_smithy_http_server_metrics::operation::Metrics;
-//! use aws_smithy_http_server_metrics::smithy_metrics;
+//! use aws_smithy_http_server_metrics::OperationMetrics;
 //! use metrique::unit_of_work::metrics;
 //!
-//! #[smithy_metrics]
-//! #[metrics]
-//! struct MyMetrics {
-//!     #[metrics(flatten)]
-//!     request_metrics: MyRequestMetrics,
-//!     #[metrics(flatten)]
-//!     response_metrics: MyResponseMetrics,
-//!     #[metrics(flatten)]
-//!     operation_metrics: MyOperationMetrics,
-//! }
+//! # // Normally this would be generated from the model
+//! # struct GetPokemonSpeciesInput {
+//! #     name: String,
+//! # }
 //!
 //! #[metrics]
-//! struct MyRequestMetrics {
-//!     my_request_metric: Option<String>,
+//! #[derive(Default)]
+//! struct GetPokemonSpeciesMetrics {
+//!     name_length: usize,
 //! }
 //!
-//! #[metrics]
-//! struct MyResponseMetrics {
-//!     my_response_metric: Option<String>,
-//! }
-//!
-//! #[metrics]
-//! struct MyOperationMetrics {
-//!     my_operation_metric: Option<String>,
-//! }
-//!
-//! // Does not include the input parameter and output return type for example's sake
-//! fn operation_handler(mut metrics: Metrics<MyOperationMetrics>) {
-//!     metrics.my_operation_metric = Some("example".to_string());
+//! async fn get_pokemon_species(
+//!     input: GetPokemonSpeciesInput,
+//!     mut metrics: OperationMetrics<GetPokemonSpeciesMetrics>,
+//! ) {
+//!     metrics.name_length = input.name.len();
 //! }
 //! ```
 //!
-//! For a complete example, see the [pokemon-service example](https://github.com/smithy-lang/smithy-rs/tree/main/examples/pokemon-service)
-//! for an example that uses CloudWatch EMF (Embedded Metric Format) as an output format.
+//! Other middleware and libraries contribute metrics through the [`SmithyMetricsPool`] that the
+//! metrics layer stores in the request extensions. They append metrics structs to it, which are
+//! added to the request's entry when the request finishes. For example, a rate-limiting
+//! middleware could record whether it throttled the request, published as
+//! `rate_limiter_throttled`:
 //!
-//! # Collected Metrics
-//!
-//! ## DefaultMetricsPlugin
-//!
-//! The [`DefaultMetricsPlugin`] provides the following metrics by default.
-//!
-//! For fully successful requests/responses, these are guaranteed to be present if
-//! they have not been explicitly disabled in the builder configuration.
-//! Response metrics may not be present if the future is dropped before the backswing.
-//!
-//! ### Request Metrics
-//!
-//! | Metric | Description |
-//! |--------|-------------|
-//! | `service` | Name of the service |
-//! | `service_version` | Version of the service |
-//! | `operation` | Name of the operation being invoked |
-//! | `request_id` | Unique identifier for the request |
-//! | `outstanding_requests` | Number of concurrent requests counting any operation being processing in that moment |
-//!
-//! ### Response Metrics
-//!
-//! | Metric | Description |
-//! |--------|-------------|
-//! | `http_status_code` | HTTP status code of the response |
-//! | `success` | Success indicator (2xx status code) |
-//! | `client_error` | Client error indicator (4xx status code) |
-//! | `server_error` | Server error indicator (5xx status code) |
-//! | `operation_time` | Timestamp that denotes operation time from pre-deserialization to post-serialization |
-//!
-//! # Contributing metrics dynamically
-//!
-//! Most metrics are recorded by code that can name the request's metrics entry
-//! type: the metrics layer, the default-metrics plugin, and operation handlers
-//! through their own `#[smithy_metrics(operation)]` field (see
-//! [`OperationMetrics`]). Prefer that whenever possible.
-//!
-//! Independently-owned middleware and libraries *cannot* name the entry type.
-//! For them, the metrics layer stores a [`SmithyMetricsPool`] in the request
-//! extensions. Pull it out and append a prefixed child metrics struct; it
-//! flattens into the single per-request entry when the request finishes:
-//!
-//! ```rust,ignore
+//! ```rust
 //! use aws_smithy_http_server_metrics::SmithyMetricsPool;
 //! use metrique::unit_of_work::metrics;
 //!
 //! #[metrics]
-//! struct MiddlewareMetrics {
-//!     middleware_calls: u64,
+//! struct RateLimiterMetrics {
+//!     throttled: bool,
 //! }
 //!
-//! // `req` is the incoming request held by the middleware.
-//! if let Some(pool) = req.extensions().get::<SmithyMetricsPool>() {
-//!     pool.with_prefix(["middleware"])
-//!         .append(MiddlewareMetrics { middleware_calls: 1 });
+//! // Called by the rate limiter with each request it handles.
+//! fn record_rate_limiter_metrics<B>(req: &http::Request<B>, throttled: bool) {
+//!     if let Some(pool) = req.extensions().get::<SmithyMetricsPool>() {
+//!         pool.with_prefix(["rate_limiter"])
+//!             .append(RateLimiterMetrics { throttled });
+//!     }
 //! }
 //! ```
 //!
-//! Give each contributor a prefix distinct from the parent's fields and from
-//! every other contributor (via [`with_prefix`](metrique_util::MetricsPoolHandle::with_prefix)
-//! or [`with_exact_prefix`](metrique_util::MetricsPoolHandle::with_exact_prefix)).
-//! For how the pool resolves field-name collisions among its children, see the
-//! [`MetricsPool`](metrique_util::MetricsPool) crate-level documentation.
+//! Such middleware must be layered inside the metrics layer.
+//!
+//! Give each contributor field names distinct from the default metrics and from every other
+//! contributor, e.g. by giving it a prefix (via
+//! [`with_prefix`](metrique_util::MetricsPoolHandle::with_prefix) or
+//! [`with_exact_prefix`](metrique_util::MetricsPoolHandle::with_exact_prefix)). For how the pool
+//! resolves field-name collisions among its contributors, see the
+//! [`MetricsPool`](metrique_util::MetricsPool) crate-level documentation. Names starting with the
+//! `smithy_server_` prefix are reserved for [default metrics](#default-metrics).
+//!
+//! For a complete example, see the [pokemon-service
+//! example](https://github.com/smithy-lang/smithy-rs/tree/main/examples/pokemon-service), which
+//! uses CloudWatch EMF (Embedded Metric Format) as an output format.
+//!
+//! # Customizing the entry
+//!
+//! The entry published for each request is a [`SmithyMetrics`] by default. To apply
+//! container-level [`metrics`](metrique::unit_of_work::metrics) attributes to the entry, such as
+//! `rename_all` or `emf::dimension_sets`, define an entry type with [`custom_metrics!`] and pass it
+//! to [`MetricsLayerBuilder::entry`]:
+//!
+//! ```rust
+//! use aws_smithy_http_server_metrics::{custom_metrics, MetricsLayer};
+//! use metrique::unit_of_work::metrics;
+//!
+//! custom_metrics! {
+//!     #[metrics(rename_all = "PascalCase")]
+//!     pub struct MyMetrics;
+//! }
+//!
+//! let layer = MetricsLayer::builder().entry::<MyMetrics>().build();
+//! ```
+//!
+//! Field names are inflected according to the entry's `rename_all`, except for those of metrics
+//! structs with their own `rename_all`.
+//!
+//! # Default metrics
+//!
+//! When standard metrics are enabled, each entry contains the following default metrics, unless
+//! they have been disabled in the [`MetricsLayerBuilder`] configuration.
+//! Their names are inflected according to the entry's `rename_all`: with `rename_all =
+//! "PascalCase"`, for example, `smithy_server_outstanding_requests` is published as
+//! `SmithyServerOutstandingRequests`.
+//!
+//! The `smithy_server_` prefix, in any inflection, is reserved for default metrics, including ones
+//! added in future versions. Don't use it for the names of your own metrics.
+//!
+//! | Metric | Description |
+//! |--------|-------------|
+//! | `smithy_server_service` | Name of the service |
+//! | `smithy_server_service_version` | Version of the service, if the model specifies one |
+//! | `smithy_server_operation` | Name of the operation the request was routed to; absent if it was not routed to an operation |
+//! | `smithy_server_request_id` | ID assigned to the request by `ServerRequestIdProviderLayer`; absent if none was assigned |
+//! | `smithy_server_outstanding_requests` | Number of requests to the service in progress when this request started, including this one |
+//! | `smithy_server_http_status_code` | HTTP status code of the response |
+//! | `smithy_server_success` | Whether the request succeeded |
+//! | `smithy_server_client_error` | Whether the request failed because of the client |
+//! | `smithy_server_server_error` | Whether the request failed because of the server |
+//! | `smithy_server_total_time` | Time from when the request reached the Smithy service until its response was fully sent |
+//! | `smithy_server_processing_time` | `smithy_server_total_time`, minus the time spent waiting for the request body to arrive and sending the response |
+//!
+//! `smithy_server_http_status_code`, `smithy_server_success`, `smithy_server_client_error` and
+//! `smithy_server_server_error` are absent if the service produced no response. Requests are
+//! classified as successes, client errors or server errors as described by
+//! [`Outcome`](aws_smithy_http_server::metrics::Outcome).
 //!
 //! # Platform support
 //!
 //! MIPS and PowerPC are currently not supported due to lack of
 //! [`AtomicU64`](std::sync::atomic::AtomicU64) support. Once
 //! <https://github.com/smithy-lang/smithy-rs/pull/4487> and
-//! <https://github.com/awslabs/metrique/issues/183> are complete,
-//! we can use the latest metrique version and support these.
+//! <https://github.com/awslabs/metrique/issues/183> are complete, we can use the latest metrique
+//! version and support these.
 
 /* Automatically managed default lints */
 #![cfg_attr(docsrs, feature(doc_cfg))]
 /* End of automatically managed default lints */
 #![cfg(not(any(target_arch = "mips", target_arch = "powerpc")))]
 
-pub mod default;
+mod default;
 pub mod layer;
 pub mod operation;
-pub mod plugin;
 pub mod pool;
 pub mod service;
 pub mod traits;
-pub mod types;
+mod types;
 
+pub use default::SmithyMetrics;
 pub use layer::builder::MetricsLayerBuilder;
 pub use layer::MetricsLayer;
 pub use operation::Metrics as OperationMetrics;
-pub use plugin::DefaultMetricsPlugin;
 pub use pool::SmithyMetricsPool;
-
-pub use aws_smithy_http_server_metrics_macro::smithy_metrics;

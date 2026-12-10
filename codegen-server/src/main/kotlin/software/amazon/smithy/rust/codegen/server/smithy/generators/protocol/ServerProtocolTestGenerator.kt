@@ -82,6 +82,8 @@ class ServerProtocolTestGenerator(
     /** Whether the generated service runs the schema-driven request and response path. */
     private val schemaSerde =
         (codegenContext as? ServerCodegenContext)?.usesSchemaHttpSerde == true
+    private val supportsStandardMetrics =
+        (codegenContext as? ServerCodegenContext)?.supportsStandardMetrics == true
 
     companion object {
         private val ExpectFail: Set<FailingTest> =
@@ -715,7 +717,8 @@ class ServerProtocolTestGenerator(
             ##[allow(unused_mut)]
             let (sender, mut receiver) = #{Tokio}::sync::mpsc::channel(1);
             let config = crate::service::${serviceName}Config::builder().build();
-            let service = crate::service::$serviceName::builder${if (schemaSerde) {
+            let service = crate::service::$serviceName::builder${if (schemaSerde || supportsStandardMetrics) {
+                // The builder's request body type is fixed.
                 ""
             } else {
                 "::<#{BodyType}, _, _, _>"

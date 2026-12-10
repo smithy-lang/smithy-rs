@@ -108,7 +108,7 @@ class FuzzTargetGenerator(private val context: FuzzTargetContext) {
                 #{fuzz_harness}!(|tx| {
                     let config = #{target}::${serviceName}Config::builder().build();
                     #{tx_clones}
-                    #{target}::$serviceName::builder::<#{Body}, _, _, _>(config)#{all_operations}.build_unchecked()
+                    #{target}::$serviceName::builder(config)#{all_operations}.build_unchecked()
                 });
 
                 """,
