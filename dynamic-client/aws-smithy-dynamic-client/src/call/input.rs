@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use crate::call::EventSender;
 use crate::serde::SerializableDocument;
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
@@ -21,6 +22,7 @@ use std::sync::Arc;
 pub struct DynamicInput {
     members: DocumentV2,
     payload: Option<ByteStream>,
+    events: Option<EventSender>,
     schemas: Arc<RuntimeSchemaSet>,
     operation: ShapeId,
 }
@@ -29,12 +31,14 @@ impl DynamicInput {
     pub(crate) fn new(
         members: DocumentV2,
         payload: Option<ByteStream>,
+        events: Option<EventSender>,
         schemas: Arc<RuntimeSchemaSet>,
         operation: ShapeId,
     ) -> Self {
         Self {
             members,
             payload,
+            events,
             schemas,
             operation,
         }
@@ -64,6 +68,26 @@ impl DynamicInput {
     // Takes the payload, for the serializer to send as the request body.
     pub(crate) fn take_payload(&mut self) -> Option<ByteStream> {
         self.payload.take()
+    }
+
+    // Returns whether the call set an input event stream.
+    pub(crate) fn has_events(&self) -> bool {
+        self.events.is_some()
+    }
+
+    // Takes the input event stream, for the serializer to frame and sign.
+    pub(crate) fn take_events(&mut self) -> Option<EventSender> {
+        self.events.take()
+    }
+
+    // Returns the schemas of the model, for the serializer's event marshaller.
+    pub(crate) fn schemas(&self) -> Arc<RuntimeSchemaSet> {
+        self.schemas.clone()
+    }
+
+    // Returns the operation, for the serializer's event marshaller.
+    pub(crate) fn operation(&self) -> ShapeId {
+        self.operation.clone()
     }
 
     // Returns the output schema of the operation, for the serializer to read.

@@ -7,7 +7,7 @@
 // `@aws.auth#sigv4a` traits as generated clients set them up.
 
 use aws_runtime::auth::{PayloadSigningOverride, SigV4OperationSigningConfig, SigningOptions};
-use aws_smithy_lang::shape::{OperationView, ServiceView};
+use aws_smithy_lang::shape::{OperationView, ServiceView, ShapeType};
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemeOption};
@@ -23,6 +23,11 @@ use std::borrow::Cow;
 const SIGV4: ShapeId = ShapeId::from_static("aws.auth#sigv4");
 const SIGV4A: ShapeId = ShapeId::from_static("aws.auth#sigv4a");
 const UNSIGNED_PAYLOAD: ShapeId = ShapeId::from_static("aws.auth#unsignedPayload");
+const STREAMING: ShapeId = ShapeId::from_static("smithy.api#streaming");
+
+// The SHA-256 hash of an empty payload, in lowercase hex.
+const EMPTY_PAYLOAD_SHA256: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 // Registers the SigV4 and SigV4a auth schemes for a service with their traits. The signing name
 // is stored from the `name` of the SigV4 trait, or else of the SigV4a trait.
@@ -137,7 +142,9 @@ fn merge_auth_scheme_options(
 }
 
 // Stores the signing config of an operation that SigV4 or SigV4a may sign. An operation with
-// `@unsignedPayload` is signed with no payload hash.
+// `@unsignedPayload` is signed with no payload hash. An operation with an input event stream is
+// signed with the hash of an empty payload, because the request body is the event stream and each
+// event signs itself.
 pub(crate) fn store_operation_auth(
     operation: &OperationView<'_>,
     auth_schemes: &[AuthSchemeId],
@@ -150,10 +157,21 @@ pub(crate) fn store_operation_auth(
         return;
     }
     let unsigned_payload = operation.has_trait(&UNSIGNED_PAYLOAD);
+    let input_event_stream = operation.input_shape().members().iter().any(|member| {
+        let target = member.target_shape();
+        target.shape_type() == ShapeType::Union && target.has_trait(&STREAMING)
+    });
     let mut signing_options = SigningOptions::default();
     signing_options.content_sha256_header = unsigned_payload;
-    signing_options.payload_override =
-        unsigned_payload.then(|| PayloadSigningOverride::unsigned_payload().to_signable_body());
+    signing_options.payload_override = if unsigned_payload {
+        Some(PayloadSigningOverride::unsigned_payload().to_signable_body())
+    } else if input_event_stream {
+        Some(
+            PayloadSigningOverride::Precomputed(EMPTY_PAYLOAD_SHA256.to_owned()).to_signable_body(),
+        )
+    } else {
+        None
+    };
     layer.store_put(SigV4OperationSigningConfig {
         signing_options,
         ..Default::default()

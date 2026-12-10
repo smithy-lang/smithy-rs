@@ -3,12 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use super::event_sender;
 use super::object;
-use crate::call::UnexpectedPayload;
+use crate::call::{MissingEvents, UnexpectedEvents, UnexpectedPayload};
 use crate::config::{BehaviorVersion, Config, RetryConfig};
 use crate::error::{InputError, InputErrorKind};
 use crate::DynamicClient;
 use aws_smithy_async::test_util::instant_time_and_sleep;
+use aws_smithy_eventstream::frame::read_message_from;
 use aws_smithy_http_client::test_util::{
     capture_request, infallible_client_fn, CaptureRequestReceiver,
 };
@@ -88,7 +90,7 @@ impl Body for OneShot {
     }
 }
 
-async fn collect(body: impl Into<ByteStream>) -> Bytes {
+pub(super) async fn collect(body: impl Into<ByteStream>) -> Bytes {
     body.into().collect().await.unwrap().into_bytes()
 }
 
@@ -351,4 +353,98 @@ async fn a_retry_resends_a_payload_that_can_be_cloned() {
 async fn a_call_with_a_one_shot_payload_makes_one_attempt() {
     let bodies = retried_bodies(OneShot::body(b"hello", Arc::default()).into()).await;
     assert_eq!(vec![None], bodies);
+}
+
+#[tokio::test]
+async fn an_input_event_stream_sends_its_frames_without_a_content_length() {
+    let (client, request) = capturing_client();
+    let events = vec![
+        object([(
+            "note",
+            object([("text", DocumentV2::String("hi".to_owned()))]),
+        )]),
+        object([(
+            "note",
+            object([("text", DocumentV2::String("bye".to_owned()))]),
+        )]),
+    ];
+    client
+        .call("PublishEvents")
+        .events(event_sender(events))
+        .send()
+        .await
+        .unwrap();
+    let request = request.expect_request();
+    let headers = request.headers();
+    assert_eq!(
+        Some("application/vnd.amazon.eventstream"),
+        headers.get("content-type")
+    );
+    assert_eq!(None, headers.get("content-length"));
+    let body = collect(request.into_body()).await;
+    let mut body = body;
+    let first = read_message_from(&mut body).unwrap();
+    assert_eq!(br#"{"text":"hi"}"#, first.payload().as_ref());
+    let second = read_message_from(&mut body).unwrap();
+    assert_eq!(br#"{"text":"bye"}"#, second.payload().as_ref());
+    assert!(body.is_empty(), "an unsigned stream has no end frame");
+}
+
+#[tokio::test]
+async fn an_input_event_stream_needs_events() {
+    let (client, request) = capturing_client();
+    let err = client.call("PublishEvents").send().await.unwrap_err();
+    assert!(matches!(err, SdkError::ConstructionFailure(_)), "{err:?}");
+    let source = err.source().expect("the error has a source");
+    assert!(source.downcast_ref::<MissingEvents>().is_some());
+    request.expect_no_request();
+}
+
+#[tokio::test]
+async fn events_for_an_operation_without_an_input_event_stream_fail() {
+    let (client, request) = capturing_client();
+    let events = vec![object([(
+        "note",
+        object([("text", DocumentV2::String("hi".to_owned()))]),
+    )])];
+    let err = client
+        .call("PutObject")
+        .input(key("a"))
+        .events(event_sender(events))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SdkError::ConstructionFailure(_)), "{err:?}");
+    let source = err.source().expect("the error has a source");
+    assert!(source.downcast_ref::<UnexpectedEvents>().is_some());
+    request.expect_no_request();
+}
+
+#[tokio::test]
+async fn an_input_event_stream_makes_one_attempt() {
+    let attempts = Arc::new(Mutex::new(0));
+    let seen = attempts.clone();
+    let http_client = infallible_client_fn(move |_| {
+        *seen.lock().unwrap() += 1;
+        http::Response::builder()
+            .status(503)
+            .body(SdkBody::empty())
+            .unwrap()
+    });
+    let client = streams_client(
+        Config::builder()
+            .http_client(http_client)
+            .retry_config(RetryConfig::standard().with_max_attempts(2)),
+    );
+    let events = vec![object([(
+        "note",
+        object([("text", DocumentV2::String("hi".to_owned()))]),
+    )])];
+    client
+        .call("PublishEvents")
+        .events(event_sender(events))
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(1, *attempts.lock().unwrap());
 }

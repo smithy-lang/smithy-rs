@@ -296,7 +296,7 @@ fn integer<T: TryFrom<Number>>(schema: &Schema<'_>, number: Number) -> Result<T,
 
 // Returns the timestamp that the value of a timestamp member holds. As in a Smithy model node,
 // the value can be a timestamp, epoch seconds as a number, or a `date-time` string.
-fn timestamp(value: &DocumentV2) -> Option<DateTime> {
+pub(super) fn timestamp(value: &DocumentV2) -> Option<DateTime> {
     match value {
         DocumentV2::Timestamp(value) => Some(*value),
         value => DiscriminatedDocument::new_v2(value.clone())

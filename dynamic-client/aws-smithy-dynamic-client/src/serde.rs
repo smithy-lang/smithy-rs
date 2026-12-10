@@ -10,7 +10,9 @@ mod error;
 mod events;
 
 use crate::call::{DynamicInput, DynamicOutput, EventReceiver, OutputStream};
-use aws_smithy_http::event_stream::Receiver;
+use aws_smithy_eventstream::error::Error as EventStreamError;
+use aws_smithy_eventstream::frame::{DeferredSigner, MarshallMessage};
+use aws_smithy_http::event_stream::{EventStreamSender, Receiver};
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -20,13 +22,16 @@ use aws_smithy_runtime_api::client::ser_de::{DeserializeResponse, SerializeReque
 use aws_smithy_schema::protocol::SharedClientProtocol;
 use aws_smithy_schema::serde::SerializableStruct;
 use aws_smithy_schema::{Schema, ShapeType};
+use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::event_stream::Message;
 use aws_smithy_types::DocumentV2;
 use document::read_struct;
 pub(crate) use document::{check_input, SerializableDocument};
 use error::read_error;
-use events::EventUnmarshaller;
+use events::{EventMarshaller, EventUnmarshaller};
+use std::convert::Infallible;
 use std::sync::Arc;
 
 // Returns the `@streaming` member of an operation's input or output schema: a blob, or the union
@@ -45,8 +50,18 @@ pub(crate) fn streaming_blob<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a
 }
 
 // Returns the event stream member of an operation's input or output schema.
-fn event_stream<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>> {
+pub(crate) fn event_stream<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>> {
     streaming_member(schema).filter(|member| member.shape_type() == ShapeType::Union)
+}
+
+// Returns the HTTP content type of an input event stream request. awsJson keeps its own protocol
+// content type. The other protocols use the event stream media type.
+fn event_stream_request_content_type(protocol: &SharedClientProtocol) -> &'static str {
+    match protocol.protocol_id().as_str() {
+        "aws.protocols#awsJson1_0" => "application/x-amz-json-1.0",
+        "aws.protocols#awsJson1_1" => "application/x-amz-json-1.1",
+        _ => "application/vnd.amazon.eventstream",
+    }
 }
 
 // The serializer writes the input through the protocol, by the input's schema.
@@ -82,6 +97,24 @@ impl SerializeRequest for DocumentSerializer {
                 }
             }
         }
+        if event_stream(input.schema()).is_some() {
+            let events = input
+                .take_events()
+                .expect("send() requires events for an input event stream");
+            let marshaller =
+                EventMarshaller::new(input.schemas(), input.operation(), protocol.clone());
+            let content_type = event_stream_request_content_type(protocol);
+            let (signer, signer_sender) = DeferredSigner::new();
+            cfg.interceptor_state().store_put(signer_sender);
+            // RPC protocols send an `initial-request` message before the event messages. The
+            // marshaller leaves the `initial-request` message out.
+            let sender = EventStreamSender::<DocumentV2, Infallible>::from(events.into_stream());
+            let body = sender.into_body_stream(marshaller, InfallibleErrorMarshaller, signer);
+            *request.body_mut() = SdkBody::from_body_1_x(http_body_util::StreamBody::new(body));
+            let headers = request.headers_mut();
+            headers.remove("Content-Length");
+            headers.insert("Content-Type", content_type.to_owned());
+        }
         // A request for an output event stream also accepts event stream messages.
         if event_stream(input.output_schema()).is_some() {
             if let Some(accept) = request.headers().get("accept") {
@@ -90,6 +123,19 @@ impl SerializeRequest for DocumentSerializer {
             }
         }
         Ok(request)
+    }
+}
+
+// The event source of an input event stream has no error channel. This marshaller satisfies
+// the error type of the runtime's body stream.
+#[derive(Debug)]
+struct InfallibleErrorMarshaller;
+
+impl MarshallMessage for InfallibleErrorMarshaller {
+    type Input = Infallible;
+
+    fn marshall(&self, input: Self::Input) -> Result<Message, EventStreamError> {
+        match input {}
     }
 }
 

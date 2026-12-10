@@ -10,6 +10,9 @@
                 },
                 {
                     "target": "example.events#WatchTopic"
+                },
+                {
+                    "target": "example.events#PublishTopic"
                 }
             ],
             "traits": {
@@ -69,6 +72,50 @@
                     }
                 }
             },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "example.events#PublishTopic": {
+            "type": "operation",
+            "input": {
+                "target": "example.events#PublishTopicInput"
+            },
+            "output": {
+                "target": "example.events#PublishTopicOutput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "POST",
+                    "uri": "/topics/{topic}/events",
+                    "code": 200
+                }
+            }
+        },
+        "example.events#PublishTopicInput": {
+            "type": "structure",
+            "members": {
+                "topic": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                },
+                "events": {
+                    "target": "example.events#TopicEvents",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.events#PublishTopicOutput": {
+            "type": "structure",
+            "members": {},
             "traits": {
                 "smithy.api#output": {}
             }
@@ -316,6 +363,9 @@
             "operations": [
                 {
                     "target": "example.events#WatchXmlTopic"
+                },
+                {
+                    "target": "example.events#PublishXmlTopic"
                 }
             ],
             "traits": {
@@ -363,6 +413,50 @@
                     }
                 }
             },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "example.events#PublishXmlTopic": {
+            "type": "operation",
+            "input": {
+                "target": "example.events#PublishXmlTopicInput"
+            },
+            "output": {
+                "target": "example.events#PublishXmlTopicOutput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "POST",
+                    "uri": "/xml/topics/{topic}/events",
+                    "code": 200
+                }
+            }
+        },
+        "example.events#PublishXmlTopicInput": {
+            "type": "structure",
+            "members": {
+                "topic": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                },
+                "events": {
+                    "target": "example.events#XmlTopicEvents",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.events#PublishXmlTopicOutput": {
+            "type": "structure",
+            "members": {},
             "traits": {
                 "smithy.api#output": {}
             }

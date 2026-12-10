@@ -5,7 +5,8 @@
 
 // This module reads an error response into a modeled or unhandled `DynamicOperationError`.
 
-use super::document::{model_member, read_members};
+use super::document::{model_member, read_members, target_schema};
+use super::event_stream;
 use crate::error::DynamicOperationError;
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
@@ -24,8 +25,8 @@ const RETRYABLE: ShapeId = ShapeId::from_static("smithy.api#retryable");
 const ERROR: ShapeId = ShapeId::from_static("smithy.api#error");
 
 // Reads the error response of operation `operation`. An error code that matches one of the
-// operation's errors, or one of the service's, gives a modeled error. Any other code gives an
-// unhandled error.
+// operation's errors, one of the error members of its event streams, or one of the service's
+// errors gives a modeled error. Any other code gives an unhandled error.
 pub(super) fn read_error(
     schemas: &RuntimeSchemaSet,
     operation: &ShapeId,
@@ -37,11 +38,24 @@ pub(super) fn read_error(
         .parse_error_metadata(response, cfg)
         .map_err(OrchestratorError::other)?
         .build();
-    let errors = schemas
+    let operation_schema = schemas
         .operation(operation)
-        .expect("the client found the operation")
-        .errors();
-    let Some(schema) = meta.code().and_then(|code| find_error(errors, code)) else {
+        .expect("the client found the operation");
+    let mut errors: Vec<&Schema<'_>> = operation_schema.errors().to_vec();
+    for io in [operation_schema.input(), operation_schema.output()] {
+        if let Some(member) = event_stream(io) {
+            if let Ok(union) = target_schema(schemas, member) {
+                errors.extend(
+                    union
+                        .members()
+                        .iter()
+                        .filter(|member| is_error(schemas, member))
+                        .filter_map(|member| target_schema(schemas, member).ok()),
+                );
+            }
+        }
+    }
+    let Some(schema) = meta.code().and_then(|code| find_error(&errors, code)) else {
         return Ok(DynamicOperationError::unhandled(meta));
     };
     let mut deserializer = protocol

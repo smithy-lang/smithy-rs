@@ -79,6 +79,12 @@ fn sprocket(id: &str) -> DocumentV2 {
     DocumentV2::Object([("id".to_owned(), DocumentV2::String(id.to_owned()))].into())
 }
 
+// Returns an input event stream over `events`.
+pub(super) fn event_sender(events: Vec<DocumentV2>) -> EventSender {
+    EventSender::unfold(events.into_iter(), |mut events| async move {
+        events.next().map(|event| (event, events))
+    })
+}
 fn object<const N: usize>(members: [(&str, DocumentV2); N]) -> DocumentV2 {
     DocumentV2::Object(
         members
