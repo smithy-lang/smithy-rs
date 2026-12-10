@@ -3,314 +3,159 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::fmt::Debug;
 use std::marker::PhantomData;
 
 use metrique::DefaultSink;
+use metrique::ServiceMetrics;
+use metrique_writer::GlobalEntrySink;
 
-use crate::default::DefaultMetricsServiceState;
-use crate::default::DefaultRequestMetricsConfig;
-use crate::default::DefaultResponseMetricsConfig;
+use crate::default::DefaultMetricsConfig;
+use crate::default::SmithyMetrics;
 use crate::layer::MetricsLayer;
-use crate::layer::SmithyMetrics;
-use crate::traits::InitMetrics;
-use crate::traits::ResponseMetrics;
-use crate::traits::ThreadSafeCloseEntry;
+use crate::traits::MetricsEntry;
 use crate::traits::ThreadSafeEntrySink;
-use crate::types::DefaultInit;
-use crate::types::DefaultRs;
-use crate::types::HttpRequest;
 
-// Macro to generate disable methods for configuration
-macro_rules! impl_disable_methods {
-    () => {
-        /// Disable all default request metrics
-        pub fn disable_default_request_metrics(mut self) -> Self {
-            self.default_req_metrics_config.disable_all = true;
-            self
-        }
-
-        /// Disable all default response metrics
-        pub fn disable_default_response_metrics(mut self) -> Self {
-            self.default_res_metrics_config.disable_all = true;
-            self
-        }
-
-        /// Disable the default `outstanding_requests` metric
-        pub fn disable_default_outstanding_requests_metric(mut self) -> Self {
-            self.default_req_metrics_config.disable_outstanding_requests = true;
-            self
-        }
-
-        /// Disable the default `request_id` metric
-        pub fn disable_default_request_id_metric(mut self) -> Self {
-            self.default_req_metrics_config.disable_request_id = true;
-            self
-        }
-
-        /// Disable the default `operation_name` metric
-        pub fn disable_default_operation_metric(mut self) -> Self {
-            self.default_req_metrics_config.disable_operation = true;
-            self
-        }
-
-        /// Disable the default `service_name` metric
-        pub fn disable_default_service_metric(mut self) -> Self {
-            self.default_req_metrics_config.disable_service = true;
-            self
-        }
-
-        /// Disable the default `service_version` metric
-        pub fn disable_default_service_version_metric(mut self) -> Self {
-            self.default_req_metrics_config.disable_service_version = true;
-            self
-        }
-
-        /// Disable the default `http_status_code` metric
-        pub fn disable_default_http_status_code_metric(mut self) -> Self {
-            self.default_res_metrics_config.disable_http_status_code = true;
-            self
-        }
-
-        /// Disable the default `success` metric
-        pub fn disable_default_success_metric(mut self) -> Self {
-            self.default_res_metrics_config.disable_success = true;
-            self
-        }
-
-        /// Disable the default `client_error` metric
-        pub fn disable_default_client_error_metric(mut self) -> Self {
-            self.default_res_metrics_config.disable_client_error = true;
-            self
-        }
-
-        /// Disable the default `server_error` metric
-        pub fn disable_default_server_error_metric(mut self) -> Self {
-            self.default_res_metrics_config.disable_server_error = true;
-            self
-        }
-
-        /// Disable the default `operation_time` metric
-        pub fn disable_default_operation_time_metric(mut self) -> Self {
-            self.default_res_metrics_config.disable_operation_time = true;
-            self
-        }
-    };
+/// Builder for a [`MetricsLayer`].
+///
+/// Created by [`MetricsLayer::builder()`].
+pub struct MetricsLayerBuilder<Entry = SmithyMetrics, Sink = DefaultSink> {
+    sink: Sink,
+    default_metrics_config: DefaultMetricsConfig,
+    _entry: PhantomData<fn() -> Entry>,
 }
 
-pub struct NeedsInitialization;
-pub struct WithRq;
-pub struct WithRqAndRs;
-
-#[non_exhaustive]
-pub struct MetricsLayerBuilder<
-    State,
-    Entry = SmithyMetrics,
-    Sink = DefaultSink,
-    Init = DefaultInit<Entry, Sink>,
-    Res = DefaultRs<Entry>,
-> where
-    Entry: ThreadSafeCloseEntry,
-    Sink: ThreadSafeEntrySink<Entry>,
-    Init: InitMetrics<Entry, Sink>,
-    Res: ResponseMetrics<Entry>,
-{
-    pub init_metrics: Option<Init>,
-    pub response_metrics: Option<Res>,
-    pub default_req_metrics_config: DefaultRequestMetricsConfig,
-    pub default_res_metrics_config: DefaultResponseMetricsConfig,
-    pub(crate) _state: PhantomData<State>,
-    pub(crate) _close_entry: PhantomData<Entry>,
-    pub(crate) _entry_sink: PhantomData<Sink>,
+impl<Entry, Sink: Debug> Debug for MetricsLayerBuilder<Entry, Sink> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetricsLayerBuilder")
+            .field("sink", &self.sink)
+            .field("default_metrics_config", &self.default_metrics_config)
+            .finish()
+    }
 }
 
-impl<Entry, Sink> MetricsLayerBuilder<NeedsInitialization, Entry, Sink>
-where
-    Entry: ThreadSafeCloseEntry,
-    Sink: ThreadSafeEntrySink<Entry>,
-{
-    /// Sets the function to initialize metrics for each request
+impl MetricsLayerBuilder {
+    pub(crate) fn new() -> Self {
+        Self {
+            // Resolved on each append, so that a sink only needs to be attached to
+            // `ServiceMetrics` before the first entry is published.
+            sink: DefaultSink::lazy(|| Some(ServiceMetrics::sink())),
+            default_metrics_config: DefaultMetricsConfig::default(),
+            _entry: PhantomData,
+        }
+    }
+}
+
+impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
+    /// Sets the type of the metrics entry published for each request.
     ///
-    /// # Example
-    /// ```rust,ignore
-    /// let metrics_layer = MetricsLayer::builder()
-    ///     .init_metrics(|req| PokemonMetrics::default().append_on_drop(ServiceMetrics::sink()));
-    /// ```
-    pub fn init_metrics(
-        self,
-        init_metrics: impl InitMetrics<Entry, Sink>,
-    ) -> MetricsLayerBuilder<WithRq, Entry, Sink, impl InitMetrics<Entry, Sink>> {
+    /// Defaults to [`SmithyMetrics`]. Use [`custom_metrics!`](crate::custom_metrics) to define an
+    /// entry type with its own container-level `#[metrics(...)]` attributes.
+    pub fn entry<NewEntry>(self) -> MetricsLayerBuilder<NewEntry, Sink> {
         MetricsLayerBuilder {
-            init_metrics: Some(init_metrics),
-            response_metrics: self.response_metrics,
-            default_req_metrics_config: self.default_req_metrics_config,
-            default_res_metrics_config: self.default_res_metrics_config,
-            _state: PhantomData,
-            _close_entry: PhantomData,
-            _entry_sink: PhantomData,
+            sink: self.sink,
+            default_metrics_config: self.default_metrics_config,
+            _entry: PhantomData,
         }
     }
-}
 
-impl<Entry, Sink, Init> MetricsLayerBuilder<WithRq, Entry, Sink, Init>
-where
-    Entry: ThreadSafeCloseEntry,
-    Sink: ThreadSafeEntrySink<Entry>,
-    Init: InitMetrics<Entry, Sink>,
-{
-    impl_disable_methods!();
-
-    /// Sets a function to extract custom metrics from responses.
+    /// Sets the sink entries are published to.
     ///
-    /// # Function Parameters
-    ///
-    /// - `response: &mut Response<ResBody>` - The HTTP response
-    /// - `metrics: &mut Entry` - The metrics entry to populate
-    ///
-    /// Called after the operation handler completes.
-    ///
-    /// See [`ResponseMetrics`] for the full trait signature.
-    pub fn response_metrics(
-        self,
-        f: impl ResponseMetrics<Entry>,
-    ) -> MetricsLayerBuilder<WithRqAndRs, Entry, Sink, Init, impl ResponseMetrics<Entry>> {
+    /// Defaults to the global [`ServiceMetrics`] sink.
+    pub fn sink<NewSink>(self, sink: NewSink) -> MetricsLayerBuilder<Entry, NewSink> {
         MetricsLayerBuilder {
-            init_metrics: self.init_metrics,
-            response_metrics: Some(f),
-            default_req_metrics_config: self.default_req_metrics_config,
-            default_res_metrics_config: self.default_res_metrics_config,
-            _state: PhantomData,
-            _close_entry: PhantomData,
-            _entry_sink: PhantomData,
+            sink,
+            default_metrics_config: self.default_metrics_config,
+            _entry: PhantomData,
         }
     }
-}
 
-impl<Entry, Sink, Init, Res> MetricsLayerBuilder<WithRqAndRs, Entry, Sink, Init, Res>
-where
-    Entry: ThreadSafeCloseEntry,
-    Sink: ThreadSafeEntrySink<Entry>,
-    Init: InitMetrics<Entry, Sink>,
-    Res: ResponseMetrics<Entry>,
-{
-    impl_disable_methods!();
-}
+    /// Disable all default metrics.
+    ///
+    /// This only stops this layer from publishing them: it does not affect their collection,
+    /// which is enabled by the generated service config builder's `enable_standard_metrics()`
+    /// method, or their availability to other middleware.
+    pub fn disable_default_metrics(mut self) -> Self {
+        self.default_metrics_config.disable_all = true;
+        self
+    }
 
-// Below are the extension trait and impls that will be generated by the proc macro when a metrics struct is
-// annotated with #[smithy_metrics]
+    /// Disable the default `smithy_server_outstanding_requests` metric
+    pub fn disable_default_outstanding_requests_metric(mut self) -> Self {
+        self.default_metrics_config.disable_outstanding_requests = true;
+        self
+    }
 
-pub trait DefaultMetricsBuildExt<Sink, Init, Res>
-where
-    Sink: ThreadSafeEntrySink<SmithyMetrics>,
-    Init: InitMetrics<SmithyMetrics, Sink>,
-    Res: ResponseMetrics<SmithyMetrics>,
-{
-    /// Build the [`MetricsLayer`] that can be added to your service.
-    fn build(self) -> MetricsLayer<SmithyMetrics, Sink, Init, Res>;
-}
+    /// Disable the default `smithy_server_request_id` metric
+    pub fn disable_default_request_id_metric(mut self) -> Self {
+        self.default_metrics_config.disable_request_id = true;
+        self
+    }
 
-macro_rules! impl_build_for_state {
-    ($state:ty) => {
-        impl<Sink, Init, Res> DefaultMetricsBuildExt<Sink, Init, Res>
-            for MetricsLayerBuilder<$state, SmithyMetrics, Sink, Init, Res>
-        where
-            Sink: ThreadSafeEntrySink<SmithyMetrics>,
-            Init: InitMetrics<SmithyMetrics, Sink>,
-            Res: ResponseMetrics<SmithyMetrics>,
-        {
-            fn build(self) -> MetricsLayer<SmithyMetrics, Sink, Init, Res> {
-                let default_metrics_extension_fn =
-                    |req: &mut HttpRequest,
-                     metrics: &mut SmithyMetrics,
-                     req_config: DefaultRequestMetricsConfig,
-                     res_config: DefaultResponseMetricsConfig,
-                     service_state: DefaultMetricsServiceState| {
-                        metrics.__macro_init_default_metrics(
-                            req,
-                            req_config,
-                            res_config,
-                            service_state,
-                        );
-                    };
+    /// Disable the default `smithy_server_operation` metric
+    pub fn disable_default_operation_metric(mut self) -> Self {
+        self.default_metrics_config.disable_operation = true;
+        self
+    }
 
-                MetricsLayer {
-                    init_metrics: self.init_metrics.expect("init_metrics must be provided"),
-                    response_metrics: self.response_metrics,
-                    default_metrics_extension_fn,
-                    default_req_metrics_config: self.default_req_metrics_config,
-                    default_res_metrics_config: self.default_res_metrics_config,
-                    _entry_sink: PhantomData,
-                }
-            }
+    /// Disable the default `smithy_server_service` metric
+    pub fn disable_default_service_metric(mut self) -> Self {
+        self.default_metrics_config.disable_service = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_service_version` metric
+    pub fn disable_default_service_version_metric(mut self) -> Self {
+        self.default_metrics_config.disable_service_version = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_http_status_code` metric
+    pub fn disable_default_http_status_code_metric(mut self) -> Self {
+        self.default_metrics_config.disable_http_status_code = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_success` metric
+    pub fn disable_default_success_metric(mut self) -> Self {
+        self.default_metrics_config.disable_success = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_client_error` metric
+    pub fn disable_default_client_error_metric(mut self) -> Self {
+        self.default_metrics_config.disable_client_error = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_server_error` metric
+    pub fn disable_default_server_error_metric(mut self) -> Self {
+        self.default_metrics_config.disable_server_error = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_total_time` metric
+    pub fn disable_default_total_time_metric(mut self) -> Self {
+        self.default_metrics_config.disable_total_time = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_processing_time` metric
+    pub fn disable_default_processing_time_metric(mut self) -> Self {
+        self.default_metrics_config.disable_processing_time = true;
+        self
+    }
+
+    /// Build the [`MetricsLayer`].
+    pub fn build(self) -> MetricsLayer<Entry, Sink>
+    where
+        Entry: MetricsEntry,
+        Sink: ThreadSafeEntrySink<Entry> + Clone,
+    {
+        MetricsLayer {
+            sink: self.sink,
+            default_metrics_config: self.default_metrics_config,
+            _entry: PhantomData,
         }
-    };
-}
-
-impl_build_for_state!(WithRq);
-impl_build_for_state!(WithRqAndRs);
-
-#[cfg(test)]
-mod tests {
-    use metrique::AppendAndCloseOnDrop;
-    use metrique::ServiceMetrics;
-    use metrique_writer::GlobalEntrySink;
-
-    use super::*;
-    use crate::layer::MetricsLayer;
-    use crate::types::HttpResponse;
-
-    // Compile-time guarantees that methods exist on the correct states
-    macro_rules! assert_methods_callable {
-        ($state:ty => [$($method:ident($($args:tt)*)),*]) => {
-            $(const _: fn(MetricsLayerBuilder<$state>) = |b| { b.$method($($args)*); };)*
-        };
-    }
-
-    // Test that methods can be called on correct states - these will fail to compile if methods don't exist
-    assert_methods_callable!(NeedsInitialization => [init_metrics(dummy_init)]);
-    assert_methods_callable!(WithRq => [response_metrics(dummy_response_fn), build()]);
-    assert_methods_callable!(WithRqAndRs => [build()]);
-
-    // State transition tests
-    macro_rules! assert_state {
-        ($fn_name:ident, $state:ty) => {
-            fn $fn_name<Entry, Sink, Init, Res>(
-                _: &MetricsLayerBuilder<$state, Entry, Sink, Init, Res>,
-            ) where
-                Entry: ThreadSafeCloseEntry,
-                Sink: ThreadSafeEntrySink<Entry>,
-                Init: InitMetrics<Entry, Sink>,
-                Res: ResponseMetrics<Entry>,
-            {
-            }
-        };
-    }
-    assert_state!(assert_needs_initialization, NeedsInitialization);
-    assert_state!(assert_with_rq, WithRq);
-    assert_state!(assert_with_rq_and_rs, WithRqAndRs);
-
-    fn dummy_init(_req: &mut HttpRequest) -> AppendAndCloseOnDrop<SmithyMetrics, DefaultSink> {
-        SmithyMetrics::default().append_on_drop(ServiceMetrics::sink())
-    }
-
-    fn dummy_response_fn(_res: &mut HttpResponse, _metrics: &mut SmithyMetrics) {}
-
-    #[test]
-    fn test_needs_initialization_state() {
-        let builder = MetricsLayer::<SmithyMetrics, DefaultSink>::builder();
-        assert_needs_initialization(&builder);
-    }
-
-    #[test]
-    fn test_transition_to_with_rq_via_init_metrics() {
-        let builder = MetricsLayer::builder().init_metrics(dummy_init);
-        assert_with_rq(&builder);
-    }
-
-    #[test]
-    fn test_with_rq_to_with_rq_and_rs() {
-        let builder = MetricsLayer::builder()
-            .init_metrics(dummy_init)
-            .response_metrics(dummy_response_fn);
-        assert_with_rq_and_rs(&builder);
     }
 }
