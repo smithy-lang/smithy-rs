@@ -380,7 +380,15 @@ class HttpBindingGenerator(
                         }
 
                         HttpMessageType.REQUEST -> {
-                            rust("let body_str = std::str::from_utf8(body)?;")
+                            // The bare `?` here used to convert via `From<Utf8Error>`, which
+                            // for the server's `RequestRejection` types yields
+                            // `PercentEncodedUriNotValidUtf8` — wrong for a request body, which
+                            // is not percent-decoded. Map explicitly to the payload variant
+                            // instead (https://github.com/smithy-lang/smithy-rs/issues/3750).
+                            rustTemplate(
+                                "let body_str = std::str::from_utf8(body).map_err(#{error_symbol}::PayloadNotValidUtf8)?;",
+                                "error_symbol" to errorSymbol,
+                            )
                         }
                     }
                     if (targetShape.hasTrait<EnumTrait>()) {

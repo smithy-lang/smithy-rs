@@ -51,6 +51,13 @@ pub enum RequestRejection {
     #[error("request URI cannot be percent decoded into valid UTF-8")]
     PercentEncodedUriNotValidUtf8(#[from] core::str::Utf8Error),
 
+    /// Used when failing to deserialize the HTTP body's bytes into a `String` conforming to
+    /// the modeled input it should represent, because the `@httpPayload`-bound string
+    /// member's body is not valid UTF-8. See
+    /// [`crate::protocol::rest_json_1::rejection::RequestRejection::PayloadNotValidUtf8`].
+    #[error("request body cannot be decoded into valid UTF-8: {0}")]
+    PayloadNotValidUtf8(core::str::Utf8Error),
+
     #[error("error parsing timestamp from request URI: {0}")]
     DateTimeParse(#[from] aws_smithy_types::date_time::DateTimeParseError),
 
@@ -91,3 +98,24 @@ impl From<nom::Err<nom::error::Error<&str>>> for RequestRejection {
 convert_to_request_rejection!(hyper::Error, BufferHttpBodyBytes);
 
 convert_to_request_rejection!(Box<dyn std::error::Error + Send + Sync + 'static>, BufferHttpBodyBytes);
+
+#[cfg(test)]
+mod tests {
+    use super::RequestRejection;
+
+    #[test]
+    fn payload_not_valid_utf8_is_distinct_from_percent_encoded_uri() {
+        let err = std::str::from_utf8(&[0xFF]).unwrap_err();
+        let payload_rejection = RequestRejection::PayloadNotValidUtf8(err);
+        let uri_rejection = RequestRejection::PercentEncodedUriNotValidUtf8(err);
+        assert!(
+            matches!(payload_rejection, RequestRejection::PayloadNotValidUtf8(_)),
+            "invalid UTF-8 in an `@httpPayload` string body must not be reported as a URI error: {payload_rejection:?}"
+        );
+        assert!(
+            matches!(uri_rejection, RequestRejection::PercentEncodedUriNotValidUtf8(_)),
+            "percent-decoded URI bytes that are not valid UTF-8 must still be reported as a URI error: {uri_rejection:?}"
+        );
+        assert_ne!(payload_rejection.to_string(), uri_rejection.to_string());
+    }
+}

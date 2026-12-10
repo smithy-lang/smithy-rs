@@ -471,7 +471,8 @@ fun deserializePayloadErrorType(
 
     if (codegenContext.model.expectShape(binding.member.target) is StringShape) {
         // The only way deserializing a string can fail is if the HTTP body does not contain valid UTF-8.
-        // TODO(https://github.com/smithy-lang/smithy-rs/issues/3750): we're returning an incorrect `RequestRejection` variant here.
+        // The generated deserializer maps that failure to `RequestRejection::PayloadNotValidUtf8`
+        // (see the `REQUEST` branch of `deserializePayloadBody` in `HttpBindingGenerator`).
         return requestRejection
     }
 

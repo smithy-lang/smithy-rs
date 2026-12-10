@@ -150,6 +150,16 @@ pub enum RequestRejection {
     #[error("request URI cannot be percent decoded into valid UTF-8")]
     PercentEncodedUriNotValidUtf8(#[from] core::str::Utf8Error),
 
+    /// Used when failing to deserialize the HTTP body's bytes into a `String` conforming to
+    /// the modeled input it should represent, because the `@httpPayload`-bound string
+    /// member's body is not valid UTF-8.
+    /// Unlike `PercentEncodedUriNotValidUtf8`, this error does not carry a `#[from]`
+    /// conversion from [`core::str::Utf8Error`]: a single error type cannot have two
+    /// `From<Utf8Error>` implementations, so generated code must map the error explicitly
+    /// (see https://github.com/smithy-lang/smithy-rs/issues/3750).
+    #[error("request body cannot be decoded into valid UTF-8: {0}")]
+    PayloadNotValidUtf8(core::str::Utf8Error),
+
     /// Used when failing to deserialize strings from a URL query string and from URI path labels
     /// into an [`aws_smithy_types::DateTime`].
     #[error("error parsing timestamp from request URI: {0}")]
@@ -217,3 +227,28 @@ convert_to_request_rejection!(hyper::Error, BufferHttpBodyBytes);
 // Useful in general, but it also required in order to accept Lambda HTTP requests using
 // `Router<lambda_http::Body>` since `lambda_http::Error` is a type alias for `Box<dyn Error + ..>`.
 convert_to_request_rejection!(Box<dyn std::error::Error + Send + Sync + 'static>, BufferHttpBodyBytes);
+
+#[cfg(test)]
+mod tests {
+    use super::RequestRejection;
+
+    #[test]
+    fn payload_not_valid_utf8_is_distinct_from_percent_encoded_uri() {
+        let err = std::str::from_utf8(&[0xFF]).unwrap_err();
+        let payload_rejection = RequestRejection::PayloadNotValidUtf8(err);
+        let uri_rejection = RequestRejection::PercentEncodedUriNotValidUtf8(err);
+        assert!(
+            matches!(payload_rejection, RequestRejection::PayloadNotValidUtf8(_)),
+            "invalid UTF-8 in an `@httpPayload` string body must not be reported as a URI error: {payload_rejection:?}"
+        );
+        assert!(
+            matches!(uri_rejection, RequestRejection::PercentEncodedUriNotValidUtf8(_)),
+            "percent-decoded URI bytes that are not valid UTF-8 must still be reported as a URI error: {uri_rejection:?}"
+        );
+        assert_ne!(payload_rejection.to_string(), uri_rejection.to_string());
+        assert!(
+            payload_rejection.to_string().contains("request body"),
+            "payload rejection message should mention the request body: {payload_rejection}"
+        );
+    }
+}
