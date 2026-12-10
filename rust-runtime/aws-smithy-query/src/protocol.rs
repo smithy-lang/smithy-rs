@@ -227,9 +227,10 @@ fn xml_codec() -> XmlCodec {
 ///   <ResponseMetadata>...</ResponseMetadata>
 /// </OperationNameResponse>
 /// ```
-/// Both wrapper names are operation-specific. Requiring the exact pair keeps
-/// schema-based deserialization aligned with the legacy generated parser and
+/// Both wrapper names are operation-specific. Requiring the exact pair
 /// prevents an unrelated document from being accepted as a successful output.
+/// Elements before the result, such as a `<ResponseMetadata>` sent first, are
+/// skipped.
 fn strip_aws_query_envelope<'a>(xml: &'a str, operation_name: &str) -> Result<&'a str, SerdeError> {
     let response_name = format!("{operation_name}Response");
     let result_name = format!("{operation_name}Result");
@@ -494,6 +495,51 @@ mod tests {
         );
     }
 
+    /// Some services, and S3-compatible STS endpoints, send `<ResponseMetadata>` before the
+    /// result. The result is found wherever it sits among the envelope's children.
+    /// See https://github.com/smithy-lang/smithy-rs/issues/5051.
+    #[test]
+    fn strip_envelope_finds_result_in_either_order() {
+        for xml in [
+            "<GetUserResponse><GetUserResult><Name>Alice</Name></GetUserResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></GetUserResponse>",
+            "<GetUserResponse><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata><GetUserResult><Name>Alice</Name></GetUserResult></GetUserResponse>",
+        ] {
+            assert_eq!(
+                strip_aws_query_envelope(xml, "GetUser").unwrap(),
+                "<GetUserResult><Name>Alice</Name></GetUserResult>",
+                "{xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn deserialize_response_skips_response_metadata_before_result() {
+        let xml = "<GetUserResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\">\
+                   <ResponseMetadata><RequestId>r</RequestId></ResponseMetadata>\
+                   <GetUserResult><Name>Alice</Name></GetUserResult>\
+                   </GetUserResponse>";
+        let response = Response::new(200u16.try_into().unwrap(), SdkBody::from(xml));
+
+        static NAME: Schema<'static> =
+            Schema::new_member(shape_id!("t", "S"), ShapeType::String, "Name", 0);
+        static OUTPUT: Schema<'static> =
+            Schema::new_struct(shape_id!("t", "S"), ShapeType::Structure, &[&NAME]);
+
+        let cfg = cfg_with_metadata();
+        let mut name = None;
+        AwsQueryProtocol::new()
+            .deserialize_response(&response, &OUTPUT, &cfg)
+            .unwrap()
+            .read_struct(&OUTPUT, &mut |member, d| {
+                if member.member_name() == Some("Name") {
+                    name = Some(d.read_string(member)?);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(name.as_deref(), Some("Alice"));
+    }
+
     #[test]
     fn strip_envelope_rejects_error_element() {
         let xml = "<ErrorResponse><Error><Code>Boom</Code></Error></ErrorResponse>";
@@ -514,7 +560,7 @@ mod tests {
             "<ErrorResponse><Error><Code>Boom</Code></Error></ErrorResponse>",
             "<Other><GetUserResult><Name>Alice</Name></GetUserResult></Other>",
             "<GetUserResponse><OtherResult><Name>Alice</Name></OtherResult></GetUserResponse>",
-            "<GetUserResponse><ResponseMetadata/><GetUserResult><Name>Alice</Name></GetUserResult></GetUserResponse>",
+            "<GetUserResponse><ResponseMetadata/></GetUserResponse>",
         ] {
             let response = Response::new(200u16.try_into().unwrap(), SdkBody::from(xml));
             assert!(
