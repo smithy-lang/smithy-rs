@@ -88,12 +88,9 @@ class OperationRuntimePluginGenerator(
                 }
 
                 fn build_runtime_components() -> #{RuntimeComponentsBuilder} {
-                    ##[allow(unused_mut)]
-                    let mut rcb = #{RuntimeComponentsBuilder}::new($layerName)
-                            #{interceptors}
-                            #{retry_classifiers};
-
-                    rcb
+                    #{RuntimeComponentsBuilder}::new($layerName)
+                        #{interceptors}
+                        #{retry_classifiers}
                 }
             }
 
