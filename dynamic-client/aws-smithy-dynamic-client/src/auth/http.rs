@@ -89,7 +89,7 @@ mod tests {
             seen.lock()
                 .unwrap()
                 .push((request.uri().to_string(), authorization));
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()

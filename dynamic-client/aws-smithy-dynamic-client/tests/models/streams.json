@@ -1,0 +1,281 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "example.streams#Objects": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "example.streams#DeleteObject"
+                },
+                {
+                    "target": "example.streams#GetObject"
+                },
+                {
+                    "target": "example.streams#PublishEvents"
+                },
+                {
+                    "target": "example.streams#PutImage"
+                },
+                {
+                    "target": "example.streams#PutObject"
+                }
+            ],
+            "traits": {
+                "aws.protocols#restJson1": {}
+            }
+        },
+        "example.streams#PutObject": {
+            "type": "operation",
+            "input": {
+                "target": "example.streams#PutObjectInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "PUT",
+                    "uri": "/objects/{key}",
+                    "code": 200
+                }
+            }
+        },
+        "example.streams#PutObjectInput": {
+            "type": "structure",
+            "members": {
+                "key": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                },
+                "contentType": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#httpHeader": "Content-Type"
+                    }
+                },
+                "contentLength": {
+                    "target": "smithy.api#Long",
+                    "traits": {
+                        "smithy.api#httpHeader": "Content-Length"
+                    }
+                },
+                "body": {
+                    "target": "example.streams#Body",
+                    "traits": {
+                        "smithy.api#httpPayload": {},
+                        "smithy.api#default": ""
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.streams#PutImage": {
+            "type": "operation",
+            "input": {
+                "target": "example.streams#PutImageInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "PUT",
+                    "uri": "/images/{key}",
+                    "code": 200
+                }
+            }
+        },
+        "example.streams#PutImageInput": {
+            "type": "structure",
+            "members": {
+                "key": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                },
+                "image": {
+                    "target": "example.streams#Image",
+                    "traits": {
+                        "smithy.api#httpPayload": {},
+                        "smithy.api#default": ""
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.streams#GetObject": {
+            "type": "operation",
+            "input": {
+                "target": "example.streams#GetObjectInput"
+            },
+            "output": {
+                "target": "example.streams#GetObjectOutput"
+            },
+            "errors": [
+                {
+                    "target": "example.streams#NoSuchKey"
+                }
+            ],
+            "traits": {
+                "smithy.api#http": {
+                    "method": "GET",
+                    "uri": "/objects/{key}",
+                    "code": 200
+                },
+                "smithy.api#readonly": {}
+            }
+        },
+        "example.streams#GetObjectInput": {
+            "type": "structure",
+            "members": {
+                "key": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.streams#GetObjectOutput": {
+            "type": "structure",
+            "members": {
+                "contentType": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#httpHeader": "Content-Type"
+                    }
+                },
+                "body": {
+                    "target": "example.streams#Body",
+                    "traits": {
+                        "smithy.api#httpPayload": {},
+                        "smithy.api#required": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "example.streams#NoSuchKey": {
+            "type": "structure",
+            "members": {
+                "message": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#error": "client",
+                "smithy.api#httpError": 404
+            }
+        },
+        "example.streams#DeleteObject": {
+            "type": "operation",
+            "input": {
+                "target": "example.streams#DeleteObjectInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "DELETE",
+                    "uri": "/objects/{key}",
+                    "code": 200
+                },
+                "smithy.api#idempotent": {}
+            }
+        },
+        "example.streams#DeleteObjectInput": {
+            "type": "structure",
+            "members": {
+                "key": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.streams#PublishEvents": {
+            "type": "operation",
+            "input": {
+                "target": "example.streams#PublishEventsInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "POST",
+                    "uri": "/events",
+                    "code": 200
+                }
+            }
+        },
+        "example.streams#PublishEventsInput": {
+            "type": "structure",
+            "members": {
+                "events": {
+                    "target": "example.streams#Events",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.streams#Events": {
+            "type": "union",
+            "members": {
+                "note": {
+                    "target": "example.streams#Note"
+                }
+            },
+            "traits": {
+                "smithy.api#streaming": {}
+            }
+        },
+        "example.streams#Note": {
+            "type": "structure",
+            "members": {
+                "text": {
+                    "target": "smithy.api#String"
+                }
+            }
+        },
+        "example.streams#Body": {
+            "type": "blob",
+            "traits": {
+                "smithy.api#streaming": {}
+            }
+        },
+        "example.streams#Image": {
+            "type": "blob",
+            "traits": {
+                "smithy.api#streaming": {},
+                "smithy.api#mediaType": "image/png"
+            }
+        }
+    }
+}

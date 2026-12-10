@@ -7,25 +7,30 @@
 
 use crate::config;
 use crate::error::{DynamicOperationError, OperationNotFound};
-use crate::serde::check_input;
+use crate::serde::{check_input, event_stream, streaming_blob};
 use crate::DynamicClient;
+use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime::client::orchestrator::invoke;
 use aws_smithy_runtime_api::client::interceptors::context::Input;
 use aws_smithy_runtime_api::client::orchestrator::HttpResponse;
 use aws_smithy_runtime_api::client::result::SdkError;
 use aws_smithy_schema::serde::SerializableStruct;
+use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::DocumentV2;
 pub(crate) use plugin::operation_plugin;
 use plugin::per_call_plugins;
 use std::fmt;
 use tracing::Instrument;
 
+mod events;
 mod input;
 mod output;
 mod plugin;
 
+pub use events::{EventReceiver, EventSender};
 pub use input::DynamicInput;
 pub use output::DynamicOutput;
+pub(crate) use output::OutputStream;
 
 /// The result of one call.
 pub type CallResult = Result<DynamicOutput, SdkError<DynamicOperationError, HttpResponse>>;
@@ -43,6 +48,8 @@ pub struct CallBuilder {
     // The index of the operation in the client's operations.
     operation: Result<usize, OperationNotFound>,
     input: DocumentV2,
+    payload: Option<ByteStream>,
+    events: Option<EventSender>,
     config_override: Option<config::Builder>,
 }
 
@@ -52,6 +59,8 @@ impl CallBuilder {
             client,
             operation,
             input: DocumentV2::Object(Default::default()),
+            payload: None,
+            events: None,
             config_override: None,
         }
     }
@@ -62,6 +71,37 @@ impl CallBuilder {
     /// [`DynamicInput`].
     pub fn input(mut self, input: impl Into<DocumentV2>) -> Self {
         self.input = input.into();
+        self
+    }
+
+    /// Sets the payload of an operation with a `@streaming` blob input member, such as the body
+    /// of an upload.
+    ///
+    /// The payload streams as the request body. The request gets `Content-Length` when the
+    /// payload's length is known. The request gets `Content-Type` from the blob's `@mediaType`,
+    /// or `application/octet-stream` for a blob without one. A header-bound input member wins
+    /// over either default. Without a payload, the call sends an empty body.
+    ///
+    /// A retry resends a cloneable payload, such as a payload from memory or a file. A call with
+    /// a one-shot stream makes one attempt.
+    ///
+    /// A call with a payload to an operation without a `@streaming` blob input member fails when
+    /// it is sent, as an `SdkError::ConstructionFailure`, and sends no request.
+    pub fn payload(mut self, payload: impl Into<ByteStream>) -> Self {
+        self.payload = Some(payload.into());
+        self
+    }
+
+    /// Sets the events of an operation with a `@streaming` union input member.
+    ///
+    /// The events stream as the request body. Each event is a [`DocumentV2`] object with one
+    /// key, the name of the event's member in the event stream union. A call with events to an
+    /// operation without an input event stream fails at `send()` with
+    /// `SdkError::ConstructionFailure`, before it sends a request.
+    ///
+    /// A call to an operation with an input event stream must set events.
+    pub fn events(mut self, events: EventSender) -> Self {
+        self.events = Some(events);
         self
     }
 
@@ -86,11 +126,33 @@ impl CallBuilder {
         let index = self.operation.map_err(SdkError::construction_failure)?;
         let client = self.client;
         let operation = &client.operations[index];
-        let input = DynamicInput::new(self.input, client.schemas.clone(), operation.clone());
+        let input = DynamicInput::new(
+            self.input,
+            self.payload,
+            self.events,
+            client.schemas.clone(),
+            operation.clone(),
+        );
         // The input is checked before any interceptor runs, so every interceptor sees an input
         // that matches the input schema.
         check_input(&client.schemas, input.schema(), input.members())
             .map_err(SdkError::construction_failure)?;
+        if input.has_payload() && streaming_blob(input.schema()).is_none() {
+            return Err(SdkError::construction_failure(UnexpectedPayload(
+                operation.clone(),
+            )));
+        }
+        let has_event_stream = event_stream(input.schema()).is_some();
+        if input.has_events() && !has_event_stream {
+            return Err(SdkError::construction_failure(UnexpectedEvents(
+                operation.clone(),
+            )));
+        }
+        if !input.has_events() && has_event_stream {
+            return Err(SdkError::construction_failure(MissingEvents(
+                operation.clone(),
+            )));
+        }
         let mut runtime_plugins = client
             .runtime_plugins
             .clone()
@@ -120,9 +182,11 @@ impl CallBuilder {
                         .expect("the call's deserializer returns a `DynamicOperationError`")
                 })
             })?;
-        Ok(output
+        let mut output = output
             .downcast::<DynamicOutput>()
-            .expect("the call's deserializer returns a `DynamicOutput`"))
+            .expect("the call's deserializer returns a `DynamicOutput`");
+        output.read_initial_response().await?;
+        Ok(output)
     }
 }
 
@@ -138,6 +202,56 @@ impl fmt::Debug for CallBuilder {
             .finish_non_exhaustive()
     }
 }
+
+// The error of a call with a payload to an operation without a `@streaming` blob input member.
+#[derive(Debug)]
+struct UnexpectedPayload(ShapeId);
+
+impl fmt::Display for UnexpectedPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the call has a payload, but operation `{}` has no `@streaming` blob input member",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnexpectedPayload {}
+
+// This error means a call has events for an operation without a `@streaming` union input
+// member.
+#[derive(Debug)]
+struct UnexpectedEvents(ShapeId);
+
+impl fmt::Display for UnexpectedEvents {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the call has events, but operation `{}` has no input event stream",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnexpectedEvents {}
+
+// This error means a call has no events for an operation with a `@streaming` union input
+// member.
+#[derive(Debug)]
+struct MissingEvents(ShapeId);
+
+impl fmt::Display for MissingEvents {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "operation `{}` has an input event stream, but the call has no events",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for MissingEvents {}
 
 #[cfg(test)]
 mod tests;

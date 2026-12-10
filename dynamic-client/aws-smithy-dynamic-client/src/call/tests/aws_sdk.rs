@@ -25,8 +25,8 @@ use std::time::UNIX_EPOCH;
 fn headers_client(
     service: &str,
     config: crate::config::Builder,
-    respond: fn(usize) -> http_1x::Response<SdkBody>,
-) -> (DynamicClient, Arc<Mutex<Vec<http_1x::HeaderMap>>>) {
+    respond: fn(usize) -> http::Response<SdkBody>,
+) -> (DynamicClient, Arc<Mutex<Vec<http::HeaderMap>>>) {
     let headers = Arc::new(Mutex::new(Vec::new()));
     let seen = headers.clone();
     let http_client = infallible_client_fn(move |request| {
@@ -51,15 +51,15 @@ fn headers_client(
     (client, headers)
 }
 
-fn ok(_: usize) -> http_1x::Response<SdkBody> {
-    http_1x::Response::builder()
+fn ok(_: usize) -> http::Response<SdkBody> {
+    http::Response::builder()
         .status(200)
         .body(SdkBody::from("{}"))
         .unwrap()
 }
 
 // Returns the `name` header of each request in `headers`.
-fn header(headers: &Mutex<Vec<http_1x::HeaderMap>>, name: &str) -> Vec<Option<String>> {
+fn header(headers: &Mutex<Vec<http::HeaderMap>>, name: &str) -> Vec<Option<String>> {
     headers
         .lock()
         .unwrap()
@@ -241,9 +241,9 @@ async fn the_invocation_id_comes_from_the_invocation_id_generator() {
 #[cfg(feature = "aws")]
 #[tokio::test]
 async fn the_request_info_header_counts_the_attempts() {
-    fn unavailable_once(attempt: usize) -> http_1x::Response<SdkBody> {
+    fn unavailable_once(attempt: usize) -> http::Response<SdkBody> {
         match attempt {
-            0 => http_1x::Response::builder()
+            0 => http::Response::builder()
                 .status(503)
                 .body(SdkBody::from("{}"))
                 .unwrap(),
@@ -274,9 +274,9 @@ async fn the_request_info_header_counts_the_attempts() {
 #[cfg(feature = "aws")]
 #[tokio::test]
 async fn a_clock_skew_error_is_retried() {
-    fn skewed_once(attempt: usize) -> http_1x::Response<SdkBody> {
+    fn skewed_once(attempt: usize) -> http::Response<SdkBody> {
         match attempt {
-            0 => http_1x::Response::builder()
+            0 => http::Response::builder()
                 .status(400)
                 .header("date", "Thu, 01 Jan 2015 00:00:00 GMT")
                 .body(SdkBody::from(r#"{"__type":"RequestTimeTooSkewed"}"#))

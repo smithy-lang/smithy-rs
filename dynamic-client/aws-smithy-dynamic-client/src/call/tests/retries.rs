@@ -26,7 +26,7 @@ async fn a_retryable_error_is_retried() {
             1 => (400, r#"{"__type":"SprocketBusy"}"#),
             _ => (200, r#"{"id":"1"}"#),
         };
-        http_1x::Response::builder()
+        http::Response::builder()
             .status(status)
             .body(SdkBody::from(body))
             .unwrap()
@@ -69,7 +69,7 @@ fn failing_client(
     let counter = attempts.clone();
     let http_client = infallible_client_fn(move |_| {
         *counter.lock().unwrap() += 1;
-        http_1x::Response::builder()
+        http::Response::builder()
             .status(status)
             .body(SdkBody::from(body))
             .unwrap()
