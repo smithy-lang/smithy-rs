@@ -17,4 +17,5 @@
 //! Types shared by the Smithy dynamic client and the plugins that customize it.
 
 pub mod config_key;
+pub mod customization;
 pub mod endpoint;

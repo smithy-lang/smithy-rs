@@ -6,6 +6,7 @@
 //! Configuration for a dynamic client.
 
 pub use aws_smithy_dynamic_client_api::config_key::{Applies, ConfigKey, EndpointBuiltIn};
+pub use aws_smithy_dynamic_client_api::customization::ClaimedCustomization;
 pub use aws_smithy_dynamic_client_api::endpoint::{
     EndpointParam, EndpointParamValue, EndpointParams, ParamValue,
 };
