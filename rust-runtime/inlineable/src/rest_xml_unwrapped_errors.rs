@@ -9,6 +9,12 @@
 use aws_smithy_types::error::metadata::{Builder as ErrorMetadataBuilder, ErrorMetadata};
 use aws_smithy_xml::decode::{try_data, Document, ScopedDecoder, XmlDecodeError};
 
+/// Returns whether the body's root element is `<Error>`.
+///
+/// S3 can return an error document with HTTP 200, so generated S3 deserializers call this on
+/// every response, including large successful ones. Read only the root start tag: the
+/// `ScopedDecoder` returned by `Document::root_element()` reads the rest of the document
+/// when it is dropped.
 #[allow(unused)]
 pub fn body_is_error(body: &[u8]) -> Result<bool, XmlDecodeError> {
     let mut doc = Document::try_from(body)?;
