@@ -601,6 +601,11 @@ mod tests {
         }
 
         #[test]
+        fn test_get_header_value_tab() {
+            run_test_suite_v4a("get-header-value-tab");
+        }
+
+        #[test]
         fn test_get_header_value_trim() {
             run_test_suite_v4a("get-header-value-trim");
         }
@@ -992,6 +997,52 @@ mod tests {
         assert_req_eq!(http: expected, signed);
     }
 
+    // A tab in a signed header value is canonicalized like a space, so a Content-Type of
+    // "text/plain;\tcharset=utf-8" signs the same as "text/plain; charset=utf-8". The expected
+    // value is the SigV4 signature of this PUT with the space value, the signing suite's example
+    // credentials, us-east-1, s3 and 20150830T123600Z, computed independently of this crate.
+    #[test]
+    fn test_sign_headers_tab_is_canonicalized_like_a_space() {
+        let identity = &Credentials::new(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
+            None,
+            "test",
+        )
+        .into();
+        let params = v4::SigningParams {
+            identity,
+            region: "us-east-1",
+            name: "s3",
+            time: parse_date_time("20150830T123600Z").unwrap(),
+            settings: SigningSettings::default(),
+        }
+        .into();
+
+        for content_type in ["text/plain; charset=utf-8", "text/plain;\tcharset=utf-8"] {
+            let req = SignableRequest::new(
+                "PUT",
+                "https://examplebucket.s3.us-east-1.amazonaws.com/sigv4-tab.txt",
+                [
+                    ("content-type", content_type),
+                    (
+                        "x-amz-content-sha256",
+                        "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+                    ),
+                ]
+                .into_iter(),
+                SignableBody::Bytes(b"hello\n"),
+            )
+            .unwrap();
+            let out = sign(req, &params).unwrap();
+            assert_eq!(
+                "99feaa54ba81edabf794fc60e2a5e156e10be9cf89b7c934b205e25bbffe8d01", out.signature,
+                "Content-Type {content_type:?}"
+            );
+        }
+    }
+
     proptest! {
         #[test]
         // Only byte values between 32 and 255 (inclusive) are permitted, excluding byte 127, for
@@ -1157,6 +1208,11 @@ mod tests {
         #[test]
         fn test_get_header_value_order() {
             run_test_suite_v4("get-header-value-order");
+        }
+
+        #[test]
+        fn test_get_header_value_tab() {
+            run_test_suite_v4("get-header-value-tab");
         }
 
         #[test]
