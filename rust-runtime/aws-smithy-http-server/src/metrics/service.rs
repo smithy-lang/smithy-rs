@@ -106,9 +106,12 @@ where
             }
             None => req.map(RequestBody::new),
         };
+        // Created first, so that a panic in the inner service's `call` is recorded as well.
+        let mut finisher = Finisher::new(state, concurrent_request);
+        let inner = finisher.guard(|| self.inner.call(req));
         MetricsServiceFuture {
-            inner: self.inner.call(req),
-            finisher: Some(Finisher::new(state, concurrent_request)),
+            inner,
+            finisher: Some(finisher),
         }
     }
 }
@@ -133,7 +136,8 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let result = ready!(this.inner.poll(cx));
+        let finisher = this.finisher.as_mut().expect("polled after completion");
+        let result = ready!(finisher.guard(|| this.inner.poll(cx)));
         let finisher = this.finisher.take().expect("polled after completion");
         Poll::Ready(result.map(|mut response| {
             let outcome = Outcome::take_from_response(&mut response);
@@ -819,6 +823,140 @@ mod tests {
         let metrics = seen.lock().unwrap().take().expect("callback received metrics");
         assert!(metrics.outcome().is_none());
         assert!(metrics.http().status_code().is_none());
+    }
+
+    /// An inner service that registers an `on_finish` callback recording into `seen`, then calls
+    /// `respond` to produce its response future. `respond` may panic, to panic in `call`.
+    fn finishing<F, Fut>(
+        seen: &Arc<Mutex<Option<RequestMetrics>>>,
+        respond: F,
+    ) -> impl Service<http::Request<RequestBody>, Response = http::Response<BoxBody>, Error = Infallible, Future = Fut>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<http::Response<BoxBody>, Infallible>>,
+    {
+        let seen = seen.clone();
+        service_fn(move |mut req: http::Request<RequestBody>| {
+            let seen = seen.clone();
+            req.on_finish(move |metrics| *seen.lock().unwrap() = metrics);
+            respond()
+        })
+    }
+
+    fn take(seen: &Arc<Mutex<Option<RequestMetrics>>>) -> RequestMetrics {
+        seen.lock().unwrap().take().expect("callback received metrics")
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_the_handler_is_a_server_error() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = finishing(&seen, || async {
+            panic!("the handler panicked");
+        });
+        let request = MetricsService::new::<TestService>(inner, true).oneshot(http::Request::new(RequestBody::empty()));
+        assert!(tokio::spawn(request).await.unwrap_err().is_panic());
+
+        let metrics = take(&seen);
+        assert_eq!(metrics.outcome().map(Outcome::summary), Some(("server", "internal")));
+        assert!(metrics.http().status_code().is_none(), "no response was produced");
+    }
+
+    #[test]
+    fn a_panic_in_the_inner_services_call_is_a_server_error() {
+        let seen = Arc::new(Mutex::new(None));
+        let mut svc = MetricsService::new::<TestService>(
+            finishing(
+                &seen,
+                || -> futures_util::future::Ready<Result<http::Response<BoxBody>, Infallible>> {
+                    panic!("call panicked")
+                },
+            ),
+            true,
+        );
+        let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            svc.call(http::Request::new(RequestBody::empty()))
+        }));
+        assert!(call.is_err());
+
+        let metrics = take(&seen);
+        assert_eq!(metrics.outcome().map(Outcome::summary), Some(("server", "internal")));
+    }
+
+    #[test]
+    fn a_caught_panic_in_the_handler_is_a_server_error() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = finishing(&seen, || async {
+            panic!("the handler panicked");
+        });
+        let mut future =
+            Box::pin(MetricsService::new::<TestService>(inner, true).call(http::Request::new(RequestBody::empty())));
+        // As `tower_http::catch_panic` does: the panic is caught, and the future is dropped only
+        // after the panic has finished unwinding.
+        let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            future.as_mut().poll(&mut Context::from_waker(std::task::Waker::noop()))
+        }));
+        assert!(poll.is_err());
+        assert!(seen.lock().unwrap().is_none(), "the request has not finished");
+        drop(future);
+
+        let metrics = take(&seen);
+        assert_eq!(metrics.outcome().map(Outcome::summary), Some(("server", "internal")));
+    }
+
+    /// A response body that sends one frame, then panics.
+    struct PanicsAfterOneFrame(bool);
+
+    impl http_body::Body for PanicsAfterOneFrame {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            if std::mem::replace(&mut self.0, true) {
+                panic!("the response body panicked");
+            }
+            Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"ab")))))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_the_response_body_overrides_the_responses_outcome() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = finishing(&seen, || async {
+            Ok(http::Response::new(boxed(PanicsAfterOneFrame(false))))
+        });
+        let response = MetricsService::new::<TestService>(inner, true)
+            .oneshot(http::Request::new(RequestBody::empty()))
+            .await
+            .unwrap();
+        let send = tokio::spawn(async move { response.into_body().collect().await });
+        assert!(send.await.unwrap_err().is_panic());
+
+        let metrics = take(&seen);
+        assert_eq!(metrics.outcome().map(Outcome::summary), Some(("server", "internal")));
+        assert_eq!(metrics.http().status_code(), Some(http::StatusCode::OK));
+        assert_eq!(metrics.response_body_sent_length(), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_panic_outside_the_service_does_not_change_the_outcome() {
+        let seen = Arc::new(Mutex::new(None));
+        let inner = finishing(&seen, || async {
+            Ok(http::Response::new(boxed(Full::new(Bytes::from_static(b"ab")))))
+        });
+        let response = MetricsService::new::<TestService>(inner, true)
+            .oneshot(http::Request::new(RequestBody::empty()))
+            .await
+            .unwrap();
+        // Middleware around the service panics while it holds the response body, which is dropped
+        // during the unwind.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _body = response.into_body();
+            panic!("middleware outside the service panicked");
+        }));
+        assert!(panicked.is_err());
+
+        let metrics = take(&seen);
+        assert_eq!(metrics.outcome().map(Outcome::summary), Some(("success", "internal")));
     }
 
     /// Serves a request for `uri` through a `MetricsService` around a REST `RoutingService` with

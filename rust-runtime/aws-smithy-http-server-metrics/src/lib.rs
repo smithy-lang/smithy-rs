@@ -181,7 +181,7 @@
 //! | `smithy_server_success` | Whether the request succeeded |
 //! | `smithy_server_client_error` | Whether the request failed because of the client |
 //! | `smithy_server_server_error` | Whether the request failed because of the server |
-//! | `smithy_server_internal_server_error` | Whether the request failed because of the server, with a response that wasn't serialized from a modeled error: for example, a response constructed by a layer or HTTP plugin, an extractor rejection, or a failure while streaming the response body (a server error whose [`OutcomeSource`](aws_smithy_http_server::metrics::OutcomeSource) is `Internal`; see below) |
+//! | `smithy_server_internal_server_error` | Whether the request failed because of the server, with a response that wasn't serialized from a modeled error: for example, a response constructed by a layer or HTTP plugin, an extractor rejection, a failure while streaming the response body, or a panic (a server error whose [`OutcomeSource`](aws_smithy_http_server::metrics::OutcomeSource) is `Internal`; see below) |
 //! | `smithy_server_total_time` | Time from when the request reached the Smithy service until its response was fully sent |
 //! | `smithy_server_processing_time` | `smithy_server_total_time`, minus the time spent waiting for the request body to arrive and sending the response |
 //! | `smithy_server_success_processing_time` | `smithy_server_processing_time`, published only for requests that succeeded |
@@ -191,9 +191,12 @@
 //! The body lengths count the body data itself, so they are published even for bodies sent
 //! with chunked transfer encoding, which have no `Content-Length` header.
 //!
-//! `smithy_server_http_status_code`, `smithy_server_success`, `smithy_server_client_error`,
-//! `smithy_server_server_error`, `smithy_server_internal_server_error` and
-//! `smithy_server_response_body_sent_length` are absent if the service produced no response.
+//! `smithy_server_http_status_code` and `smithy_server_response_body_sent_length` are absent if the
+//! service produced no response. `smithy_server_success`, `smithy_server_client_error`,
+//! `smithy_server_server_error` and `smithy_server_internal_server_error` are absent if the
+//! request has no [outcome](aws_smithy_http_server::metrics::RequestMetrics::outcome): usually
+//! because the service produced no response, but a panic that unwinds out of the service is
+//! classified as a server error even though there is no response.
 //! `smithy_server_success_processing_time` is absent unless the request succeeded. Requests are
 //! classified as successes, client errors or server errors as described by
 //! [`Outcome`](aws_smithy_http_server::metrics::Outcome).

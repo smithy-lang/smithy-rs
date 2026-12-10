@@ -373,6 +373,12 @@ pub(crate) struct Finisher {
     concurrent_request: Option<ConcurrentRequestGuard>,
     /// Response body bytes sent so far.
     response_body_sent_length: u64,
+    /// Whether a call [guarded](Self::guard) by this finisher is in progress. If the finisher is
+    /// dropped while one is, the call panicked.
+    in_guarded_call: bool,
+    /// Whether a guarded call panicked, even if the panic was caught and the inner service or body
+    /// was called again.
+    guarded_call_panicked: bool,
 }
 
 impl Finisher {
@@ -382,7 +388,35 @@ impl Finisher {
             state: Some(state),
             concurrent_request,
             response_body_sent_length: 0,
+            in_guarded_call: false,
+            guarded_call_panicked: false,
         }
+    }
+
+    /// Runs `call`, a call into the inner service or the inner response body. If it panics, the
+    /// request's outcome is recorded as [`Outcome::panic`] when this finisher is dropped, whether
+    /// that happens while the panic unwinds or after it has been caught.
+    pub(crate) fn guard<T>(&mut self, call: impl FnOnce() -> T) -> T {
+        // Checking `std::thread::panicking()` when the finisher is dropped would be simpler, but it
+        // only tells whether the thread is unwinding at that moment, not whether this request's
+        // service or body panicked:
+        //
+        // - Middleware surrounding the service may panic while it holds the response body, which
+        //   is then dropped during the unwind. That panic isn't the service's, and the service's
+        //   own outcome should stand.
+        // - Middleware may catch a panic from the service with `catch_unwind` while keeping the
+        //   future or body it was polling, as `tower_http::catch_panic` does, and drop it only
+        //   after the unwind has finished. By then `panicking()` is false.
+        //
+        // Instead, a guarded call that is still in progress when the finisher is dropped, or that
+        // was when the next one started, is one that unwound.
+        //
+        // Still set if a previous guarded call unwound and its panic was caught.
+        self.guarded_call_panicked |= self.in_guarded_call;
+        self.in_guarded_call = true;
+        let result = call();
+        self.in_guarded_call = false;
+        result
     }
 
     pub(crate) fn finish(&mut self) {
@@ -414,6 +448,10 @@ impl Finisher {
 
 impl Drop for Finisher {
     fn drop(&mut self) {
+        if self.in_guarded_call || self.guarded_call_panicked {
+            // A panic takes precedence over the outcome of any response produced before it.
+            self.record_outcome(Outcome::panic());
+        }
         self.finish();
     }
 }

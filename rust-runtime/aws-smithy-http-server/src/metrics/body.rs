@@ -35,7 +35,7 @@ impl<B: Body> Body for MetricsFinalizingBody<B> {
 
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.project();
-        let frame = ready!(this.inner.poll_frame(cx));
+        let frame = ready!(this.finisher.guard(|| this.inner.poll_frame(cx)));
         match &frame {
             None => this.finisher.finish(),
             Some(Err(_)) => {

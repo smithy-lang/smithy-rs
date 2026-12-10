@@ -30,6 +30,12 @@ use crate::extension::RuntimeErrorExtension;
 ///    [`Fault::Server`] and the [`source`] is [`OutcomeSource::Internal`]. This rule takes
 ///    precedence over the other rules. (Network errors between client and server, such as
 ///    unexpected client disconnects during response streaming, do not trigger this rule.)
+/// 4. If a panic unwinds out of the Smithy service or out of its response body, the [`result`] is
+///    an [`Err`] whose [`fault`] is [`Fault::Server`] and the [`source`] is
+///    [`OutcomeSource::Internal`]. This rule takes precedence over the other rules. It applies
+///    whether or not middleware surrounding the Smithy service catches the panic, but not to panics
+///    in that middleware itself. A panic caught inside the Smithy service does not unwind out of
+///    it, so the request is classified by the response the service produces instead.
 ///
 /// [`source`]: Self::source
 /// [`result`]: Self::result
@@ -90,6 +96,7 @@ pub enum OutcomeSource {
     /// - The status code of a response constructed by a [layer], [HTTP plugin], or the Smithy-rs
     ///   server itself.
     /// - A non-network error that occurred while streaming the response body to the client.
+    /// - A panic inside the Smithy service, or in the response body.
     ///
     /// [HTTP plugin]: crate::plugin::HttpMarker
     /// [layer]: tower::Layer
@@ -112,6 +119,15 @@ impl Outcome {
         };
         Self {
             result,
+            source: OutcomeSource::Internal,
+        }
+    }
+
+    /// The outcome of a request that panicked inside the service: in the operation handler, a
+    /// layer or plugin inside the service, or the response body.
+    pub(crate) fn panic() -> Self {
+        Self {
+            result: Err(ErrorOutcome { fault: Fault::Server }),
             source: OutcomeSource::Internal,
         }
     }

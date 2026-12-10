@@ -275,12 +275,17 @@ impl RequestMetrics {
     /// - The client disconnects before a response was produced.
     /// - The server is [gracefully shut down] and the [graceful shutdown timeout] expires while a
     ///   request is in flight.
-    /// - An uncaught panic unwinds through [MetricsServiceFuture].
     /// - Custom middleware surrounding the Smithy service drops [MetricsServiceFuture] before it
     ///   yields a response. (For example, a bespoke implementation of graceful shutdown.)
     /// - [MetricsService] has been manually wrapped around a custom non-Smithy [Tower service] that
     ///   returns `Err`. (Smithy services cannot return `Err` because their error type is
     ///   [Infallible].)
+    ///
+    /// A panic that unwinds out of the Smithy service or out of its response body is classified as
+    /// a server error (see [Outcome]), whether or not middleware surrounding the service catches
+    /// it. A panic caught inside the service is classified by the response the service produces
+    /// instead. If the process is built with `panic = "abort"`, no metrics are produced for the
+    /// request at all.
     ///
     /// [gracefully shut down]: crate::serve::Serve::with_graceful_shutdown
     /// [graceful shutdown timeout]: crate::serve::ServeWithGracefulShutdown::with_shutdown_timeout
