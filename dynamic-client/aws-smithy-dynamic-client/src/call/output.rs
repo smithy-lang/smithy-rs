@@ -4,7 +4,13 @@
  */
 
 use super::EventReceiver;
+use crate::error::DynamicOperationError;
+use aws_smithy_runtime_api::client::orchestrator::HttpResponse;
+use aws_smithy_runtime_api::client::result::SdkError;
+use aws_smithy_runtime_api::http::StatusCode;
+use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::ByteStream;
+use aws_smithy_types::event_stream::RawMessage;
 use aws_smithy_types::DocumentV2;
 use std::fmt;
 
@@ -24,6 +30,27 @@ pub(crate) enum OutputStream {
 impl DynamicOutput {
     pub(crate) fn new(members: DocumentV2, stream: Option<OutputStream>) -> Self {
         Self { members, stream }
+    }
+
+    // Reads an RPC operation's `initial-response` message and merges its members into the output.
+    pub(crate) async fn read_initial_response(
+        &mut self,
+    ) -> Result<(), SdkError<DynamicOperationError, HttpResponse>> {
+        let Some(OutputStream::Events(events)) = &mut self.stream else {
+            return Ok(());
+        };
+        let Some(members) = events
+            .read_initial_response()
+            .await
+            .map_err(initial_response_error)?
+        else {
+            return Ok(());
+        };
+        let DocumentV2::Object(output) = &mut self.members else {
+            return Ok(());
+        };
+        output.extend(members);
+        Ok(())
     }
 
     /// Returns the output members, as a document object keyed by the Smithy member names of the
@@ -67,6 +94,20 @@ impl DynamicOutput {
             }
         }
     }
+}
+
+// The orchestrator's response is gone once it returns, so an error that `send()` reads after
+// that point carries an empty response with the success status.
+fn initial_response_error(
+    error: SdkError<DynamicOperationError, RawMessage>,
+) -> SdkError<DynamicOperationError, HttpResponse> {
+    SdkError::response_error(
+        error,
+        HttpResponse::new(
+            StatusCode::try_from(200).expect("200 is a valid status code"),
+            SdkBody::empty(),
+        ),
+    )
 }
 
 // The debug output has no output values, because a value can be `@sensitive`.

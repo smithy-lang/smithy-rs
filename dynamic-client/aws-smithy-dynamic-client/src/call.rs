@@ -182,9 +182,11 @@ impl CallBuilder {
                         .expect("the call's deserializer returns a `DynamicOperationError`")
                 })
             })?;
-        Ok(output
+        let mut output = output
             .downcast::<DynamicOutput>()
-            .expect("the call's deserializer returns a `DynamicOutput`"))
+            .expect("the call's deserializer returns a `DynamicOutput`");
+        output.read_initial_response().await?;
+        Ok(output)
     }
 }
 

@@ -4,8 +4,10 @@
  */
 
 use crate::error::DynamicOperationError;
-use aws_smithy_http::event_stream::Receiver;
+use crate::serde::EventUnmarshaller;
+use aws_smithy_http::event_stream::{InitialMessageType, Receiver};
 use aws_smithy_runtime_api::client::result::SdkError;
+use aws_smithy_types::document::DocumentObject;
 use aws_smithy_types::event_stream::RawMessage;
 use aws_smithy_types::DocumentV2;
 use futures_core::Stream;
@@ -127,11 +129,44 @@ where
 /// as one that a newer service sends, is an empty object.
 pub struct EventReceiver {
     inner: Receiver<DocumentV2, DynamicOperationError>,
+    // The `initial-response` reader for an RPC operation. `None` for other protocols.
+    initial_response: Option<EventUnmarshaller>,
 }
 
 impl EventReceiver {
-    pub(crate) fn new(inner: Receiver<DocumentV2, DynamicOperationError>) -> Self {
-        Self { inner }
+    pub(crate) fn new(
+        inner: Receiver<DocumentV2, DynamicOperationError>,
+        initial_response: Option<EventUnmarshaller>,
+    ) -> Self {
+        Self {
+            inner,
+            initial_response,
+        }
+    }
+
+    // Reads the output members of an RPC operation's `initial-response` message. A first frame that
+    // is an event stays buffered, so `recv` returns it first. Returns `None` when the operation has
+    // no initial response, or when its stream is empty.
+    pub(crate) async fn read_initial_response(
+        &mut self,
+    ) -> Result<Option<DocumentObject>, SdkError<DynamicOperationError, RawMessage>> {
+        let Some(unmarshaller) = &self.initial_response else {
+            return Ok(None);
+        };
+        let Some(message) = self
+            .inner
+            .try_recv_initial(InitialMessageType::Response)
+            .await?
+        else {
+            return Ok(None);
+        };
+        match unmarshaller.read_initial_response(&message) {
+            Ok(members) => Ok(Some(members)),
+            Err(error) => Err(SdkError::response_error(
+                error,
+                RawMessage::Decoded(message),
+            )),
+        }
     }
 
     /// Receives the next event, or `None` when the stream ends.

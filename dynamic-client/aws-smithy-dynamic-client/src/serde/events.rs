@@ -77,6 +77,25 @@ impl EventMarshaller {
         Ok(serializer.finish_boxed())
     }
 
+    // Builds the `initial-request` message of an RPC operation. The message carries the
+    // non-streaming input members.
+    pub(crate) fn initial_request(&self, input: &DocumentV2) -> Result<Message, Error> {
+        let input_schema = self
+            .schemas
+            .operation(&self.operation)
+            .expect("the client found the operation")
+            .input();
+        let payload = self.serialize_payload(input_schema, input)?;
+        let mut headers = vec![
+            string_header(":message-type", "event"),
+            string_header(":event-type", "initial-request"),
+        ];
+        if let Some(media_type) = self.protocol.event_stream_media_type() {
+            headers.push(string_header(":content-type", media_type));
+        }
+        Ok(Message::new_from_parts(headers, payload))
+    }
+
     fn payload(
         &self,
         headers: &mut Vec<Header>,
@@ -272,7 +291,7 @@ const XML_ERROR_ENVELOPES: &[&str] = &[
 
 // Reads each message of an operation's output event stream, by the event stream union of the
 // output schema. An event becomes a document object with one key, the name of the union member.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct EventUnmarshaller {
     schemas: Arc<RuntimeSchemaSet>,
     operation: ShapeId,
@@ -375,6 +394,30 @@ impl EventUnmarshaller {
             .map_err(|error| Error::unmarshalling(error.to_string()))
     }
 
+    // Reads the output members of an `initial-response` message of an RPC protocol.
+    pub(crate) fn read_initial_response(&self, message: &Message) -> Result<DocumentObject, Error> {
+        let output = self
+            .schemas
+            .operation(&self.operation)
+            .expect("the client found the operation")
+            .output();
+        // An output with only the event stream member has no initial-response members. The
+        // service can still send the frame, and an unexpected initial message must not fail.
+        if !output.members().iter().any(|member| !member.streaming()) {
+            return Ok(DocumentObject::new());
+        }
+        let codec = self
+            .protocol
+            .payload_codec()
+            .ok_or_else(|| Error::unmarshalling("the protocol has no payload codec"))?;
+        let mut deserializer = codec.create_deserializer(message.payload());
+        // The event stream member has no value in an initial-response.
+        read_members_filtered(&self.schemas, output, &mut *deserializer, |member| {
+            member.streaming()
+        })
+        .map_err(|error| Error::unmarshalling(error.to_string()))
+    }
+
     // Reads the `@eventPayload` member `member`. A blob payload needs the content type
     // `application/octet-stream`, and a string payload needs `text/plain`.
     fn read_payload(
@@ -473,9 +516,6 @@ impl UnmarshallMessage for EventUnmarshaller {
                 else {
                     // An event that the model doesn't have is an empty object, the same as an
                     // unknown union member of an output. A newer service can send such an event.
-                    // TODO(dynamic-client): Read the `initial-response` message of an RPC
-                    // protocol into the output members. Until then, the message is an unknown
-                    // event.
                     return Ok(UnmarshalledMessage::Event(DocumentV2::Object(
                         DocumentObject::new(),
                     )));

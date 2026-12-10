@@ -49,6 +49,44 @@
                 }
             }
         },
+        "smithy.example#SignedRpcEvents": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#PublishRpc"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gizmo"
+                }
+            }
+        },
+        "smithy.example#PublishRpc": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#PublishRpcInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            }
+        },
+        "smithy.example#PublishRpcInput": {
+            "type": "structure",
+            "members": {
+                "topic": {
+                    "target": "smithy.api#String"
+                },
+                "events": {
+                    "target": "smithy.example#EventStream"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
         "smithy.example#Publish": {
             "type": "operation",
             "input": {

@@ -12,7 +12,9 @@ mod events;
 use crate::call::{DynamicInput, DynamicOutput, EventReceiver, OutputStream};
 use aws_smithy_eventstream::error::Error as EventStreamError;
 use aws_smithy_eventstream::frame::{DeferredSigner, MarshallMessage};
-use aws_smithy_http::event_stream::{EventStreamSender, Receiver};
+use aws_smithy_http::event_stream::{
+    EventOrInitial, EventOrInitialMarshaller, EventStreamSender, Receiver,
+};
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -30,8 +32,12 @@ use aws_smithy_types::DocumentV2;
 use document::read_struct;
 pub(crate) use document::{check_input, SerializableDocument};
 use error::read_error;
-use events::{EventMarshaller, EventUnmarshaller};
+use events::EventMarshaller;
+pub(crate) use events::EventUnmarshaller;
+use futures_core::Stream;
+use futures_util::StreamExt;
 use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 
 // Returns the `@streaming` member of an operation's input or output schema: a blob, or the union
@@ -54,6 +60,19 @@ pub(crate) fn event_stream<'a>(schema: &'a Schema<'_>) -> Option<&'a Schema<'a>>
     streaming_member(schema).filter(|member| member.shape_type() == ShapeType::Union)
 }
 
+// The RPC protocols carry the non-stream members of an input or output event stream in an
+// initial message. The other protocols bind those members to the URI, headers, or payload.
+const RPC_PROTOCOLS: &[&str] = &[
+    "aws.protocols#awsJson1_0",
+    "aws.protocols#awsJson1_1",
+    "smithy.protocols#rpcv2Cbor",
+];
+
+// Returns whether `protocol` sends the members of an event stream in an initial message.
+fn is_rpc_protocol(protocol: &SharedClientProtocol) -> bool {
+    RPC_PROTOCOLS.contains(&protocol.protocol_id().as_str())
+}
+
 // Returns the HTTP content type of an input event stream request. awsJson keeps its own protocol
 // content type. The other protocols use the event stream media type.
 fn event_stream_request_content_type(protocol: &SharedClientProtocol) -> &'static str {
@@ -64,9 +83,93 @@ fn event_stream_request_content_type(protocol: &SharedClientProtocol) -> &'stati
     }
 }
 
+// Returns whether an input schema has a member that an RPC initial-request carries. An RPC
+// protocol binds every non-streaming member to the document.
+fn has_initial_request_member(schema: &Schema<'_>) -> bool {
+    schema.members().iter().any(|member| !member.streaming())
+}
+
 // The serializer writes the input through the protocol, by the input's schema.
 #[derive(Debug)]
 pub(crate) struct DocumentSerializer;
+
+impl DocumentSerializer {
+    // Replaces the protocol's body with a streaming blob payload. A header-bound member already
+    // set its header, so the defaults skip that header.
+    fn set_payload_body(
+        request: &mut HttpRequest,
+        payload: Option<ByteStream>,
+        member: &Schema<'_>,
+    ) {
+        *request.body_mut() = payload.unwrap_or_default().into_inner();
+        let length = request.body().content_length();
+        let headers = request.headers_mut();
+        if !headers.contains_key("Content-Type") {
+            let content_type = member
+                .media_type()
+                .map_or("application/octet-stream", |media_type| media_type.value());
+            headers.insert("Content-Type", content_type.to_owned());
+        }
+        if let Some(length) = length {
+            if !headers.contains_key("Content-Length") {
+                headers.insert("Content-Length", length.to_string());
+            }
+        }
+    }
+
+    // Replaces the protocol's body with the framed, signed event stream.
+    fn set_event_stream_body(
+        request: &mut HttpRequest,
+        input: &mut DynamicInput,
+        protocol: &SharedClientProtocol,
+        cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        let events = input
+            .take_events()
+            .expect("send() requires events for an input event stream");
+        let marshaller = EventMarshaller::new(input.schemas(), input.operation(), protocol.clone());
+        let (signer, signer_sender) = DeferredSigner::new();
+        cfg.interceptor_state().store_put(signer_sender);
+        let events = events
+            .into_stream()
+            .map(|event| event.map(EventOrInitial::Event));
+        let events: Pin<
+            Box<dyn Stream<Item = Result<EventOrInitial<DocumentV2>, Infallible>> + Send + Sync>,
+        > = if is_rpc_protocol(protocol) && has_initial_request_member(input.schema()) {
+            // The initial-request comes first, so the service can read the non-stream members
+            // before the first event.
+            let initial = marshaller.initial_request(input.members())?;
+            let initial = futures_util::stream::once(async move {
+                Ok::<_, Infallible>(EventOrInitial::InitialMessage(initial))
+            });
+            Box::pin(initial.chain(events))
+        } else {
+            Box::pin(events)
+        };
+        let sender = EventStreamSender::<EventOrInitial<DocumentV2>, Infallible>::from(events);
+        let body = sender.into_body_stream(
+            EventOrInitialMarshaller::new(marshaller),
+            InfallibleErrorMarshaller,
+            signer,
+        );
+        *request.body_mut() = SdkBody::from_body_1_x(http_body_util::StreamBody::new(body));
+        let headers = request.headers_mut();
+        headers.remove("Content-Length");
+        headers.insert(
+            "Content-Type",
+            event_stream_request_content_type(protocol).to_owned(),
+        );
+        Ok(())
+    }
+
+    // Adds the event stream media type to the `accept` header.
+    fn accept_event_stream(request: &mut HttpRequest) {
+        if let Some(accept) = request.headers().get("accept") {
+            let accept = format!("application/vnd.amazon.eventstream, {accept}");
+            request.headers_mut().insert("accept", accept);
+        }
+    }
+}
 
 impl SerializeRequest for DocumentSerializer {
     fn serialize_input(&self, input: Input, cfg: &mut ConfigBag) -> Result<HttpRequest, BoxError> {
@@ -76,51 +179,19 @@ impl SerializeRequest for DocumentSerializer {
         let payload = input.take_payload();
         let protocol = cfg
             .load::<SharedClientProtocol>()
-            .expect("build() stores the protocol");
+            .expect("build() stores the protocol")
+            .clone();
         // A protocol takes the request path from the model or the config, so the path is empty.
         let mut request = protocol.serialize_request(&input, input.schema(), "", cfg)?;
-        // The payload replaces the body that the protocol wrote. A header-bound member already set
-        // its header, so the defaults below skip that header.
         if let Some(member) = streaming_blob(input.schema()) {
-            *request.body_mut() = payload.unwrap_or_default().into_inner();
-            let length = request.body().content_length();
-            let headers = request.headers_mut();
-            if !headers.contains_key("Content-Type") {
-                let content_type = member
-                    .media_type()
-                    .map_or("application/octet-stream", |media_type| media_type.value());
-                headers.insert("Content-Type", content_type.to_owned());
-            }
-            if let Some(length) = length {
-                if !headers.contains_key("Content-Length") {
-                    headers.insert("Content-Length", length.to_string());
-                }
-            }
+            Self::set_payload_body(&mut request, payload, member);
         }
         if event_stream(input.schema()).is_some() {
-            let events = input
-                .take_events()
-                .expect("send() requires events for an input event stream");
-            let marshaller =
-                EventMarshaller::new(input.schemas(), input.operation(), protocol.clone());
-            let content_type = event_stream_request_content_type(protocol);
-            let (signer, signer_sender) = DeferredSigner::new();
-            cfg.interceptor_state().store_put(signer_sender);
-            // RPC protocols send an `initial-request` message before the event messages. The
-            // marshaller leaves the `initial-request` message out.
-            let sender = EventStreamSender::<DocumentV2, Infallible>::from(events.into_stream());
-            let body = sender.into_body_stream(marshaller, InfallibleErrorMarshaller, signer);
-            *request.body_mut() = SdkBody::from_body_1_x(http_body_util::StreamBody::new(body));
-            let headers = request.headers_mut();
-            headers.remove("Content-Length");
-            headers.insert("Content-Type", content_type.to_owned());
+            Self::set_event_stream_body(&mut request, &mut input, &protocol, cfg)?;
         }
         // A request for an output event stream also accepts event stream messages.
         if event_stream(input.output_schema()).is_some() {
-            if let Some(accept) = request.headers().get("accept") {
-                let accept = format!("application/vnd.amazon.eventstream, {accept}");
-                request.headers_mut().insert("accept", accept);
-            }
+            Self::accept_event_stream(&mut request);
         }
         Ok(request)
     }
@@ -173,6 +244,55 @@ impl DocumentDeserializer {
             .map_err(OrchestratorError::other)?;
         read_struct(&self.schemas, schema, &mut *deserializer).map_err(OrchestratorError::other)
     }
+
+    // Reads a response with an output event stream. The body moves into the receiver first, so
+    // an RPC protocol reads the output members from an empty body, even when the body is in
+    // memory.
+    fn event_stream_output(
+        &self,
+        response: &mut HttpResponse,
+        cfg: &ConfigBag,
+    ) -> Result<DynamicOutput, OrchestratorError<Error>> {
+        let protocol = cfg
+            .load::<SharedClientProtocol>()
+            .expect("build() stores the protocol")
+            .clone();
+        let unmarshaller = EventUnmarshaller::new(
+            self.schemas.clone(),
+            self.operation.clone(),
+            protocol.clone(),
+        );
+        let body = response.take_body();
+        // An RPC protocol reads the output members from an `initial-response` message after the
+        // orchestrator returns.
+        let events = if is_rpc_protocol(&protocol) {
+            EventReceiver::new(
+                Receiver::new(unmarshaller.clone(), body),
+                Some(unmarshaller),
+            )
+        } else {
+            EventReceiver::new(Receiver::new(unmarshaller, body), None)
+        };
+        let members = self.read_members(response, cfg)?;
+        Ok(DynamicOutput::new(
+            members,
+            Some(OutputStream::Events(events)),
+        ))
+    }
+
+    // Reads a response with a `@streaming` blob output member.
+    fn payload_output(
+        &self,
+        response: &mut HttpResponse,
+        cfg: &ConfigBag,
+    ) -> Result<DynamicOutput, OrchestratorError<Error>> {
+        let members = self.read_members(response, cfg)?;
+        let payload = ByteStream::new(response.take_body());
+        Ok(DynamicOutput::new(
+            members,
+            Some(OutputStream::Payload(payload)),
+        ))
+    }
 }
 
 impl DeserializeResponse for DocumentDeserializer {
@@ -191,22 +311,9 @@ impl DeserializeResponse for DocumentDeserializer {
         }
         let schema = self.output_schema();
         let output = if event_stream(schema).is_some() {
-            // The body moves into the receiver first, so an RPC protocol reads the output members
-            // from an empty body, even when the body is in memory.
-            let protocol = cfg
-                .load::<SharedClientProtocol>()
-                .expect("build() stores the protocol")
-                .clone();
-            let unmarshaller =
-                EventUnmarshaller::new(self.schemas.clone(), self.operation.clone(), protocol);
-            let events = EventReceiver::new(Receiver::new(unmarshaller, response.take_body()));
-            self.read_members(response, cfg)
-                .map(|members| DynamicOutput::new(members, Some(OutputStream::Events(events))))
+            self.event_stream_output(response, cfg)
         } else if streaming_blob(schema).is_some() {
-            self.read_members(response, cfg).map(|members| {
-                let payload = ByteStream::new(response.take_body());
-                DynamicOutput::new(members, Some(OutputStream::Payload(payload)))
-            })
+            self.payload_output(response, cfg)
         } else {
             return None;
         };
