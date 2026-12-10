@@ -212,7 +212,11 @@ impl<'a> Iterator for Tokenizer<'a> {
                             let local = &text[name_start..name_end];
                             (Tok::ElementStart { prefix: "", local }, next)
                         }
-                        Step::End => return None,
+                        Step::End => {
+                            // Like `xmlparser`, which skips trailing whitespace before stopping.
+                            *pos = text.len();
+                            return None;
+                        }
                         Step::Unsupported => {
                             self.fall_back();
                             continue;
@@ -273,17 +277,49 @@ mod tests {
         (out, t.fell_back())
     }
 
-    /// `offset()` after each token equals `xmlparser`'s stream position, while on the fast path.
+    /// Byte positions of the non-empty strings in a token, relative to the document.
+    fn positions(doc: &str, t: &Tok<'_>) -> Vec<(usize, usize)> {
+        let base = doc.as_ptr() as usize;
+        let strs: Vec<&str> = match *t {
+            Tok::ElementStart { prefix, local } => vec![prefix, local],
+            Tok::Attribute {
+                prefix,
+                local,
+                value,
+            } => vec![prefix, local, value],
+            Tok::ElementEnd(End::Close { prefix, local }) => vec![prefix, local],
+            Tok::Text(s) => vec![s],
+            _ => vec![],
+        };
+        strs.into_iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| (s.as_ptr() as usize - base, s.len()))
+            .collect()
+    }
+
+    /// After every token, including the final `None`, `offset()` equals `xmlparser`'s stream
+    /// position and every token's strings point at the same bytes. The XML codec relies on both:
+    /// it finds an element's `<` from the address of its name and slices sub-documents with
+    /// `ScopedDecoder::end_offset`.
     fn assert_offsets_agree(doc: &str) {
         let mut fast = Tokenizer::new(doc);
         let mut slow = xmlparser::Tokenizer::from(doc);
-        while let (Some(f), Some(s)) = (fast.next(), slow.next()) {
-            if f.is_err() || s.is_err() {
+        let mut i = 0;
+        loop {
+            let (f, s) = (fast.next(), slow.next().map(|t| t.map(Tok::from)));
+            assert_eq!(f.is_some(), s.is_some(), "token {i} of {doc:?}");
+            if let (Some(Ok(f)), Some(Ok(s))) = (&f, &s) {
+                assert_eq!(positions(doc, f), positions(doc, s), "token {i} of {doc:?}");
+            }
+            assert_eq!(
+                fast.offset(),
+                slow.stream().pos(),
+                "offset after token {i} of {doc:?}"
+            );
+            if f.is_none() {
                 break;
             }
-            // Only the first token of a `<name>` pair is reported by both at the same point
-            // when `xmlparser` has not yet read the tag end; the fast path's second token follows.
-            assert_eq!(fast.offset(), slow.stream().pos(), "document: {doc:?}");
+            i += 1;
         }
     }
 
@@ -293,8 +329,25 @@ mod tests {
             "<?xml version=\"1.0\"?><r><a>t</a><b/><c><d>1</d></c>\n</r>\n",
             "<r><a x=\"1\">t</a><!-- c --></r>",
             "<r>\u{0}</r>",
+            "<r></r>  \r\n\t",
+            "<r><a>t</a>",
+            "<r/>\n",
         ] {
             assert_offsets_agree(doc);
+        }
+    }
+
+    proptest! {
+        // The default 256 cases often miss documents that end with whitespace after the root element.
+        #![proptest_config(ProptestConfig::with_cases(5_000))]
+
+        #[test]
+        fn offsets_agree_with_xmlparser_on_generated_documents(
+            pro in prolog(),
+            body in proptest::collection::vec(piece(), 0..24),
+            epi in epilog(),
+        ) {
+            assert_offsets_agree(&format!("{pro}{}{epi}", body.concat()));
         }
     }
 

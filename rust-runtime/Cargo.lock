@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-xml"
-version = "0.64.2"
+version = "0.64.3"
 dependencies = [
  "aws-smithy-protocol-test",
  "aws-smithy-runtime-api",
