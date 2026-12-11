@@ -91,11 +91,19 @@ object SchemaSerdeAllowlist {
             "com.amazonaws.pi",
             "com.amazonaws.translate",
             // awsQuery phased rollout
-            // Phase 1
             "com.amazonaws.cloudsearch",
+            // Phase 2
+            "com.amazonaws.redshift",
+            "com.amazonaws.elasticbeanstalk",
+            "com.amazonaws.autoscaling",
+            "com.amazonaws.cloudformation",
+            "com.amazonaws.ses",
+            "com.amazonaws.rds",
             // restXml phased rollout
-            // Phase 1
             "com.amazonaws.cloudfront",
+            // Phase 2
+            "com.amazonaws.s3control",
+            "com.amazonaws.route53",
             // Dedicated namespace for tests that must exercise schema-exclusive generation
             // independently of production service and protocol rollout state.
             "smithy.rust.codegen.test.schemaheaders",
