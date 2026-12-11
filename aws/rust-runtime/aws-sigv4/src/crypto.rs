@@ -6,11 +6,13 @@
 //! Internal abstraction over the cryptographic implementations this crate can be built against.
 //!
 //! Covers HMAC-SHA256 and SHA-256 for SigV4, and ECDSA-P256 signing plus the SP 800-108
-//! counter-mode key derivation for SigV4a. Two backends, selected at compile time:
-//! [RustCrypto](https://github.com/RustCrypto) (the default, not FIPS-validated) and
+//! counter-mode key derivation for SigV4a. Three backends, selected at compile time:
+//! [RustCrypto](https://github.com/RustCrypto) (the default, not FIPS-validated),
 //! [aws-lc-rs](https://github.com/aws/aws-lc-rs) (`aws-lc-rs`, or `aws-lc-rs-fips` for the
-//! FIPS 140-3 validated build of AWS-LC). aws-lc-rs wins whenever it is enabled, and
-//! `aws-lc-rs-fips` wins over `aws-lc-rs`.
+//! FIPS 140-3 validated build of AWS-LC), and the system OpenSSL (`openssl`). aws-lc-rs wins
+//! whenever it is enabled and `aws-lc-rs-fips` wins over `aws-lc-rs`, then OpenSSL, then
+//! RustCrypto. OpenSSL covers SigV4 only: selecting it for a `sigv4a` build is a compile-time
+//! error.
 //!
 //! What stays outside: [`crate::sign::v4a::generate_signing_key`] assembles the derivation's
 //! fixed-info string and applies the FIPS 186-5 A.2.2 candidate test to the result with
@@ -20,14 +22,26 @@
 /// Size in bytes of a SHA-256 digest, and so of an HMAC-SHA256 tag.
 pub(crate) const SHA256_OUTPUT_SIZE: usize = 32;
 
-// `--cfg aws_sdk_fips_only` drops the RustCrypto dependencies, so that configuration needs an
-// AWS-LC arm to have any crypto at all. Say so here, so the failure names the fix ahead of the
+// `--cfg aws_sdk_fips_only` drops the RustCrypto dependencies, so that configuration needs another
+// backend to have any crypto at all. Say so here, so the failure names the fix ahead of the
 // unresolved `crypto::` imports it also causes at the call sites.
-#[cfg(all(aws_sdk_fips_only, not(feature = "__aws-lc-rs")))]
+#[cfg(all(
+    aws_sdk_fips_only,
+    not(feature = "__aws-lc-rs"),
+    not(feature = "openssl")
+))]
 compile_error!(
     "aws-sigv4 was built with `--cfg aws_sdk_fips_only`, which removes the RustCrypto backend, but \
-     no AWS-LC backend is enabled. Enable the `aws-lc-rs` or `aws-lc-rs-fips` feature, or drop the \
+     no crypto backend is enabled. Enable `aws-lc-rs`, `aws-lc-rs-fips`, or `openssl`, or drop the \
      cfg."
+);
+
+// Same shape: name the fix ahead of the unresolved `ecdsa_p256_sha256_sign_der` and
+// `kdf_ctr_hmac_sha256` imports that a SigV4a build on this backend also causes.
+#[cfg(all(feature = "openssl", feature = "sigv4a", not(feature = "__aws-lc-rs")))]
+compile_error!(
+    "aws-sigv4's OpenSSL backend does not support SigV4a. Disable `sigv4a`, or enable `aws-lc-rs` \
+     or `aws-lc-rs-fips`, which do support it and take precedence over OpenSSL."
 );
 
 #[cfg(feature = "__aws-lc-rs")]
@@ -35,11 +49,24 @@ mod aws_lc_rs_impl;
 #[cfg(feature = "__aws-lc-rs")]
 pub(crate) use aws_lc_rs_impl::HmacSha256;
 
-// Only the selected backend's module is compiled: the two `HmacSha256` re-exports, and the two
-// `imp` aliases below, would otherwise collide.
-#[cfg(all(not(aws_sdk_fips_only), not(feature = "__aws-lc-rs")))]
+#[cfg(all(not(feature = "__aws-lc-rs"), feature = "openssl"))]
+mod openssl_impl;
+#[cfg(all(not(feature = "__aws-lc-rs"), feature = "openssl"))]
+pub(crate) use openssl_impl::HmacSha256;
+
+// Only the selected backend's module is compiled: the `HmacSha256` re-exports, and the `imp`
+// aliases below, would otherwise collide.
+#[cfg(all(
+    not(aws_sdk_fips_only),
+    not(feature = "__aws-lc-rs"),
+    not(feature = "openssl")
+))]
 mod rustcrypto_impl;
-#[cfg(all(not(aws_sdk_fips_only), not(feature = "__aws-lc-rs")))]
+#[cfg(all(
+    not(aws_sdk_fips_only),
+    not(feature = "__aws-lc-rs"),
+    not(feature = "openssl")
+))]
 pub(crate) use rustcrypto_impl::HmacSha256;
 
 pub(crate) use imp::sha256;
@@ -48,7 +75,13 @@ pub(crate) use imp::{ecdsa_p256_sha256_sign_der, kdf_ctr_hmac_sha256};
 
 #[cfg(feature = "__aws-lc-rs")]
 use aws_lc_rs_impl as imp;
-#[cfg(all(not(aws_sdk_fips_only), not(feature = "__aws-lc-rs")))]
+#[cfg(all(not(feature = "__aws-lc-rs"), feature = "openssl"))]
+use openssl_impl as imp;
+#[cfg(all(
+    not(aws_sdk_fips_only),
+    not(feature = "__aws-lc-rs"),
+    not(feature = "openssl")
+))]
 use rustcrypto_impl as imp;
 
 #[cfg(test)]
@@ -56,7 +89,7 @@ mod tests {
     use super::{sha256, HmacSha256, SHA256_OUTPUT_SIZE};
 
     // Known-answer tests, so whichever backend a build selects is held to the same vectors.
-    // `--all-features` legs cover AWS-LC, `additional-ci` the default backend.
+    // `--all-features` legs cover AWS-LC, while additional-ci covers the other backends.
     const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     // RFC 4231 test case 2: key "Jefe", data "what do ya want for nothing?".
     const RFC4231_TC2_KEY: &[u8] = b"Jefe";
@@ -134,9 +167,10 @@ mod tests {
         );
     }
 
-    // Whenever an aws-lc-rs feature is enabled it must win, even though the RustCrypto crates are
-    // still compiled. The module path of `HmacSha256` is the observable signal, since only the
-    // selected backend's module compiles.
+    // Whenever an aws-lc-rs feature is enabled it must win, and OpenSSL must win over RustCrypto,
+    // even though the crates the losing backends need are still compiled -- which Cargo feature
+    // unification, and `--all-features`, do routinely. The module path of `HmacSha256` is the
+    // observable signal, since only the selected backend's module compiles.
     #[test]
     fn expected_backend_is_selected() {
         let selected = std::any::type_name::<HmacSha256>();
@@ -144,6 +178,11 @@ mod tests {
             assert!(
                 selected.contains("aws_lc_rs_impl"),
                 "expected the aws-lc-rs backend, got {selected}"
+            );
+        } else if cfg!(feature = "openssl") {
+            assert!(
+                selected.contains("openssl_impl"),
+                "expected the OpenSSL backend, got {selected}"
             );
         } else {
             assert!(

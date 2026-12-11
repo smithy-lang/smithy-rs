@@ -1,6 +1,6 @@
 [package]
 name = "aws-sigv4"
-version = "1.7.1"
+version = "1.8.0"
 authors = ["AWS Rust SDK Team <aws-sdk-rust@amazon.com>", "David Barsky <me@davidbarsky.com>"]
 description = "SigV4 signer for HTTP requests and Event Stream messages."
 edition = "2021"
@@ -36,6 +36,9 @@ aws-lc-rs-fips = ["__aws-lc-rs", "aws-lc-rs?/fips"]
 # Internal: selects the aws-lc-rs backend without naming an AWS-LC build. Use `aws-lc-rs` or
 # `aws-lc-rs-fips`.
 __aws-lc-rs = ["dep:aws-lc-rs"]
+# Sign with the system OpenSSL installation rather than RustCrypto. Never vendored; see the crate
+# docs for what the build needs to find it.
+openssl = ["dep:openssl"]
 
 [dependencies]
 aws-credential-types = { path = "../aws-credential-types" }
@@ -78,6 +81,10 @@ ecdsa = { version = "0.17.0", optional = true }
 # that would deny every consumer the next module, and the changelog tells a consumer tied to one
 # module to bound their own requirement.
 aws-lc-rs = { version = "1.18.1", optional = true, default-features = false }
+# A bare `0.10` would resolve to 0.10.0 under `cargo minimal-versions check --direct`, which
+# predates OpenSSL 3.x and does not build against a current `openssl-sys`. This is the version
+# tested here; the APIs used are old, so a consumer needing an older one can lower it.
+openssl = { version = "0.10.82", optional = true }
 crypto-bigint = { version = "0.7.10", optional = true }
 subtle = { version = "2.6.0", optional = true }
 # 0.3.35 is the minimum version that compiles on Rust 1.80+ (earlier versions hit a type inference bug)
@@ -136,11 +143,13 @@ required-features = ["sigv4a"]
 # `normal` is needed only for `--all-features`, which CI runs udeps under: that enables an AWS-LC
 # arm, so the `__aws-lc-rs` gate skips the module using `hmac` and `sha2` while both are still
 # compiled. `p256` and `ecdsa` go unused on that backend too, but `sigv4a` has to keep naming them.
+# `openssl` is the same case from the other side: AWS-LC wins the precedence, so `crypto.rs` leaves
+# `openssl_impl` out while the `openssl` feature still pulls the crate in.
 #
 # `development` is a false positive: udeps runs without `--all-targets`, so it never sees
 # `tests/sigv4a_mrap.rs` use `sha2`.
 [package.metadata.cargo-udeps.ignore]
-normal = ["hmac", "sha2", "p256", "ecdsa"]
+normal = ["hmac", "sha2", "p256", "ecdsa", "openssl"]
 development = ["sha2"]
 
 [package.metadata.docs.rs]
