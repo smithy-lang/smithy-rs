@@ -354,14 +354,15 @@ pub fn find_depth2_element_slice_by(
     None
 }
 
-/// Locate the first depth-2 XML element when its local name satisfies
+/// Locate the first depth-2 XML element whose local name satisfies
 /// `child_predicate`, but only when the document root's local name satisfies
 /// `root_predicate`. Returns the byte slice covering the child
 /// (`<El>...</El>`, inclusive of tags).
 ///
 /// Unlike [`find_depth2_element_slice_by`], this function never returns the
-/// root itself or scans past a different first child. It is intended for
-/// protocols whose wire format requires a specific root/child envelope pair.
+/// root itself. Sibling elements before the match (e.g. `<ResponseMetadata>`)
+/// are skipped. It is intended for protocols whose wire format requires a
+/// specific root/child envelope pair.
 pub fn find_wrapped_depth2_element_slice_by(
     body: &[u8],
     root_predicate: impl Fn(&str) -> bool,
@@ -372,15 +373,16 @@ pub fn find_wrapped_depth2_element_slice_by(
     if !root_predicate(root.start_el().local()) {
         return None;
     }
-    let tag = root.next_tag()?;
-    let local = tag.start_el().local();
-    if !child_predicate(local) {
-        return None;
+    while let Some(tag) = root.next_tag() {
+        let local = tag.start_el().local();
+        if child_predicate(local) {
+            // `local` is a `&str` borrowed from `body`, satisfying the
+            // pointer-containment invariant of `element_start`.
+            let start = XmlDeserializer::element_start(body, local);
+            return Some(&body[start..tag.end_offset()]);
+        }
     }
-    // `local` is a `&str` borrowed from `body`, satisfying the
-    // pointer-containment invariant of `element_start`.
-    let start = XmlDeserializer::element_start(body, local);
-    Some(&body[start..tag.end_offset()])
+    None
 }
 
 impl ShapeDeserializer for XmlDeserializer<'_> {
@@ -2180,7 +2182,7 @@ mod tests {
                 |root| root == "FooResponse",
                 |child| child == "FooResult",
             ),
-            None
+            Some(&b"<FooResult><A>1</A></FooResult>"[..])
         );
     }
 
