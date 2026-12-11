@@ -10,6 +10,7 @@ import software.amazon.smithy.aws.traits.protocols.AwsJson1_1Trait
 import software.amazon.smithy.aws.traits.protocols.AwsQueryTrait
 import software.amazon.smithy.aws.traits.protocols.RestJson1Trait
 import software.amazon.smithy.aws.traits.protocols.RestXmlTrait
+import software.amazon.smithy.codegen.core.CodegenException
 import software.amazon.smithy.model.shapes.ServiceShape
 import software.amazon.smithy.model.shapes.ShapeId
 import software.amazon.smithy.model.traits.XmlNamespaceTrait
@@ -43,6 +44,10 @@ import software.amazon.smithy.rust.codegen.core.util.expectTrait
  *
  * During phased rollout, protocols/services can be added incrementally.
  * Once all protocols are listed, the allowlist can be removed entirely.
+ *
+ * A [ClientCodegenDecorator] can turn schema serde on ahead of the allowlist through
+ * [ClientCodegenDecorator.requiresSchemaSerde], which is how a protocol that lives outside this
+ * repository opts its services in; see [usesSchemaSerdeExclusively].
  */
 object SchemaSerdeAllowlist {
     /**
@@ -56,8 +61,8 @@ object SchemaSerdeAllowlist {
      * the whole protocol produced clients that compiled but used the wrong wire format.
      *
      * Before adding `Rpcv2CborTrait.ID` here, those decorators must override
-     * `ClientCodegenDecorator.requiresLegacySerde` so that models with inheritance or polymorphic
-     * operations stay on the legacy path, and that change must be released to them. Then the
+     * `ClientCodegenDecorator.requiresLegacySerde` so that rpcv2Cbor models with inheritance or
+     * polymorphic operations stay on the legacy path, and that change must be released to them. Then the
      * rpcv2Cbor namespaces below can be removed.
      */
     private val allowedProtocols: Set<ShapeId> =
@@ -86,11 +91,19 @@ object SchemaSerdeAllowlist {
             "com.amazonaws.pi",
             "com.amazonaws.translate",
             // awsQuery phased rollout
-            // Phase 1
             "com.amazonaws.cloudsearch",
+            // Phase 2
+            "com.amazonaws.redshift",
+            "com.amazonaws.elasticbeanstalk",
+            "com.amazonaws.autoscaling",
+            "com.amazonaws.cloudformation",
+            "com.amazonaws.ses",
+            "com.amazonaws.rds",
             // restXml phased rollout
-            // Phase 1
             "com.amazonaws.cloudfront",
+            // Phase 2
+            "com.amazonaws.s3control",
+            "com.amazonaws.route53",
             // Dedicated namespace for tests that must exercise schema-exclusive generation
             // independently of production service and protocol rollout state.
             "smithy.rust.codegen.test.schemaheaders",
@@ -115,28 +128,45 @@ object SchemaSerdeAllowlist {
     /**
      * Returns true if schema-based serde should be used exclusively (no fallback).
      *
-     * Two things can override the allowlist, both in one direction only: they can turn schema
-     * serde *off* for a client whose protocol or namespace is allowlisted, but never turn it on.
-     * - The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`. See
-     *   `ClientCodegenConfig.disableSchemaSerde`.
-     * - A decorator whose `ClientCodegenDecorator.requiresLegacySerde` returns true, because it
-     *   customizes the legacy serializers or parsers and has no schema-serde equivalent.
-     *
-     * The setting and the allowlist are checked first, so decorators are only asked when their
-     * answer can change the result.
+     * The `disableSchemaSerde` codegen setting, set in a service's `smithy-build.json`, turns schema
+     * serde off and is checked first (see `ClientCodegenConfig.disableSchemaSerde`).
+     * A decorator whose [ClientCodegenDecorator.requiresSchemaSerde] returns true turns it on ahead
+     * of the allowlist, which is how a protocol defined outside smithy-rs opts its services in.
+     * Such a client has no legacy serializers of its own to fall back to, so setting
+     * `disableSchemaSerde` for it fails codegen.
+     * Otherwise the allowlist decides, and a decorator whose
+     * `ClientCodegenDecorator.requiresLegacySerde` returns true can still turn an allowlisted
+     * client off, because it customizes the legacy serializers or parsers and has no schema-serde
+     * equivalent. `requiresLegacySerde` is asked when the allowlist would enable schema serde and,
+     * to detect a conflict, whenever a decorator requires schema serde. `requiresSchemaSerde` is
+     * evaluated once per service.
      */
-    fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean =
-        allowsSchemaSerde(codegenContext.settings, codegenContext.serviceShape, codegenContext.protocol) &&
+    fun usesSchemaSerdeExclusively(codegenContext: ClientCodegenContext): Boolean {
+        if (codegenContext.settings.codegenConfig.disableSchemaSerde) {
+            if (codegenContext.requiresSchemaSerde) {
+                throw CodegenException(
+                    "`disableSchemaSerde` is set for service `${codegenContext.serviceShape.id}`, but a decorator " +
+                        "requires schema serde for it. Its protocol has no legacy serializers to fall back to.",
+                )
+            }
+            return false
+        }
+        if (codegenContext.requiresSchemaSerde) {
+            return true
+        }
+        return allowsSchemaSerde(codegenContext.settings, codegenContext.serviceShape, codegenContext.protocol) &&
             !codegenContext.rootDecorator.requiresLegacySerde(codegenContext)
+    }
 
     /**
      * Returns true if the `disableSchemaSerde` setting and the allowlist let a client use schema serde, for code
      * that runs before the codegen context exists, such as a symbol provider. [protocol] is the protocol the client
      * is generated for, or null when it isn't known.
      *
-     * This doesn't ask decorators, because `ClientCodegenDecorator.requiresLegacySerde` needs a codegen context.
-     * A decorator can still keep the client on the legacy path, so code that has a codegen context should call
-     * [usesSchemaSerdeExclusively].
+     * This doesn't ask decorators, because `ClientCodegenDecorator.requiresLegacySerde` and
+     * [ClientCodegenDecorator.requiresSchemaSerde] need a codegen context. A decorator can still keep the client on
+     * the legacy path or put a client the allowlist doesn't know on schema serde, so code that has a codegen context
+     * should call [usesSchemaSerdeExclusively].
      */
     fun allowsSchemaSerde(
         settings: ClientRustSettings,
@@ -156,7 +186,8 @@ object SchemaSerdeAllowlist {
      *
      * This reports the allowlist state only; it does not account for the per-service
      * `disableSchemaSerde` codegen setting or for decorators that override
-     * `ClientCodegenDecorator.requiresLegacySerde`, which need a full codegen context to evaluate.
+     * `ClientCodegenDecorator.requiresLegacySerde` or [ClientCodegenDecorator.requiresSchemaSerde], which need a
+     * full codegen context to evaluate.
      */
     fun isProtocolEnabled(protocol: ShapeId): Boolean = protocol in allowedProtocols
 }
@@ -175,9 +206,11 @@ class SchemaDecorator : ClientCodegenDecorator {
         baseCustomizations: List<StructureCustomization>,
     ): List<StructureCustomization> =
         if (SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)) {
-            // `DocumentV2Decorator`, which the client plugin registers, gives the structures their `DocumentV2`
-            // companions under the same condition.
-            baseCustomizations + SchemaStructureCustomization(codegenContext, documentV2Companions = true)
+            baseCustomizations +
+                SchemaStructureCustomization(
+                    codegenContext,
+                    documentV2Companions = documentV2CompanionsEnabled(codegenContext),
+                )
         } else {
             baseCustomizations
         }
