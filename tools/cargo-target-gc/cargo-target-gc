@@ -102,11 +102,12 @@ class Procs:
 class Context:
     """What every check needs, at scan time and again just before deleting."""
 
-    def __init__(self, max_age, protected, running, in_use):
+    def __init__(self, max_age, protected, running, in_use, roots=()):
         self.max_age = max_age
         self.protected = protected
         self.running = running
         self.in_use = in_use
+        self.roots = roots
 
 
 class Target:
@@ -161,11 +162,10 @@ def scan(roots, home, now, max_age, running=None, in_use=(), unreadable=None, wo
     home = os.path.realpath(home)
     roots = [os.path.realpath(r) for r in roots]
     cargo_home = os.path.realpath(os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo"))
-    # A worktree at $HOME (a dotfiles repo) or above a root would spare everything.
+    # A worktree that is a root, or at or above $HOME (a dotfiles repo), would spare everything.
     tops = roots + [home]
-    in_use = [p for p in map(os.path.realpath, in_use)
-              if not any(q == p or q.startswith(p + os.sep) for q in tops)]
-    ctx = Context(max_age, set(tops) | {os.sep}, running or Procs(), in_use)
+    in_use = [p for p in map(os.path.realpath, in_use) if p not in tops and not contains(p, home)]
+    ctx = Context(max_age, set(tops) | {os.sep}, running or Procs(), in_use, roots)
     targets, seen = [], set()
     for root in roots:
         for path in find_target_dirs(root, home, cargo_home, unreadable, skip_repos=worktrees):
@@ -269,7 +269,9 @@ def classify(t, now, check_locks=True):
         return t.set("guarded", "it looks like a project")
     if KEEP_MARKER in names or os.path.lexists(os.path.join(os.path.dirname(path), KEEP_MARKER)):
         return t.set("keep", KEEP_MARKER)
-    if any(path == p or path.startswith(p + os.sep) for p in ctx.in_use):
+    # A root nested in an in-use worktree is another worktree, so its targets are not spared.
+    if any(contains(p, path) and not any(r != p and contains(p, r) and contains(r, path) for r in ctx.roots)
+           for p in ctx.in_use):
         try:
             os.utime(path)  # restart its idle clock
         except OSError:

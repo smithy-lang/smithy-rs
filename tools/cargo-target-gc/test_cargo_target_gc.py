@@ -497,6 +497,14 @@ class FindTargets(Base):
         make_target(os.path.join(self.root, "proj"), days=30)
         self.assertEqual(self.plan(in_use=[self.root]), {"proj/target": "stale"})
 
+    def test_a_root_inside_the_worktree_git_ran_in_is_not_spared(self):
+        # git ran in ~/a, and ~/a/b is another worktree, scanned as its own root
+        a = os.path.join(self.root, "a")
+        b = os.path.join(a, "b")
+        make_target(a, days=30)
+        make_target(b, days=30)
+        self.assertEqual(self.plan(roots=[self.root, b], in_use=[a]), {"a/target": "in use", "a/b/target": "stale"})
+
     @unittest.skipUnless(hasattr(os, "chflags"), "no chflags here")
     def test_an_immutable_dir_is_not_deletable(self):
         t = make_target(os.path.join(self.root, "proj"), days=30)
@@ -905,6 +913,18 @@ class Cli(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assert_cleaned(main_target)
         self.assert_untouched(nested_target)
+
+    def test_worktrees_spares_its_own_worktree_with_another_inside(self):
+        main_target, _ = self.repo_with_worktree()
+        main = os.path.join(self.root, "main")
+        here = os.path.join(main, "a")
+        self.git("-C", main, "worktree", "add", "-q", here)
+        self.git("-C", main, "worktree", "add", "-q", os.path.join(here, "b"))
+        here_target = make_target(here, days=30)
+        r = self.run_cli("--worktrees", "--delete", cwd=here)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_cleaned(main_target)
+        self.assert_untouched(here_target)
 
     def test_worktrees_skips_a_path_reused_after_rm_rf(self):
         # git still lists a worktree removed with rm -rf: as a worktree when another
