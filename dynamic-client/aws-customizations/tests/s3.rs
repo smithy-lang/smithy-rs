@@ -375,3 +375,29 @@ async fn an_error_keeps_the_extended_request_id() {
             .extra("s3_extended_request_id")
     );
 }
+
+#[tokio::test]
+async fn a_call_without_credentials_is_unsigned() {
+    let (http_client, request) = capture_request(None);
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .region(Region::new("us-east-1"))
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    let _ = s3
+        .call("GetObject")
+        .input(object(&[("Bucket", "cafe"), ("Key", "beans.txt")]))
+        .send()
+        .await;
+    assert!(request
+        .expect_request()
+        .headers()
+        .get("authorization")
+        .is_none());
+}

@@ -4,6 +4,7 @@
  */
 
 use aws_smithy_dynamic_client_api::customization::{ModelTransformerError, TransformModel};
+use aws_smithy_lang::knowledge::ServiceClosureIndex;
 use aws_smithy_lang::shape::{
     MemberShape, OperationShape, Shape, ShapeType, SimpleShape, StructureShape,
 };
@@ -15,11 +16,13 @@ const S3: ShapeId = ShapeId::from_static("com.amazonaws.s3#AmazonS3");
 const S3_MODEL_TRANSFORMED: &str = "aws.customizations#s3ModelTransformed";
 const EXPIRES: ShapeId = ShapeId::from_static("com.amazonaws.s3#Expires");
 const EXPIRES_STRING: ShapeId = ShapeId::from_static("aws.sdk.rust.s3.synthetic#ExpiresString");
+const AUTH: ShapeId = ShapeId::from_static("smithy.api#auth");
 const DEFAULT: ShapeId = ShapeId::from_static("smithy.api#default");
 const DEPRECATED: ShapeId = ShapeId::from_static("smithy.api#deprecated");
 const DOCUMENTATION: ShapeId = ShapeId::from_static("smithy.api#documentation");
 const HTTP: ShapeId = ShapeId::from_static("smithy.api#http");
 const HTTP_HEADER: ShapeId = ShapeId::from_static("smithy.api#httpHeader");
+const OPTIONAL_AUTH: ShapeId = ShapeId::from_static("smithy.api#optionalAuth");
 const OUTPUT: ShapeId = ShapeId::from_static("smithy.api#output");
 
 // The S3 model changes. `Expires` becomes a timestamp. Each output with `Expires` gets
@@ -27,7 +30,9 @@ const OUTPUT: ShapeId = ShapeId::from_static("smithy.api#output");
 // `Expires`. The transform removes `@default` from bool, number and `intEnum` shapes and from
 // the members that target them, so a missing value stays unset in an output. It also removes
 // `/{Bucket}` from the `@http` URI of each operation with a `Bucket` input member. The endpoint
-// rules put the bucket in the host, or back in the path for a path-style request.
+// rules put the bucket in the host, or back in the path for a path-style request. Each operation
+// without its own `@auth` gets `@optionalAuth`, so the client sends a call without credentials
+// unsigned. A public bucket accepts unsigned calls.
 #[derive(Debug)]
 pub(super) struct S3ModelTransformer;
 
@@ -48,12 +53,19 @@ impl TransformModel for S3ModelTransformer {
         {
             return Ok(model);
         }
+        let Some(closure) = model.knowledge::<ServiceClosureIndex<'_>>().get(service) else {
+            return Ok(model);
+        };
         let mut assembler = Model::assembler();
         for (key, value) in model.metadata().iter() {
             assembler = assembler.put_metadata(key.to_owned(), value.clone());
         }
         assembler = assembler.put_metadata(S3_MODEL_TRANSFORMED.to_owned(), Node::from(true));
         for shape in model.non_prelude_shapes() {
+            if !closure.contains(shape.id()) {
+                assembler = assembler.add_shape(shape.shape().clone());
+                continue;
+            }
             let shape = match shape.shape().clone() {
                 Shape::Simple(simple) if simple.id() == &EXPIRES => timestamp(simple).into(),
                 Shape::Structure(structure) => {
@@ -71,7 +83,9 @@ impl TransformModel for S3ModelTransformer {
                     .build()
                     .expect("removing a trait keeps a shape valid")
                     .into(),
-                Shape::Operation(operation) => strip_bucket(&model, operation)?.into(),
+                Shape::Operation(operation) => {
+                    optional_auth(strip_bucket(&model, operation)?).into()
+                }
                 shape => shape,
             };
             assembler = assembler.add_shape(shape);
@@ -123,6 +137,18 @@ fn strip_bucket(
         .add_trait(HTTP, http)
         .build()
         .expect("replacing the URI keeps an operation valid"))
+}
+
+// Returns `operation` with `@optionalAuth`, when the operation has no `@auth` of its own.
+fn optional_auth(operation: OperationShape) -> OperationShape {
+    if operation.traits().contains(&AUTH) {
+        return operation;
+    }
+    operation
+        .to_builder()
+        .add_trait(OPTIONAL_AUTH, NodeObject::new())
+        .build()
+        .expect("adding a trait keeps an operation valid")
 }
 
 // This error means an operation has a `Bucket` input member, and its `@http` URI doesn't start
@@ -232,9 +258,9 @@ fn is_bool_or_number(shape_type: ShapeType) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{S3ModelTransformer, DEFAULT, DEPRECATED, DOCUMENTATION, S3};
+    use super::{S3ModelTransformer, DEFAULT, DEPRECATED, DOCUMENTATION, HTTP, OPTIONAL_AUTH, S3};
     use aws_smithy_dynamic_client_api::customization::TransformModel;
-    use aws_smithy_lang::{Model, ShapeId};
+    use aws_smithy_lang::{Model, Node, ShapeId};
     use std::path::PathBuf;
 
     #[test]
@@ -267,7 +293,15 @@ mod tests {
             r#"{
                 "smithy": "2.0",
                 "shapes": {
-                    "com.amazonaws.s3#AmazonS3": { "type": "service", "version": "2006-03-01" },
+                    "com.amazonaws.s3#AmazonS3": {
+                        "type": "service",
+                        "version": "2006-03-01",
+                        "operations": [{ "target": "com.amazonaws.s3#Op" }]
+                    },
+                    "com.amazonaws.s3#Op": {
+                        "type": "operation",
+                        "output": { "target": "com.amazonaws.s3#Output" }
+                    },
                     "com.amazonaws.s3#Count": {
                         "type": "integer",
                         "traits": { "smithy.api#default": 0 }
@@ -311,5 +345,114 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn operations_without_their_own_auth_get_optional_auth() {
+        let model = Model::from_json_file(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../aws/sdk/aws-models/s3.json"),
+        )
+        .unwrap();
+        let model = S3ModelTransformer.apply(model, &S3).unwrap();
+        let has_optional_auth = |name: &str| {
+            model
+                .get_shape(&ShapeId::new(&format!("com.amazonaws.s3#{name}")).unwrap())
+                .and_then(|shape| shape.as_shape())
+                .unwrap()
+                .has_trait(&OPTIONAL_AUTH)
+        };
+        assert!(has_optional_auth("GetObject"));
+        assert!(!has_optional_auth("WriteGetObjectResponse"));
+    }
+
+    #[test]
+    fn only_the_s3_service_closure_is_transformed() {
+        let model = Model::from_json_str(
+            "multi-service.json",
+            r#"{
+                "smithy": "2.0",
+                "shapes": {
+                    "com.amazonaws.s3#AmazonS3": {
+                        "type": "service",
+                        "version": "2006-03-01",
+                        "operations": [{"target": "com.amazonaws.s3#GetObject"}]
+                    },
+                    "com.amazonaws.s3#GetObject": {
+                        "type": "operation",
+                        "input": {"target": "com.amazonaws.s3#GetObjectInput"},
+                        "traits": {
+                            "smithy.api#http": {"method": "GET", "uri": "/{Bucket}/{Key+}"}
+                        }
+                    },
+                    "com.amazonaws.s3#GetObjectInput": {
+                        "type": "structure",
+                        "members": {
+                            "Bucket": {"target": "smithy.api#String"},
+                            "Key": {"target": "smithy.api#String"}
+                        }
+                    },
+                    "example#OtherService": {
+                        "type": "service",
+                        "version": "1",
+                        "operations": [{"target": "example#OtherOperation"}]
+                    },
+                    "example#OtherOperation": {
+                        "type": "operation",
+                        "input": {"target": "example#OtherInput"},
+                        "traits": {
+                            "smithy.api#http": {
+                                "method": "GET",
+                                "uri": "/v20180820/accesspoint/{Name}"
+                            }
+                        }
+                    },
+                    "example#OtherInput": {
+                        "type": "structure",
+                        "members": {
+                            "Bucket": {"target": "smithy.api#String"},
+                            "Name": {"target": "smithy.api#String"},
+                            "Flag": {
+                                "target": "example#Flag",
+                                "traits": {"smithy.api#default": false}
+                            }
+                        }
+                    },
+                    "example#Flag": {
+                        "type": "boolean",
+                        "traits": {"smithy.api#default": false}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let model = S3ModelTransformer.apply(model, &S3).unwrap();
+        let shape = |id: &str| {
+            model
+                .get_shape(&ShapeId::new(id).unwrap())
+                .and_then(|shape| shape.as_shape())
+                .unwrap()
+        };
+        let http = shape("example#OtherOperation")
+            .traits()
+            .get(&HTTP)
+            .and_then(Node::as_object)
+            .unwrap();
+        assert_eq!(
+            Some("/v20180820/accesspoint/{Name}"),
+            http.get("uri").and_then(Node::as_str)
+        );
+        assert!(shape("example#Flag").has_trait(&DEFAULT));
+        let flag_member = model
+            .get_shape(&ShapeId::new("example#OtherInput$Flag").unwrap())
+            .and_then(|shape| shape.as_member())
+            .unwrap();
+        assert!(flag_member.traits().contains(&DEFAULT));
+        assert!(shape("com.amazonaws.s3#GetObject")
+            .traits()
+            .get(&HTTP)
+            .and_then(Node::as_object)
+            .and_then(|http| http.get("uri"))
+            .and_then(Node::as_str)
+            .is_some_and(|uri| uri == "/{Key+}"));
     }
 }
