@@ -449,7 +449,6 @@ dependencies = [
 name = "aws-smithy-dns"
 version = "0.2.4"
 dependencies = [
- "aws-smithy-runtime",
  "aws-smithy-runtime-api 1.22.0",
  "criterion 0.8.2",
  "hickory-resolver",

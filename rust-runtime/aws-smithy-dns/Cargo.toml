@@ -13,11 +13,10 @@ rust-version = "1.94.1"
 
 [features]
 hickory-dns = ["dep:hickory-resolver", "dep:tokio", "tokio/rt"]
-cache = ["dep:priority-queue", "dep:tokio", "tokio/macros", "tokio/sync", "tokio/time", "tokio/rt-multi-thread", "dep:aws-smithy-runtime"]
+cache = ["dep:priority-queue", "dep:tokio", "tokio/macros", "tokio/sync", "tokio/time", "tokio/rt-multi-thread"]
 
 
 [dependencies]
-aws-smithy-runtime = { path = "../aws-smithy-runtime", features = ["client", "rt-tokio"], optional = true }
 aws-smithy-runtime-api = { path = "../aws-smithy-runtime-api", features = ["client"]}
 priority-queue = { version = "2.7", optional = true }
 tokio = { version = "1.49.0", features = [], optional = true}

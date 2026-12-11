@@ -49,8 +49,6 @@ new_type_future! {
 pub type ResolveDnsResult = Result<Vec<IpAddr>, ResolveDnsError>;
 
 /// Models a name resolution request.
-/// Future possibilities could include TTL override, IPv4 vs IPv6 restrictions, etc...
-/// This is the request type used in the public resolution API.
 #[derive(Debug, Clone)]
 pub struct ResolveRequest {
     name: String,
@@ -181,7 +179,7 @@ impl HostEventAddressPenaltyBuilder {
 /// Per-host-event-type variants
 #[non_exhaustive]
 #[derive(Debug)]
-pub enum HostEventInformation {
+pub enum HostEventKind {
     /// Notifies the resolver that a penalty should be applied to a resolved address for the
     /// purposes of connection assignment
     AddressPenalty(HostEventAddressPenalty),
@@ -198,22 +196,20 @@ pub struct HostEvent {
     address: IpAddr,
 
     /// Per-event-type data
-    event_data: HostEventInformation,
+    kind: HostEventKind,
 }
 
 impl HostEvent {
     /// Creates a new builder for HostEvents
-    pub fn builder(
+    pub fn new(
         name: &str,
         address: IpAddr,
-        event_data: HostEventInformation,
-    ) -> HostEventBuilder {
-        HostEventBuilder {
-            event: HostEvent {
+        kind: HostEventKind,
+    ) -> Self {
+        Self {
                 name: name.to_string(),
                 address,
-                event_data,
-            },
+                kind,
         }
     }
 
@@ -228,21 +224,8 @@ impl HostEvent {
     }
 
     /// Host event variant data
-    pub fn event_data(&self) -> &HostEventInformation {
-        &self.event_data
-    }
-}
-
-/// Builder type for HostEvent instances
-#[derive(Debug)]
-pub struct HostEventBuilder {
-    event: HostEvent,
-}
-
-impl HostEventBuilder {
-    /// Creates a new HostEvent instance
-    pub fn build(self) -> HostEvent {
-        self.event
+    pub fn kind(&self) -> &HostEventKind {
+        &self.kind
     }
 }
 

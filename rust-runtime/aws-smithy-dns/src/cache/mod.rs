@@ -61,25 +61,10 @@ mod sra;
 
 use aws_smithy_runtime_api::client::dns::*;
 use std::fmt::{Debug, Formatter};
+use std::net::ToSocketAddrs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-
-/// Determines what kind of addresses resolution should return.   The default is to return both
-/// IPv4 and IPv6 addresses.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum NameResolutionAddressTypes {
-    /// Resolution should return one ipv4 and ipv6 address, if they exist
-    #[default]
-    All,
-
-    /// Resolution should only return ipv4 addresses
-    IpV4,
-
-    /// Resolution should only return ipv6 addresses
-    IpV6,
-}
 
 /// Default duration an address will stay in the cache.  Re-resolves that get the same address
 /// will extend an addresses TTL by this duration.  Can be overridden by a setting in the resolver
@@ -101,6 +86,22 @@ pub const DEFAULT_BACKGROUND_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(
 /// any passive resolve attempts.  Can be overridden by a setting in the resolver
 /// configuration.
 pub const DEFAULT_RESOLUTION_INACTIVITY_PERIOD: Duration = Duration::from_secs(120);
+
+/// Determines what kind of addresses resolution should return.   The default is to return both
+/// IPv4 and IPv6 addresses.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameResolutionAddressTypes {
+    /// Resolution should return one ipv4 and ipv6 address, if they exist
+    #[default]
+    All,
+
+    /// Resolution should only return ipv4 addresses
+    IpV4,
+
+    /// Resolution should only return ipv6 addresses
+    IpV6,
+}
 
 // it's useful to be able to override the resolver's notion of elapsed time when testing
 type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -208,7 +209,7 @@ pub struct ResolverConfigBuilder {
 
 impl ResolverConfigBuilder {
     /// Configures the resolver that will perform name resolution in the background to populate the address cache.
-    /// If not specified, a [get_addrinfo based resolver](aws_smithy_runtime::client::dns::TokioDnsResolver) will be used.
+    /// If not specified, a resolver that runs get_addrinfo in a background thread will be used.
     pub fn with_background_resolver(mut self, resolver: SharedDnsResolver) -> Self {
         self.config.background_resolver = Some(resolver);
         self
@@ -543,6 +544,33 @@ where
     });
 }
 
+/// DNS resolver that uses `tokio::spawn_blocking` to resolve DNS using get_addrinfo (blocking)
+/// Clone of the TokioDnsResolver found in aws-smithy-runtime
+#[non_exhaustive]
+#[derive(Debug, Default, Clone)]
+struct DefaultDnsResolver;
+
+impl DefaultDnsResolver {
+    /// Creates a new get_addrinfo DNS resolver
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl ResolveDns for DefaultDnsResolver {
+    fn resolve_dns<'a>(&'a self, name: &'a str) -> DnsFuture<'a> {
+        let name = name.to_string();
+        DnsFuture::new(async move {
+            let result = tokio::task::spawn_blocking(move || (name, 0).to_socket_addrs()).await;
+            match result {
+                Err(join_failure) => Err(ResolveDnsError::new(std::io::Error::other(join_failure))),
+                Ok(Ok(dns_result)) => Ok(dns_result.into_iter().map(|addr| addr.ip()).collect()),
+                Ok(Err(dns_failure)) => Err(ResolveDnsError::new(dns_failure)),
+            }
+        })
+    }
+}
+
 impl ResolverImpl {
     /// Creates a new resolver implementation
     fn new<T>(config: Arc<ResolverConfig>, state: T) -> Self
@@ -563,9 +591,7 @@ impl ResolverImpl {
         // Config resolver || basic getaddrinfo resolver
         let background_resolver = config
             .background_resolver()
-            .unwrap_or(SharedDnsResolver::new(
-                aws_smithy_runtime::client::dns::TokioDnsResolver::new(),
-            ));
+            .unwrap_or(SharedDnsResolver::new(DefaultDnsResolver::new()));
         let mut resolver_process = ResolverProcess::<T>::new(
             state,
             background_resolver,
@@ -641,7 +667,7 @@ pub fn new_caching_resolver(config: ResolverConfig) -> SharedDnsResolver {
 }
 
 #[cfg(test)]
-pub(crate) mod testing {
+pub(crate) mod tests {
     use super::*;
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr};
@@ -789,12 +815,11 @@ pub(crate) mod testing {
 
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Fatal).build();
-        let host_event = HostEvent::builder(
+        let host_event = HostEvent::new(
             "localhost",
             IpAddr::V4(Ipv4Addr::LOCALHOST),
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
 
         let notify_result = resolver.notify(host_event);
         assert!(notify_result.is_ok());
@@ -804,8 +829,8 @@ pub(crate) mod testing {
         assert_eq!(IpAddr::V4(Ipv4Addr::LOCALHOST), received_event.address());
         assert_eq!("localhost", received_event.name());
 
-        match received_event.event_data() {
-            HostEventInformation::AddressPenalty(penalty_event) => {
+        match received_event.kind() {
+            HostEventKind::AddressPenalty(penalty_event) => {
                 assert_eq!(AddressPenaltyCategory::Fatal, *penalty_event.category());
                 assert!(penalty_event.source().is_none());
             }
@@ -830,8 +855,15 @@ pub(crate) mod testing {
     }
 
     impl CachingResolverState for PassthroughResolverState {
-        fn handle_operation(&mut self, context: &OperationHandlerContext, operation: ResolverOperation) {
-            self.state.lock().unwrap().handle_operation(context, operation);
+        fn handle_operation(
+            &mut self,
+            context: &OperationHandlerContext,
+            operation: ResolverOperation,
+        ) {
+            self.state
+                .lock()
+                .unwrap()
+                .handle_operation(context, operation);
         }
 
         fn til_next_service_time(&self) -> Duration {
@@ -847,7 +879,7 @@ pub(crate) mod testing {
     fn caching_resolver_cleans_up_after_inactivity() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let handle = runtime.handle().clone();
-        let config =             ResolverConfig::builder()
+        let config = ResolverConfig::builder()
             .with_runtime(handle.clone())
             .with_resolution_inactivity_period(Duration::from_secs(3))
             .build();
@@ -855,10 +887,7 @@ pub(crate) mod testing {
         let state = PassthroughResolverState::new(arc_config.clone());
         let arc_sra = state.state.clone();
 
-        let resolver = SharedDnsResolver::new(ResolverImpl::new(
-            arc_config.clone(),
-            state,
-        ));
+        let resolver = SharedDnsResolver::new(ResolverImpl::new(arc_config.clone(), state));
 
         let host_name = "amazon.com";
         let lookup_future = resolver.resolve(ResolveRequest::builder(host_name).build());

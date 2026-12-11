@@ -454,7 +454,7 @@ impl HostEntry {
 
     /// Applies a host event to a host's entry in the resolver
     fn handle_host_event(&mut self, event: HostEvent) {
-        if let HostEventInformation::AddressPenalty(penalty) = event.event_data() {
+        if let HostEventKind::AddressPenalty(penalty) = event.kind() {
             self.handle_address_penalty(event.address(), penalty)
         }
     }
@@ -627,10 +627,10 @@ impl CachingResolverState for SraCachingResolverState {
 }
 
 #[cfg(test)]
-mod testing {
+mod tests {
     use super::*;
     use aws_smithy_runtime_api::client::dns::{
-        AddressPenaltyCategory, HostEventAddressPenalty, HostEventInformation,
+        AddressPenaltyCategory, HostEventAddressPenalty, HostEventKind,
     };
     use std::sync::Mutex;
 
@@ -1531,12 +1531,11 @@ mod testing {
         // mark supplied address as a fatal error, should never be seen again as long as ttl active
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Fatal).build();
-        let address_penalty_event: HostEvent = HostEvent::builder(
+        let address_penalty_event: HostEvent = HostEvent::new(
             MOCK_HOST,
             address_to_ban,
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
         context.entry.handle_host_event(address_penalty_event);
         // still know about it
         assert!(context.entry.addresses_by_ttl.contains(&address_to_ban));
@@ -1603,12 +1602,11 @@ mod testing {
         // mark LOCALHOST_IPV4 as a fatal error, should never be seen again as long as ttl active
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Fatal).build();
-        let address_penalty_event: HostEvent = HostEvent::builder(
+        let address_penalty_event: HostEvent = HostEvent::new(
             MOCK_HOST,
             LOCALHOST_IPV4,
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
         context.entry.handle_host_event(address_penalty_event);
         // still know about it
         assert!(context.entry.addresses_by_ttl.contains(&LOCALHOST_IPV4));
@@ -1650,12 +1648,11 @@ mod testing {
         // mark LOCALHOST_IPV4 as a fatal error, should never be seen again as long as ttl active
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Fatal).build();
-        let address_penalty_event: HostEvent = HostEvent::builder(
+        let address_penalty_event: HostEvent = HostEvent::new(
             MOCK_HOST,
             LOCALHOST_IPV4,
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
         context.entry.handle_host_event(address_penalty_event);
         // still know about it
         assert!(context.entry.addresses_by_ttl.contains(&LOCALHOST_IPV4));
@@ -1706,12 +1703,11 @@ mod testing {
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Custom(penalty_duration))
                 .build();
-        let address_penalty_event: HostEvent = HostEvent::builder(
+        let address_penalty_event: HostEvent = HostEvent::new(
             MOCK_HOST,
             LOCALHOST_IPV6,
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
         context.entry.handle_host_event(address_penalty_event);
         // still know about it
         assert!(context.entry.addresses_by_ttl.contains(&LOCALHOST_IPV6));
@@ -1776,12 +1772,11 @@ mod testing {
         // mark LOCALHOST_IPV6 as unhealthy for a while
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Major).build();
-        let address_penalty_event: HostEvent = HostEvent::builder(
+        let address_penalty_event: HostEvent = HostEvent::new(
             MOCK_HOST,
             LOCALHOST_IPV6,
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
         context.entry.handle_host_event(address_penalty_event);
 
         let v6addr: Ipv6Addr = LOCALHOST_IPV6.to_string().parse().unwrap();
@@ -1844,12 +1839,11 @@ mod testing {
         let address_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Custom(penalty_duration))
                 .build();
-        let address_penalty_event: HostEvent = HostEvent::builder(
+        let address_penalty_event: HostEvent = HostEvent::new(
             MOCK_HOST,
             LOCALHOST_IPV6,
-            HostEventInformation::AddressPenalty(address_penalty),
-        )
-        .build();
+            HostEventKind::AddressPenalty(address_penalty),
+        );
         context.entry.handle_host_event(address_penalty_event);
         // still know about it
         assert!(context.entry.addresses_by_ttl.contains(&LOCALHOST_IPV6));
@@ -1901,14 +1895,11 @@ mod testing {
         // the other with an ordinary one.
         for category in [AddressPenaltyCategory::Fatal, AddressPenaltyCategory::Major] {
             let penalty = HostEventAddressPenalty::builder(category).build();
-            context.entry.handle_host_event(
-                HostEvent::builder(
-                    MOCK_HOST,
-                    LOCALHOST_IPV4,
-                    HostEventInformation::AddressPenalty(penalty),
-                )
-                .build(),
-            );
+            context.entry.handle_host_event(HostEvent::new(
+                MOCK_HOST,
+                LOCALHOST_IPV4,
+                HostEventKind::AddressPenalty(penalty),
+            ));
         }
 
         let result_targets = submit_requests(&mut context, 1, 0);
@@ -1940,14 +1931,11 @@ mod testing {
         let penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Custom(penalty_duration))
                 .build();
-        context.entry.handle_host_event(
-            HostEvent::builder(
-                MOCK_HOST,
-                LOCALHOST_IPV4,
-                HostEventInformation::AddressPenalty(penalty),
-            )
-            .build(),
-        );
+        context.entry.handle_host_event(HostEvent::new(
+            MOCK_HOST,
+            LOCALHOST_IPV4,
+            HostEventKind::AddressPenalty(penalty),
+        ));
 
         // t = 65s: the penalty is over, and the refresh delay has not passed, so no resolve runs.
         context.advance_time(penalty_duration);
@@ -1966,14 +1954,11 @@ mod testing {
         penalty: HostEventAddressPenalty,
         expected_unhealthy_expiration: Instant,
     ) {
-        context.entry.handle_host_event(
-            HostEvent::builder(
-                MOCK_HOST,
-                LOCALHOST_IPV4,
-                HostEventInformation::AddressPenalty(penalty),
-            )
-            .build(),
-        );
+        context.entry.handle_host_event(HostEvent::new(
+            MOCK_HOST,
+            LOCALHOST_IPV4,
+            HostEventKind::AddressPenalty(penalty),
+        ));
 
         let v4addr: Ipv4Addr = LOCALHOST_IPV4.to_string().parse().unwrap();
         let unhealthy_record = context
@@ -2022,14 +2007,11 @@ mod testing {
         let max_penalty =
             HostEventAddressPenalty::builder(AddressPenaltyCategory::Custom(Duration::MAX)).build();
 
-        context.entry.handle_host_event(
-            HostEvent::builder(
-                MOCK_HOST,
-                LOCALHOST_IPV4,
-                HostEventInformation::AddressPenalty(max_penalty),
-            )
-            .build(),
-        );
+        context.entry.handle_host_event(HostEvent::new(
+            MOCK_HOST,
+            LOCALHOST_IPV4,
+            HostEventKind::AddressPenalty(max_penalty),
+        ));
 
         // should have been removed completely from the set
         let v4addr: Ipv4Addr = LOCALHOST_IPV4.to_string().parse().unwrap();
@@ -2365,7 +2347,9 @@ mod testing {
             .entry
             .service(now, &context.operation_handler_context));
 
-        context.mock_clock.advance_time(DEFAULT_RESOLUTION_INACTIVITY_PERIOD);
+        context
+            .mock_clock
+            .advance_time(DEFAULT_RESOLUTION_INACTIVITY_PERIOD);
         now = context.mock_clock.get_current_time();
 
         assert!(!context
