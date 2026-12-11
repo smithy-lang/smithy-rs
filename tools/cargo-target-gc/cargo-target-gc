@@ -154,8 +154,10 @@ def entries(path):
         return []
 
 
-def scan(roots, home, now, max_age, running=None, in_use=(), unreadable=None):
-    """Find every cargo target dir under `roots` and decide what to do with it."""
+def scan(roots, home, now, max_age, running=None, in_use=(), unreadable=None, worktrees=False):
+    """Find every cargo target dir under `roots` and decide what to do with it.
+    With `worktrees`, the roots are a repo's worktrees, and other repos inside
+    them are not scanned."""
     home = os.path.realpath(home)
     roots = [os.path.realpath(r) for r in roots]
     cargo_home = os.path.realpath(os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo"))
@@ -166,14 +168,14 @@ def scan(roots, home, now, max_age, running=None, in_use=(), unreadable=None):
     ctx = Context(max_age, set(tops) | {os.sep}, running or Procs(), in_use)
     targets, seen = [], set()
     for root in roots:
-        for path in find_target_dirs(root, home, cargo_home, unreadable):
+        for path in find_target_dirs(root, home, cargo_home, unreadable, skip_repos=worktrees):
             if path not in seen:
                 seen.add(path)
                 targets.append(classify(Target(path, ctx), now))
     return targets
 
 
-def find_target_dirs(root, home, cargo_home, unreadable=None):
+def find_target_dirs(root, home, cargo_home, unreadable=None, skip_repos=False):
     try:
         device = os.lstat(root).st_dev
     except OSError:
@@ -184,6 +186,9 @@ def find_target_dirs(root, home, cargo_home, unreadable=None):
             unreadable.append((e.filename, e.strerror, e.errno))
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
+        if skip_repos and dirpath != root and (".git" in dirnames or ".git" in filenames):
+            dirnames[:] = []  # another repo or worktree, such as a clone kept in this one
+            continue
         if "CACHEDIR.TAG" in filenames and is_target_dir(dirpath, filenames):
             dirnames[:] = []
             yield dirpath
@@ -636,7 +641,7 @@ def free_bytes(path):
     return st.f_bavail * st.f_frsize
 
 
-def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete"):
+def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete", worktrees=False):
     """Returns (exit code, whether the run saw and checked everything)."""
     import collections
 
@@ -647,7 +652,7 @@ def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete
         return 0, False
     unreadable = []
     max_age = days * DAY
-    targets = scan(roots, home, time.time(), max_age, running, in_use, unreadable)
+    targets = scan(roots, home, time.time(), max_age, running, in_use, unreadable, worktrees)
     # macOS privacy settings (TCC) refuse with EPERM; plain permissions (EACCES,
     # e.g. another user's dir in /tmp) never change, so they don't count.
     blind = sorted((d, why) for d, why, err in unreadable
@@ -763,19 +768,47 @@ def other_worktrees():
 
     try:
         here = os.path.realpath(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
+        common = os.path.realpath(os.fsdecode(
+            git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip(b"\n")))
         listing = git("worktree", "list", "--porcelain", "-z")
     except (OSError, subprocess.SubprocessError):
         return None
     home = os.path.realpath(os.path.expanduser("~"))
     others = []
-    for field in listing.split(b"\0"):
-        if not field.startswith(b"worktree "):
+    # One record per worktree. git still lists a worktree removed with rm -rf, as
+    # prunable, or as a worktree when something with a .git is now at its path.
+    for record in listing.split(b"\0\0"):
+        fields = record.split(b"\0")
+        labels = {f.split(b" ", 1)[0] for f in fields[1:]}
+        if not fields[0].startswith(b"worktree ") or labels & {b"bare", b"prunable"}:
             continue
-        path = os.path.realpath(os.fsdecode(field[len(b"worktree "):]))
+        path = os.path.realpath(os.fsdecode(fields[0][len(b"worktree "):]))
         # A worktree at or above $HOME (a dotfiles repo) would mean scanning everything.
-        if path != here and path not in others and os.path.isdir(path) and not contains(path, home):
+        if path != here and path not in others and not contains(path, home) and is_worktree_of(path, common):
             others.append(path)
     return here, others
+
+
+def is_worktree_of(path, common):
+    """Whether the .git at `path` leads back to the repo whose git dir is `common`."""
+    dotgit = os.path.join(path, ".git")
+    try:
+        st = os.stat(dotgit)
+    except OSError:
+        return False
+    if stat.S_ISDIR(st.st_mode):
+        return os.path.realpath(dotgit) == common  # the main worktree
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    try:
+        with open(dotgit, "rb") as f:
+            line = f.readline().rstrip(b"\r\n")
+    except OSError:
+        return False
+    if not line.startswith(b"gitdir: "):
+        return False
+    gitdir = os.path.realpath(os.path.join(path, os.fsdecode(line[len(b"gitdir: "):])))
+    return gitdir == common or os.path.dirname(gitdir) == os.path.join(common, "worktrees")
 
 
 def hook(argv):
@@ -825,6 +858,8 @@ def hook(argv):
     child = [sys.executable, "-I", os.path.realpath(__file__), "--background", "--older-than", repr(days)]
     for r in roots:
         child += ["--root", r]
+    if "--worktrees" in argv:
+        child.append("--worktree-roots")
     try:
         child += ["--in-use", in_use or os.getcwd()]  # git runs hooks at the top of the worktree
     except OSError:
@@ -863,6 +898,7 @@ def main(argv):
                         help="scan the other worktrees of the git repo you are in instead")
     parser.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--in-use", action="append", default=[], metavar="DIR", help=argparse.SUPPRESS)
+    parser.add_argument("--worktree-roots", action="store_true", help=argparse.SUPPRESS)  # the roots are worktrees
     args = parser.parse_args(argv)
     if not (math.isfinite(args.older_than) and args.older_than >= 0):
         parser.error("--older-than must be a number of days, 0 or more")
@@ -902,7 +938,7 @@ def main(argv):
                 pass  # a full disk must not stop the run that frees it
 
         say("start: --older-than %g, roots %s" % (args.older_than, " ".join(roots)))
-        code, complete = run(True, args.older_than, roots, say, args.in_use)
+        code, complete = run(True, args.older_than, roots, say, args.in_use, worktrees=args.worktree_roots)
         if not complete:
             rewind_stamp()
         return code
@@ -922,7 +958,7 @@ def main(argv):
         hint += ["--older-than", "%g" % args.older_than]
     print("Scanning %s ..." % " and ".join(show(os.path.realpath(r)) for r in roots), file=sys.stderr, flush=True)
     code, _ = run(args.delete, args.older_than, roots, lambda msg: print(msg, flush=True), args.in_use,
-                  " ".join(shlex.quote(h) for h in hint))
+                  " ".join(shlex.quote(h) for h in hint), args.worktrees or args.worktree_roots)
     return code
 
 

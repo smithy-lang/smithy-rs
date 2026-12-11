@@ -906,6 +906,61 @@ class Cli(Base):
         self.assert_cleaned(main_target)
         self.assert_untouched(nested_target)
 
+    def test_worktrees_skips_a_path_reused_after_rm_rf(self):
+        # git still lists a worktree removed with rm -rf: as a worktree when another
+        # repo is cloned to its path, as prunable when plain files are put there
+        self.repo_with_worktree()
+        main, wt, wt2 = (os.path.join(self.root, n) for n in ("main", "wt", "wt2"))
+        self.git("-C", main, "worktree", "add", "-q", wt2)
+        shutil.rmtree(wt)
+        shutil.rmtree(wt2)
+        self.git("init", "-q", wt)
+        other_repo = make_target(wt, days=30)
+        plain = make_target(os.path.join(wt2, "unrelated"), days=30)
+        r = self.run_cli("--worktrees", "--delete", cwd=main)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_untouched(other_repo)
+        self.assert_untouched(plain)
+
+    def test_worktrees_skips_a_repo_inside_a_worktree(self):
+        # e.g. an aws-sdk-rust clone kept, gitignored, in a smithy-rs worktree
+        _, wt_target = self.repo_with_worktree()
+        clone = os.path.join(self.root, "wt", "aws-sdk-rust")
+        self.git("init", "-q", clone)
+        nested = make_target(clone, days=30)
+        r = self.run_cli("--worktrees", "--delete", cwd=os.path.join(self.root, "main"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_cleaned(wt_target)
+        self.assert_untouched(nested)
+
+    def test_worktrees_of_a_bare_repo_are_cleaned(self):
+        main_target, wt_target = self.repo_with_worktree()
+        bare = os.path.join(self.root, "repo.git")
+        self.git("clone", "-q", "--bare", os.path.join(self.root, "main"), bare)
+        a, b = os.path.join(self.root, "a"), os.path.join(self.root, "b")
+        self.git("-C", bare, "worktree", "add", "-q", a)
+        self.git("-C", bare, "worktree", "add", "-q", "--detach", b)
+        a_target, b_target = make_target(a, days=30), make_target(b, days=30)
+        r = self.run_cli("--worktrees", "--delete", cwd=a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_cleaned(b_target)
+        for t in (a_target, main_target, wt_target):
+            self.assert_untouched(t)
+
+    def test_worktrees_linked_by_relative_paths_are_cleaned(self):
+        main_target, wt_target = self.repo_with_worktree()
+        main = os.path.join(self.root, "main")
+        try:
+            self.git("-C", main, "worktree", "repair", "--relative-paths")
+        except subprocess.CalledProcessError:
+            self.skipTest("git is older than 2.48")
+        with open(os.path.join(self.root, "wt", ".git")) as f:
+            self.assertEqual(f.read(), "gitdir: ../main/.git/worktrees/wt\n")
+        r = self.run_cli("--worktrees", "--delete", cwd=main)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_cleaned(wt_target)
+        self.assert_untouched(main_target)
+
     def test_worktrees_hint_keeps_the_flag(self):
         self.repo_with_worktree()
         r = self.run_cli("--worktrees", cwd=os.path.join(self.root, "wt"))
@@ -1057,6 +1112,17 @@ class Hook(Base):
         self.assert_cleaned(main_target)
         self.assert_untouched(wt_target)
         self.assert_untouched(other)
+
+    def test_hook_with_worktrees_skips_a_repo_inside_a_worktree(self):
+        _, wt_target = self.repo_with_worktree()
+        clone = os.path.join(self.root, "wt", "aws-sdk-rust")
+        self.git("init", "-q", clone)
+        nested = make_target(clone, days=30)
+        r = self.run_cli("--hook", "--worktrees", cwd=os.path.join(self.root, "main"))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertTrue(self.wait_for(lambda: "done" in self.log_text()), self.log_text())
+        self.assert_cleaned(wt_target)
+        self.assert_untouched(nested)
 
     def test_hook_with_worktrees_outside_a_repo_does_nothing(self):
         r = self.run_cli("--hook", "--worktrees", cwd=self.root)
