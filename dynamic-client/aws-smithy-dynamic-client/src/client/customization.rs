@@ -14,11 +14,14 @@ use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_types::config_bag::ConfigBag;
 use std::collections::BTreeSet;
 
+const S3: ShapeId = ShapeId::from_static("com.amazonaws.s3#AmazonS3");
+const S3_CUSTOMIZATION: ShapeId = ShapeId::from_static("aws.customizations#s3");
+
 // Each entry gives a service ID and the customizations that the service requires.
 pub(super) type RequiredCustomizations = [(ShapeId, &'static [ShapeId])];
 
 // `build()` checks the claims for each service against this table.
-pub(super) const REQUIRED_CUSTOMIZATIONS: &RequiredCustomizations = &[];
+pub(super) const REQUIRED_CUSTOMIZATIONS: &RequiredCustomizations = &[(S3, &[S3_CUSTOMIZATION])];
 
 // Applies `transforms` to `model` in order.
 pub(super) fn transform(
@@ -68,6 +71,25 @@ pub(super) fn check_claims(
         ));
     }
     Ok(())
+}
+
+// Returns a runtime plugin that claims every customization that `service` requires, for tests
+// that build a client of such a service with no customization crate.
+#[cfg(test)]
+pub(crate) fn test_claims(
+    service: &ShapeId,
+) -> aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin {
+    let mut layer = aws_smithy_types::config_bag::Layer::new("TestClaims");
+    for (_, ids) in REQUIRED_CUSTOMIZATIONS
+        .iter()
+        .filter(|(id, _)| id == service)
+    {
+        for id in ids.iter() {
+            layer.store_append(ClaimedCustomization::new(id.clone()));
+        }
+    }
+    aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin::new()
+        .with_config(layer.freeze())
 }
 
 #[cfg(test)]

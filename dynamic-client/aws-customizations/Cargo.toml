@@ -1,0 +1,46 @@
+[package]
+name = "aws-customizations"
+version = "0.1.0"
+publish = false
+authors = ["AWS Rust SDK Team <aws-sdk-rust@amazon.com>"]
+description = "Service customizations for the Smithy dynamic client."
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/smithy-lang/smithy-rs"
+rust-version = "1.94.1"
+
+[features]
+s3 = [
+    "dep:aws-runtime",
+    "dep:aws-smithy-dynamic-client",
+    "dep:aws-smithy-dynamic-client-api",
+    "dep:aws-smithy-lang",
+    "dep:aws-smithy-runtime-api",
+    "dep:aws-smithy-schema",
+    "dep:aws-smithy-types",
+]
+
+[dependencies]
+aws-runtime = { path = "../../aws/rust-runtime/aws-runtime", optional = true }
+aws-smithy-dynamic-client = { path = "../aws-smithy-dynamic-client", optional = true }
+aws-smithy-dynamic-client-api = { path = "../aws-smithy-dynamic-client-api", optional = true }
+aws-smithy-lang = { path = "../../rust-runtime/aws-smithy-lang", optional = true }
+aws-smithy-runtime-api = { path = "../../rust-runtime/aws-smithy-runtime-api", features = ["client"], optional = true }
+aws-smithy-schema = { path = "../../rust-runtime/aws-smithy-schema", optional = true }
+aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types", optional = true }
+
+[dev-dependencies]
+aws-credential-types = { path = "../../aws/rust-runtime/aws-credential-types", features = ["test-util"] }
+aws-smithy-dynamic-client = { path = "../aws-smithy-dynamic-client" }
+aws-smithy-http-client = { path = "../../rust-runtime/aws-smithy-http-client", features = ["test-util"] }
+aws-smithy-runtime-api = { path = "../../rust-runtime/aws-smithy-runtime-api", features = ["client"] }
+aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types" }
+http = "1.3.1"
+tokio = { version = "1.49.0", features = ["macros", "rt"] }
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+cargo-args = ["-Zunstable-options", "-Zrustdoc-scrape-examples"]
+rustdoc-args = ["--cfg", "docsrs"]
+# End of docs.rs metadata

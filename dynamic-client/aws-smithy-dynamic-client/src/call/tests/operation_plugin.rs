@@ -49,7 +49,10 @@ fn model_client(model: &str, service: &str) -> DynamicClient {
             Config::builder()
                 .behavior_version(BehaviorVersion::latest())
                 .http_client(NeverClient::new())
-                .endpoint_url("https://example.com"),
+                .endpoint_url("https://example.com")
+                .runtime_plugin(crate::client::customization::test_claims(
+                    &ShapeId::new(service).unwrap(),
+                )),
         )
         .build()
         .unwrap()
