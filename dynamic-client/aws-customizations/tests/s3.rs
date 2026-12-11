@@ -13,6 +13,7 @@ use aws_smithy_dynamic_client::DynamicClient;
 use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
 use aws_smithy_runtime_api::client::http::HttpClient;
 use aws_smithy_types::body::SdkBody;
+use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::{DateTime, DocumentV2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -240,4 +241,137 @@ async fn requests_carry_the_content_sha256_header() {
         .headers()
         .get("x-amz-content-sha256")
         .is_some());
+fn copy_object() -> DocumentV2 {
+    object(&[
+        ("Bucket", "cafe"),
+        ("Key", "beans.txt"),
+        ("CopySource", "pantry/beans.txt"),
+    ])
+}
+
+// Returns a client whose HTTP client returns status 200 and `body` for each request, and
+// counts the requests in `attempts`.
+fn s3_with_200(body: &'static str, attempts: Arc<AtomicUsize>) -> DynamicClient {
+    let http_client = infallible_client_fn(move |_| {
+        attempts.fetch_add(1, Ordering::SeqCst);
+        http::Response::builder()
+            .status(200)
+            .body(SdkBody::from(body))
+            .unwrap()
+    });
+    DynamicClient::builder()
+        .model_file(s3_model())
+        .config(config(http_client))
+        .config(
+            Config::builder()
+                .runtime_plugin(aws_customizations::s3::plugin())
+                .retry_config(
+                    RetryConfig::standard()
+                        .with_max_attempts(2)
+                        .with_initial_backoff(Duration::from_millis(1)),
+                ),
+        )
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_200_with_an_error_body_is_a_service_error() {
+    let s3 = s3_with_200(
+        "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+        Arc::default(),
+    );
+    let err = s3
+        .call("CopyObject")
+        .input(copy_object())
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(200, err.raw_response().unwrap().status().as_u16());
+    assert_eq!(Some("AccessDenied"), err.as_service_error().unwrap().code());
+}
+
+#[tokio::test]
+async fn a_200_internal_error_is_retried() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let s3 = s3_with_200(
+        "<Error><Code>InternalError</Code><Message>retry</Message></Error>",
+        attempts.clone(),
+    );
+    let result = s3.call("CopyObject").input(copy_object()).send().await;
+    assert!(result.is_err());
+    assert_eq!(2, attempts.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_200_with_a_result_body_is_a_success() {
+    let s3 = s3_with_200(
+        "<CopyObjectResult><ETag>\"abc\"</ETag></CopyObjectResult>",
+        Arc::default(),
+    );
+    s3.call("CopyObject")
+        .input(copy_object())
+        .send()
+        .await
+        .unwrap();
+}
+
+// Returns a client whose HTTP client returns `status`, `body`, and an `x-amz-id-2` header for
+// each request.
+fn s3_with_error(status: u16, body: &'static str) -> DynamicClient {
+    s3(infallible_client_fn(move |_| {
+        http::Response::builder()
+            .status(status)
+            .header("x-amz-id-2", "extended-id")
+            .body(SdkBody::from(body))
+            .unwrap()
+    }))
+}
+
+fn head_object() -> DocumentV2 {
+    object(&[("Bucket", "cafe"), ("Key", "beans.txt")])
+}
+
+#[tokio::test]
+async fn a_404_with_an_empty_body_is_the_modeled_not_found_error() {
+    let err = s3_with_error(404, "")
+        .call("HeadObject")
+        .input(head_object())
+        .send()
+        .await
+        .unwrap_err();
+    let err = err.as_service_error().unwrap();
+    assert_eq!(Some("NotFound"), err.code());
+    assert_eq!(
+        Some("com.amazonaws.s3#NotFound"),
+        err.shape_id().map(|id| id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_404_with_an_error_code_keeps_the_code() {
+    let err = s3_with_error(404, "<Error><Code>NoSuchKey</Code></Error>")
+        .call("GetObject")
+        .input(head_object())
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(Some("NoSuchKey"), err.as_service_error().unwrap().code());
+}
+
+#[tokio::test]
+async fn an_error_keeps_the_extended_request_id() {
+    let err = s3_with_error(403, "<Error><Code>AccessDenied</Code></Error>")
+        .call("GetObject")
+        .input(head_object())
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        Some("extended-id"),
+        err.as_service_error()
+            .unwrap()
+            .meta()
+            .extra("s3_extended_request_id")
+    );
 }

@@ -22,7 +22,9 @@ use aws_runtime::auth::SigV4OperationSigningConfig;
 use aws_runtime::retries::classifiers::{AwsErrorCodeClassifier, TRANSIENT_ERRORS};
 use aws_smithy_dynamic_client::config::ClaimedCustomization;
 use aws_smithy_dynamic_client::error::DynamicOperationError;
-use aws_smithy_dynamic_client_api::customization::SharedModelTransformer;
+use aws_smithy_dynamic_client_api::customization::{
+    SharedModelTransformer, SharedResponseInterpreter,
+};
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::interceptors::context::{
@@ -36,8 +38,10 @@ use aws_smithy_runtime_api::client::runtime_plugin::{RuntimePlugin, StaticRuntim
 use aws_smithy_types::config_bag::{ConfigBag, Layer};
 use aws_smithy_types::date_time::{DateTime, Format};
 
+mod errors;
 mod model;
 
+use errors::S3ErrorRules;
 use model::S3ModelTransformer;
 
 const S3: ShapeId = ShapeId::from_static("aws.customizations#s3");
@@ -50,6 +54,7 @@ pub fn plugin() -> impl RuntimePlugin {
     let mut layer = Layer::new("S3Customization");
     layer.store_append(ClaimedCustomization::new(S3));
     layer.store_append(SharedModelTransformer::new(S3ModelTransformer));
+    layer.store_append(SharedResponseInterpreter::new(S3ErrorRules));
     let mut transient_errors = TRANSIENT_ERRORS.to_vec();
     transient_errors.push("InternalError");
     StaticRuntimePlugin::new()

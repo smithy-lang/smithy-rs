@@ -8,6 +8,9 @@
 use super::document::{model_member, read_members, target_schema};
 use super::event_stream;
 use crate::error::DynamicOperationError;
+use aws_smithy_dynamic_client_api::customization::{
+    InterpretResponse, ResponseContext, SharedResponseInterpreter,
+};
 use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::client::interceptors::context::Error;
@@ -34,10 +37,18 @@ pub(super) fn read_error(
     response: &HttpResponse,
     cfg: &ConfigBag,
 ) -> Result<DynamicOperationError, OrchestratorError<Error>> {
-    let meta = protocol
+    let mut builder = protocol
         .parse_error_metadata(response, cfg)
-        .map_err(OrchestratorError::other)?
-        .build();
+        .map_err(OrchestratorError::other)?;
+    // The config bag yields the newest layer first. The loop reverses that order, so the
+    // interpreters apply in plugin order.
+    let interpreters: Vec<&SharedResponseInterpreter> =
+        cfg.load::<SharedResponseInterpreter>().collect();
+    let context = ResponseContext::new(response);
+    for interpreter in interpreters.into_iter().rev() {
+        builder = interpreter.error_metadata(&context, builder);
+    }
+    let meta = builder.build();
     let operation_schema = schemas
         .operation(operation)
         .expect("the client found the operation");

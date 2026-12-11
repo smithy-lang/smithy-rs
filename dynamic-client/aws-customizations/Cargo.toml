@@ -18,6 +18,7 @@ s3 = [
     "dep:aws-smithy-runtime-api",
     "dep:aws-smithy-schema",
     "dep:aws-smithy-types",
+    "dep:aws-smithy-xml",
 ]
 
 [dependencies]
@@ -28,6 +29,7 @@ aws-smithy-lang = { path = "../../rust-runtime/aws-smithy-lang", optional = true
 aws-smithy-runtime-api = { path = "../../rust-runtime/aws-smithy-runtime-api", features = ["client"], optional = true }
 aws-smithy-schema = { path = "../../rust-runtime/aws-smithy-schema", optional = true }
 aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types", optional = true }
+aws-smithy-xml = { path = "../../rust-runtime/aws-smithy-xml", optional = true }
 
 [dev-dependencies]
 aws-credential-types = { path = "../../aws/rust-runtime/aws-credential-types", features = ["test-util"] }

@@ -62,6 +62,7 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema",
  "aws-smithy-types",
+ "aws-smithy-xml",
  "http",
  "tokio",
 ]
@@ -219,6 +220,7 @@ name = "aws-smithy-dynamic-client-api"
 version = "0.1.0"
 dependencies = [
  "aws-smithy-lang",
+ "aws-smithy-runtime-api",
  "aws-smithy-types",
  "aws-types",
 ]

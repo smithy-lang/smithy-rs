@@ -10,6 +10,9 @@ mod error;
 mod events;
 
 use crate::call::{DynamicInput, DynamicOutput, EventReceiver, OutputStream};
+use aws_smithy_dynamic_client_api::customization::{
+    InterpretResponse, ResponseContext, SharedResponseInterpreter,
+};
 use aws_smithy_eventstream::error::Error as EventStreamError;
 use aws_smithy_eventstream::frame::{DeferredSigner, MarshallMessage};
 use aws_smithy_http::event_stream::{
@@ -327,7 +330,13 @@ impl DeserializeResponse for DocumentDeserializer {
     ) -> Result<Output, OrchestratorError<Error>> {
         // TODO(dynamic-client): Also read a response with the status code of the operation's
         // `@http` trait as a success, as generated clients do.
-        if !response.status().is_success() {
+        // A plugin's interpreter can treat a response with a success status as an error.
+        let is_error = !response.status().is_success() || {
+            let context = ResponseContext::new(response);
+            cfg.load::<SharedResponseInterpreter>()
+                .any(|interpreter| interpreter.is_error(&context))
+        };
+        if is_error {
             let protocol = cfg
                 .load::<SharedClientProtocol>()
                 .expect("build() stores the protocol");

@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Claims for the service customizations that plugins implement.
+//! Types for service customization plugins.
 
 use aws_smithy_lang::{Model, ShapeId};
+use aws_smithy_runtime_api::http::Response as HttpResponse;
 use aws_smithy_types::config_bag::{Storable, StoreAppend};
+use aws_smithy_types::error::metadata::Builder as ErrorMetadataBuilder;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
@@ -116,5 +118,98 @@ impl fmt::Debug for SharedModelTransformer {
 }
 
 impl Storable for SharedModelTransformer {
+    type Storer = StoreAppend<Self>;
+}
+
+// `#[doc(hidden)]` on the response interpretation items is by design. Only the customization
+// plugins in this workspace implement them.
+
+/// Changes how a dynamic client reads a response, before the client builds the output or the
+/// error.
+///
+/// A plugin stores a [`SharedResponseInterpreter`] in its config layer. The client runs the
+/// interpreters in plugin order.
+#[doc(hidden)]
+pub trait InterpretResponse: Send + Sync + fmt::Debug {
+    /// Returns whether a non-streaming response with a success status is an error.
+    ///
+    /// The client reads the response as an error when any interpreter returns true.
+    fn is_error(&self, context: &ResponseContext<'_>) -> bool {
+        let _ = context;
+        false
+    }
+
+    /// Changes the error metadata that the protocol parsed from an error response, and returns
+    /// it.
+    ///
+    /// The client calls this before it looks up the error code in the model.
+    fn error_metadata(
+        &self,
+        context: &ResponseContext<'_>,
+        metadata: ErrorMetadataBuilder,
+    ) -> ErrorMetadataBuilder {
+        let _ = context;
+        metadata
+    }
+}
+
+/// Holds the response that an [`InterpretResponse`] reads.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ResponseContext<'a> {
+    response: &'a HttpResponse,
+}
+
+impl<'a> ResponseContext<'a> {
+    /// Creates a context for `response`.
+    pub fn new(response: &'a HttpResponse) -> Self {
+        Self { response }
+    }
+
+    /// Returns the response.
+    pub fn response(&self) -> &'a HttpResponse {
+        self.response
+    }
+}
+
+/// Holds an [`InterpretResponse`] that a runtime plugin stores in its config layer.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct SharedResponseInterpreter {
+    interpreter: Arc<dyn InterpretResponse>,
+}
+
+impl SharedResponseInterpreter {
+    /// Creates a shareable interpreter from `interpreter`.
+    pub fn new(interpreter: impl InterpretResponse + 'static) -> Self {
+        Self {
+            interpreter: Arc::new(interpreter),
+        }
+    }
+}
+
+impl InterpretResponse for SharedResponseInterpreter {
+    fn is_error(&self, context: &ResponseContext<'_>) -> bool {
+        self.interpreter.is_error(context)
+    }
+
+    fn error_metadata(
+        &self,
+        context: &ResponseContext<'_>,
+        metadata: ErrorMetadataBuilder,
+    ) -> ErrorMetadataBuilder {
+        self.interpreter.error_metadata(context, metadata)
+    }
+}
+
+impl fmt::Debug for SharedResponseInterpreter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedResponseInterpreter")
+            .field(&self.interpreter)
+            .finish()
+    }
+}
+
+impl Storable for SharedResponseInterpreter {
     type Storer = StoreAppend<Self>;
 }
