@@ -23,6 +23,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "cargo-target-gc")
+PRE_COMMIT_HOOK = os.path.normpath(os.path.join(HERE, "..", "..", ".pre-commit-hooks", "cargo-target-gc.sh"))
 
 
 def load_script():
@@ -1061,6 +1062,37 @@ class Hook(Base):
         r = self.run_cli("--hook", "--worktrees", cwd=self.root)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
         self.assertFalse(os.path.exists(self.stamp()))
+
+
+@unittest.skipUnless(os.path.exists(PRE_COMMIT_HOOK), "needs the smithy-rs checkout around this dir")
+class PreCommitHook(Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.wait_for_background_runs)
+
+    def run_hook(self, cwd):
+        # The hook runs the tool from the worktree it runs in.
+        tool = os.path.join(cwd, "tools", "cargo-target-gc", "cargo-target-gc")
+        if not os.path.lexists(tool):
+            os.makedirs(os.path.dirname(tool))
+            os.symlink(SCRIPT, tool)
+        env = dict(os.environ, HOME=self.root, XDG_CACHE_HOME=self.cache, GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1")
+        return subprocess.run([PRE_COMMIT_HOOK], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+
+    def test_pre_commit_hook_does_nothing_until_turned_on(self):
+        main_target, wt_target = self.repo_with_worktree()
+        wt = os.path.join(self.root, "wt")
+        r = self.run_hook(wt)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertFalse(os.path.exists(os.path.join(self.cache, "cargo-target-gc", "last-run")))
+        self.assert_untouched(main_target)
+        self.git("-C", wt, "config", "smithy-rs.cargoTargetGc", "true")
+        r = self.run_hook(wt)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertTrue(self.wait_for(lambda: "done" in self.log_text()), self.log_text())
+        self.assert_cleaned(main_target)
+        self.assert_untouched(wt_target)
 
 
 if __name__ == "__main__":

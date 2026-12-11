@@ -6,7 +6,13 @@ It needs Python 3.9 or later. It is tested on macOS; on Linux it lists running p
 
 ## The pre-commit hook
 
-Once you have run `pre-commit install`, `.pre-commit-hooks/cargo-target-gc.sh` runs `cargo-target-gc --hook --worktrees` on every commit. It deletes idle build output in this repo's other worktrees, never in the worktree you commit in, in the background at low priority, so the commit does not wait. It runs at most every 6 hours, on the same clock as the global hook below. Skip it for one commit with `SKIP=cargo-target-gc git commit`, or keep a worktree's build with a `.cargo-target-gc-keep` file.
+The hook does nothing until you turn it on:
+
+```sh
+git config --global smithy-rs.cargoTargetGc true
+```
+
+Then, once you have run `pre-commit install`, `.pre-commit-hooks/cargo-target-gc.sh` runs `cargo-target-gc --hook --worktrees` on every commit. It deletes idle build output in this repo's other worktrees, never in the worktree you commit in, in the background at low priority, so the commit does not wait. It runs at most every 6 hours, on the same clock as the global hook below. Skip it for one commit with `SKIP=cargo-target-gc git commit`, keep a worktree's build with a `.cargo-target-gc-keep` file, or turn the hook off with `git config --global --unset smithy-rs.cargoTargetGc`.
 
 ## Running it for every checkout
 
