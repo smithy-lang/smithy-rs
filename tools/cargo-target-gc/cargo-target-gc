@@ -639,8 +639,39 @@ def human(n):
 
 
 def free_bytes(path):
-    st = os.statvfs(path)
+    """Free space on the file system holding `path`, or None if it can't be read."""
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
     return st.f_bavail * st.f_frsize
+
+
+def mount_point(path):
+    path = os.path.realpath(path)
+    while not os.path.ismount(path):
+        path = os.path.dirname(path)
+    return path
+
+
+def free_space(roots, home):
+    """What is free on each file system holding a root, e.g. "1.2 TiB free on ~"."""
+    try:
+        home_dev = os.stat(home).st_dev
+    except OSError:
+        home_dev = None
+    seen, parts = set(), []
+    for root in roots:
+        try:
+            dev = os.stat(root).st_dev
+        except OSError:
+            continue
+        free = free_bytes(root)
+        if dev in seen or free is None:
+            continue
+        seen.add(dev)
+        parts.append("%s free on %s" % (human(free), "~" if dev == home_dev else show(mount_point(root))))
+    return ", ".join(parts)
 
 
 def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete", worktrees=False):
@@ -712,11 +743,13 @@ def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete
             else:
                 say("finished an interrupted delete in %s" % show(t.path))
     for t in stale:
-        before = free_bytes(home)
+        # Measured on the target's own file system: worktrees can be on another disk than $HOME.
+        before = free_bytes(t.path)
         result, why = delete(t)
-        gained = max(0, free_bytes(home) - before)
+        after = free_bytes(t.path)
         if result == "deleted":
             deleted += 1
+            gained = max(0, after - before) if before is not None and after is not None else 0
             freed += gained
             say("freed " + line(t, gained))
         else:
@@ -724,8 +757,9 @@ def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete
             say("%s %s: %s" % (result, show(t.path), why))
     for t in problems:
         say("not deletable: %s: %s" % (show(t.path), t.why))
-    say("done: freed %s from %s; %s%s; %s free" % (
-        human(freed), dirs(deleted), kept_text, "; %d failed" % failed if failed else "", human(free_bytes(home))))
+    space = free_space([os.path.realpath(r) for r in roots], home)
+    say("done: freed %s from %s; %s%s%s" % (
+        human(freed), dirs(deleted), kept_text, "; %d failed" % failed if failed else "", "; " + space if space else ""))
     return (1 if failed else 0), not blind
 
 

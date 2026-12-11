@@ -879,6 +879,50 @@ class Cli(Base):
         self.assertIn("deleted nothing", out[0])
         self.assert_untouched(t)
 
+    def test_freed_space_is_measured_on_the_targets_file_system(self):
+        # $HOME on another file system than the worktrees, e.g. /workplace on a Linux desktop
+        t = make_target(os.path.join(self.root, "proj"), days=30)
+        write(os.path.join(t, "debug", "deps", "libbig-abc.rlib"), b"x" * (32 << 20))
+        age_tree(t, 30)
+        other_volume_home = os.path.join(self.tmp, "home-on-another-volume")
+        os.makedirs(other_volume_home)
+        real_free_bytes = gc.free_bytes
+        measured = []
+
+        def free_bytes(path):
+            measured.append(path)
+            return 1 << 40 if path == other_volume_home else real_free_bytes(path)
+
+        out = []
+        with mock.patch.dict(os.environ, {"HOME": other_volume_home}), \
+                mock.patch.object(gc, "free_bytes", free_bytes):
+            gc.run(True, 7, [self.root], out.append)
+        self.assert_cleaned(t)
+        freed = [line for line in out if line.startswith("freed ")]
+        self.assertEqual(len(freed), 1, out)
+        self.assertIn("MiB", freed[0])
+        self.assertNotIn(other_volume_home, measured)
+
+    def test_summary_says_what_is_free_on_each_file_system(self):
+        workplace = os.path.join(self.tmp, "workplace")
+        make_target(os.path.join(workplace, "proj"), days=30)
+        real_stat = os.stat
+
+        def stat_(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            if not gc.contains(workplace, os.fspath(path)):
+                return st
+            fields = list(st)
+            fields[stat.ST_DEV] += 1  # as if a second disk were mounted on workplace
+            return os.stat_result(fields)
+
+        out = []
+        with mock.patch.dict(os.environ, {"HOME": self.root}), mock.patch.object(gc.os, "stat", stat_), \
+                mock.patch.object(gc.os.path, "ismount", lambda p: p in (workplace, os.sep)):
+            gc.run(True, 7, [self.root, workplace], out.append)
+        self.assertIn(" free on ~, ", out[-1])
+        self.assertTrue(out[-1].endswith(" free on " + workplace), out[-1])
+
     def test_delete_refuses_while_another_run_holds_the_lock(self):
         t = make_target(os.path.join(self.root, "proj"), days=30)
         self.hold_lock(SCRIPT)
