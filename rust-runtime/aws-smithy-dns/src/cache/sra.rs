@@ -38,9 +38,6 @@ where
     /// Priority queue of IpAddress structs ordered by the timepoint that the address should
     /// move from unhealthy back to healthy
     unhealthy_addresses_by_expiration: PriorityQueue<T, Reverse<Instant>>,
-
-    /// Number of times a tracked address has been used to complete a resolution request.
-    address_vend_counts: HashMap<T, u64>,
 }
 
 impl<T> GenerationalAddressSet<T>
@@ -53,7 +50,6 @@ where
             current_generation: 1,
             healthy_addresses: PriorityQueue::new(),
             unhealthy_addresses_by_expiration: PriorityQueue::new(),
-            address_vend_counts: HashMap::new(),
         }
     }
 
@@ -72,7 +68,6 @@ where
     fn add_address(&mut self, value: T) {
         if !self.contains(&value) {
             self.healthy_addresses.push(value.clone(), Reverse(0));
-            self.address_vend_counts.insert(value, 0);
         }
     }
 
@@ -80,7 +75,6 @@ where
     fn remove_address(&mut self, value: &T) {
         self.healthy_addresses.remove(value);
         self.unhealthy_addresses_by_expiration.remove(value);
-        self.address_vend_counts.remove(value);
     }
 
     /// Returns an address from the set to be appended into a DNS resolution result
@@ -119,9 +113,6 @@ where
         self.healthy_addresses
             .push(item.clone(), Reverse(self.current_generation));
 
-        let vend_count = self.address_vend_counts.get_mut(&item).unwrap();
-        *vend_count += 1;
-
         Some(item)
     }
 
@@ -143,20 +134,6 @@ where
             }
             // else leave it out as if it was banned
         }
-    }
-
-    fn compute_average_vend_ratio(&self) -> f64 {
-        if self.address_vend_counts.is_empty() {
-            return 0.0;
-        }
-
-        let vend_sum = self
-            .address_vend_counts
-            .values()
-            .copied()
-            .reduce(|a, b| a.saturating_add(b))
-            .unwrap();
-        (vend_sum as f64) / (self.address_vend_counts.len() as f64)
     }
 
     #[cfg(test)]
@@ -185,15 +162,6 @@ where
             )
         } else {
             None
-        }
-    }
-
-    #[cfg(test)]
-    fn get_vend_count(&self, address: T) -> u64 {
-        if let Some(count) = self.address_vend_counts.get(&address) {
-            *count
-        } else {
-            0
         }
     }
 }
@@ -234,12 +202,6 @@ struct HostEntry {
     /// reference to the resolver's configuration as we need its fields internally
     config: Arc<ResolverConfig>,
 }
-
-/// Cutoff to trigger passive resolution.  An address set's vend ratio
-/// (Sum(# of times an address has been vended) / (# of known addresses)) must be >= this
-/// constant value in order for a passive resolution to take place.  Passive resolution is
-/// intended for names that represent front end host sets rather than a single, fixed IP.
-const MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION: f64 = 2.0;
 
 impl HostEntry {
     /// Create a new HostEntry instance
@@ -497,14 +459,6 @@ impl HostEntry {
         }
     }
 
-    /// Heuristic check to determine if we should potentially perform a passive resolve (a
-    /// background resolve that was not trigger by an actual resolution request)
-    fn is_cache_underfilled(&self) -> bool {
-        self.ipv4_addresses.compute_average_vend_ratio() > MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION
-            || self.ipv6_addresses.compute_average_vend_ratio()
-                > MINIMUM_VEND_RATIO_FOR_PASSIVE_RESOLUTION
-    }
-
     /// Checks the state related to a host entry and determines the next time that service
     /// should be called for it.
     fn next_service_time(&self) -> Option<Instant> {
@@ -548,10 +502,8 @@ impl HostEntry {
         // try a passive resolve
         if self.config.use_passive_resolution() {
             self.last_passive_resolution_check_timepoint = now;
-            if self.is_cache_underfilled() {
-                let passive_request = ResolveRequest::builder(&self.name).build();
-                self.check_for_background_resolve(now, &passive_request, context);
-            }
+            let passive_request = ResolveRequest::builder(&self.name).build();
+            self.check_for_background_resolve(now, &passive_request, context);
         }
 
         true
@@ -584,8 +536,8 @@ impl SraCachingResolverState {
         if !self.hosts.contains_key(name) {
             let new_entry = HostEntry::new(name, self.config.clone());
 
-            self.update_service_time(name);
             self.hosts.insert(name.to_string(), new_entry);
+            self.update_service_time(name);
         }
 
         let host_entry = self.hosts.get_mut(request.request().name()).unwrap();
@@ -618,6 +570,11 @@ impl SraCachingResolverState {
         if let Some(entry) = self.hosts.get_mut(event.name()) {
             entry.handle_host_event(event);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_host_entry(&self, name: &str) -> bool {
+        self.hosts.contains_key(name)
     }
 }
 
@@ -672,7 +629,6 @@ impl CachingResolverState for SraCachingResolverState {
 #[cfg(test)]
 mod testing {
     use super::*;
-    use approx::assert_relative_eq;
     use aws_smithy_runtime_api::client::dns::{
         AddressPenaltyCategory, HostEventAddressPenalty, HostEventInformation,
     };
@@ -684,7 +640,6 @@ mod testing {
 
         assert!(address_set.empty());
         assert!(!address_set.contains(&Ipv4Addr::new(127, 0, 0, 1)));
-        assert_eq!(0, address_set.get_vend_count(Ipv4Addr::new(127, 0, 0, 1)));
     }
 
     #[test]
@@ -697,7 +652,6 @@ mod testing {
         assert!(address_set.contains(&loopback));
         assert_eq!(Some(0), address_set.get_healthy_data(loopback));
         assert_eq!(None, address_set.get_unhealthy_timestamp(loopback));
-        assert_eq!(0, address_set.get_vend_count(loopback));
 
         let local = Ipv4Addr::new(192, 168, 0, 1);
         address_set.add_address(local);
@@ -705,7 +659,6 @@ mod testing {
         assert!(address_set.contains(&local));
         assert_eq!(Some(0), address_set.get_healthy_data(local));
         assert_eq!(None, address_set.get_unhealthy_timestamp(local));
-        assert_eq!(0, address_set.get_vend_count(local));
     }
 
     #[test]
@@ -755,8 +708,6 @@ mod testing {
         assert!(acquired_addresses.contains(&loopback));
         assert!(acquired_addresses.contains(&local));
         assert_eq!(1, address_set.current_generation());
-        assert_eq!(1, address_set.get_vend_count(loopback));
-        assert_eq!(1, address_set.get_vend_count(local));
     }
 
     #[test]
@@ -778,7 +729,6 @@ mod testing {
         }
 
         assert_eq!(3, address_set.current_generation());
-        assert_eq!(3, address_set.get_vend_count(loopback));
     }
 
     #[test]
@@ -810,8 +760,6 @@ mod testing {
         }
 
         assert_eq!(3, address_set.current_generation());
-        assert_eq!(3, address_set.get_vend_count(loopback));
-        assert_eq!(3, address_set.get_vend_count(local));
     }
 
     #[test]
@@ -904,50 +852,6 @@ mod testing {
         acquired_addresses.push(address_set.acquire_address(now).unwrap());
         assert_eq!(local, acquired_addresses[0]);
         assert_eq!(local, acquired_addresses[1]);
-    }
-
-    #[test]
-    fn generation_address_set_vend_ratio_single_address() {
-        let mut address_set: GenerationalAddressSet<Ipv4Addr> = GenerationalAddressSet::new();
-        assert_relative_eq!(0.0, address_set.compute_average_vend_ratio());
-
-        let loopback = Ipv4Addr::new(127, 0, 0, 1);
-        address_set.add_address(loopback);
-        assert_relative_eq!(0.0, address_set.compute_average_vend_ratio());
-
-        let now = Instant::now();
-        address_set.acquire_address(now).unwrap();
-        assert_relative_eq!(1.0, address_set.compute_average_vend_ratio());
-
-        address_set.acquire_address(now).unwrap();
-        assert_relative_eq!(2.0, address_set.compute_average_vend_ratio());
-    }
-
-    #[test]
-    fn generation_address_set_vend_ratio_multi_address() {
-        let mut address_set: GenerationalAddressSet<Ipv4Addr> = GenerationalAddressSet::new();
-        assert_relative_eq!(0.0, address_set.compute_average_vend_ratio());
-
-        let loopback = Ipv4Addr::new(127, 0, 0, 1);
-        address_set.add_address(loopback);
-        assert_relative_eq!(0.0, address_set.compute_average_vend_ratio());
-
-        let now = Instant::now();
-        address_set.acquire_address(now).unwrap();
-        assert_relative_eq!(1.0, address_set.compute_average_vend_ratio());
-
-        let local = Ipv4Addr::new(192, 168, 0, 1);
-        address_set.add_address(local);
-        assert_relative_eq!(0.5, address_set.compute_average_vend_ratio());
-
-        address_set.acquire_address(now).unwrap();
-        assert_relative_eq!(1.0, address_set.compute_average_vend_ratio());
-
-        address_set.acquire_address(now).unwrap();
-        assert_relative_eq!(1.5, address_set.compute_average_vend_ratio());
-
-        address_set.acquire_address(now).unwrap();
-        assert_relative_eq!(2.0, address_set.compute_average_vend_ratio());
     }
 
     #[derive(Clone)]
@@ -2370,65 +2274,6 @@ mod testing {
     }
 
     #[test]
-    fn host_entry_cache_underfilled_single_address() {
-        let mut context = HostEntryTestContext::default();
-        initialize_resolution_test_context_single(&mut context);
-
-        submit_requests(&mut context, 1, 0);
-        assert_eq!(1, context.entry.pending_requests.len());
-
-        apply_mock_result_to_context(&mut context);
-
-        // both vend counts should be 1
-        assert!(!context.entry.is_cache_underfilled());
-
-        submit_requests(&mut context, 1, 0);
-
-        // both vend counts should be 2
-        assert!(!context.entry.is_cache_underfilled());
-
-        submit_requests(&mut context, 1, 0);
-
-        // both vend counts should be 3, crossing the threshold
-        assert!(context.entry.is_cache_underfilled());
-
-        context.mock_clock.advance_time(DEFAULT_CACHE_TTL);
-        context.entry.purge_expired();
-
-        assert!(!context.entry.is_cache_underfilled());
-    }
-
-    #[test]
-    fn host_entry_cache_underfilled_multi_address() {
-        let mut context = HostEntryTestContext::default();
-        initialize_resolution_test_context_multiple(&mut context);
-
-        submit_requests(&mut context, 1, 0);
-        assert_eq!(1, context.entry.pending_requests.len());
-
-        apply_mock_result_to_context(&mut context);
-
-        // both vend counts should be 1
-        assert!(!context.entry.is_cache_underfilled());
-
-        submit_requests(&mut context, 2, 0);
-        // both vend counts should be 3, crossing the threshold
-        assert!(context.entry.is_cache_underfilled());
-
-        // advance time enough to get a new background resolve, getting a second address
-        context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
-        submit_requests(&mut context, 1, 0);
-        apply_mock_result_to_context(&mut context);
-
-        // should barely not be underfilled now that we have two addresses and a total vend count of 4
-        assert!(!context.entry.is_cache_underfilled());
-
-        // but 1 more request should send us back over the threshold again
-        submit_requests(&mut context, 1, 0);
-        assert!(context.entry.is_cache_underfilled());
-    }
-
-    #[test]
     fn host_entry_service_passive_resolve_sequence() {
         let mut context = HostEntryTestContext::default();
         initialize_resolution_test_context_single(&mut context);
@@ -2446,9 +2291,7 @@ mod testing {
         );
         assert_eq!(1, context.mock_results.get_call_count());
 
-        // vend count is 3 and there's only one address available, so passive resolution should
-        // trigger every refresh delay
-
+        // passive resolution should trigger every refresh delay
         // nothing should happen if not enough time has passed
         assert!(context.entry.service(
             context.mock_clock.get_current_time(),
@@ -2492,39 +2335,7 @@ mod testing {
         assert_eq!(context.entry.last_passive_resolution_check_timepoint, now);
         assert_eq!(1, context.mock_results.get_call_count());
 
-        // vend count is 3 and there's only one address available, so passive resolution should
-        // trigger every refresh delay.  But we've disabled it, so it won't.
-
-        for _ in 0..4 {
-            // advance enough to trigger a background resolve if it wasn't already disabled
-            context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);
-            now = context.mock_clock.get_current_time();
-            assert!(context
-                .entry
-                .service(now, &context.operation_handler_context));
-
-            // nothing should have happened
-            assert_eq!(1, context.mock_results.get_call_count());
-        }
-    }
-
-    #[test]
-    fn host_entry_service_passive_resolve_no_sequence_if_cache_not_underfilled() {
-        let mut context = HostEntryTestContext::default();
-        initialize_resolution_test_context_single(&mut context);
-
-        submit_requests(&mut context, 1, 0);
-        assert_eq!(1, context.entry.pending_requests.len());
-
-        apply_mock_result_to_context(&mut context);
-
-        let mut now = context.mock_clock.get_current_time();
-        assert_eq!(context.entry.last_passive_resolution_check_timepoint, now);
-        assert_eq!(1, context.mock_results.get_call_count());
-
-        // vend count is 1 and there's only one address available, so passive resolution should
-        // not trigger.
-
+        // passive resolution should trigger every refresh delay.  But we've disabled it, so it won't.
         for _ in 0..4 {
             // advance enough to trigger a background resolve if it wasn't already disabled
             context.mock_clock.advance_time(DEFAULT_REFRESH_DELAY);

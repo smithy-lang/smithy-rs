@@ -33,11 +33,8 @@ an error.
   to that name (cached IPs plus passive/background resolution) will be dropped by the resolver.
 * By default, the caching resolver will conditionally perform "passive resolution" attempts at a
   frequency tied to the [refresh delay](ResolverConfigBuilder::with_refresh_delay) it was configured
-  with.  A passive resolution only takes place if
-  1. No background resolution has taken place in the previous [refresh delay](ResolverConfigBuilder::with_refresh_delay) interval.
-  1. A heuristic threshold is exceeded that attempts to track the average # of times that cached
-     IP addresses have been vended to requests
-
+  with.  A passive resolution only takes place if no background resolution has taken place in the
+  previous [refresh delay](ResolverConfigBuilder::with_refresh_delay) interval.
   This behavior can be disabled with
   [ResolverConfigBuilder::with_passive_resolution](ResolverConfigBuilder::with_use_passive_resolution)
 * Addresses are removed (by TTL) on a lazy basis only after a background resolve completes
@@ -648,6 +645,7 @@ pub(crate) mod testing {
     use super::*;
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
 
     #[derive(Default, Debug)]
     struct ResolveSuccessState {}
@@ -817,10 +815,59 @@ pub(crate) mod testing {
         }
     }
 
-    // New tests
-    //
-    //
-    // cache: approximate passive resolution with true elapsed
-    // cache: no passive resolution if disabled with true elapsed
-    // cache: self-cleanup with and without passive resolution
+    use std::sync::Mutex;
+
+    struct PassthroughResolverState {
+        state: Arc<Mutex<sra::SraCachingResolverState>>,
+    }
+
+    impl PassthroughResolverState {
+        fn new(config: Arc<ResolverConfig>) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(sra::SraCachingResolverState::new(config))),
+            }
+        }
+    }
+
+    impl CachingResolverState for PassthroughResolverState {
+        fn handle_operation(&mut self, context: &OperationHandlerContext, operation: ResolverOperation) {
+            self.state.lock().unwrap().handle_operation(context, operation);
+        }
+
+        fn til_next_service_time(&self) -> Duration {
+            self.state.lock().unwrap().til_next_service_time()
+        }
+
+        fn handle_service(&mut self, context: &crate::cache::OperationHandlerContext) {
+            self.state.lock().unwrap().handle_service(context);
+        }
+    }
+
+    #[test]
+    fn caching_resolver_cleans_up_after_inactivity() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let handle = runtime.handle().clone();
+        let config =             ResolverConfig::builder()
+            .with_runtime(handle.clone())
+            .with_resolution_inactivity_period(Duration::from_secs(3))
+            .build();
+        let arc_config = Arc::new(config);
+        let state = PassthroughResolverState::new(arc_config.clone());
+        let arc_sra = state.state.clone();
+
+        let resolver = SharedDnsResolver::new(ResolverImpl::new(
+            arc_config.clone(),
+            state,
+        ));
+
+        let host_name = "amazon.com";
+        let lookup_future = resolver.resolve(ResolveRequest::builder(host_name).build());
+        let _ = handle.block_on(lookup_future);
+
+        assert!(arc_sra.lock().unwrap().has_host_entry(host_name));
+
+        std::thread::sleep(Duration::from_secs(4));
+
+        assert!(!arc_sra.lock().unwrap().has_host_entry(host_name));
+    }
 }
