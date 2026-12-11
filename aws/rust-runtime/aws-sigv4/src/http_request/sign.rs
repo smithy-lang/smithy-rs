@@ -33,8 +33,8 @@ pub struct SignableRequest<'a> {
     body: SignableBody<'a>,
 }
 
-/// Redacts the values of sensitive headers and query params, such as credentials and
-/// customer-provided keys.
+/// Redacts the values of sensitive headers, such as credentials and customer-provided keys, and
+/// every query param value except those the signer adds (see `write_redacted_query`).
 impl Debug for SignableRequest<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignableRequest")
@@ -53,7 +53,7 @@ impl Debug for SignableRequest<'_> {
     }
 }
 
-/// Formats a URI with the values of sensitive query params redacted.
+/// Formats a URI with its query param values redacted (see `write_redacted_query`).
 struct RedactedUri<'a>(&'a Uri);
 
 impl Debug for RedactedUri<'_> {
@@ -62,7 +62,7 @@ impl Debug for RedactedUri<'_> {
         match uri.split_once('?') {
             Some((before_query, query)) => {
                 write!(f, "{before_query}?")?;
-                write_redacted_query(f, query, None)
+                write_redacted_query(f, query)
             }
             None => f.write_str(&uri),
         }
@@ -1223,7 +1223,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             "SignableRequest { method: \"PUT\", \
-            uri: https://some-endpoint.some-region.amazonaws.com/key?x-id=PutObject&X-Amz-Security-Token=** redacted (length=20) **, \
+            uri: https://some-endpoint.some-region.amazonaws.com/key?x-id=** redacted (length=9) **&X-Amz-Security-Token=** redacted (length=20) **, \
             headers: [(\"content-type\", \"text/plain\"), \
             (\"x-amz-server-side-encryption-customer-key\", ** redacted (length=32) **), \
             (\"Authorization\", ** redacted (length=24) **), \

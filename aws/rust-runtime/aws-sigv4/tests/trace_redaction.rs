@@ -111,7 +111,7 @@ fn trace_events_redact_session_token_and_sensitive_headers() {
         for (version, params) in signing_params(&identity, &settings) {
             let request = SignableRequest::new(
                 "PUT",
-                "https://bucket.s3.us-east-1.amazonaws.com/key",
+                "https://bucket.s3.us-east-1.amazonaws.com/key?key=notarealqueryvalue",
                 [
                     ("x-amz-server-side-encryption-customer-algorithm", "AES256"),
                     ("x-amz-server-side-encryption-customer-key", customer_key),
@@ -140,6 +140,7 @@ fn trace_events_redact_session_token_and_sensitive_headers() {
                 customer_key,
                 creds.session_token().unwrap(),
                 creds.secret_access_key(),
+                "notarealqueryvalue",
             ] {
                 assert!(!events.contains(sensitive), "{case}: expected redaction");
             }
@@ -150,6 +151,24 @@ fn trace_events_redact_session_token_and_sensitive_headers() {
                     events.contains("X-Amz-Credential=ANOTREAL%2F20150830%2F"),
                     "{case}"
                 );
+                // The params the signer adds keep their values
+                let mut signer_params = vec![
+                    "X-Amz-Algorithm",
+                    "X-Amz-Credential",
+                    "X-Amz-Date",
+                    "X-Amz-Expires",
+                    "X-Amz-SignedHeaders",
+                ];
+                if version == "SigV4a" {
+                    signer_params.push("X-Amz-Region-Set");
+                }
+                for param in signer_params {
+                    assert!(events.contains(&format!("{param}=")), "{case}: {param}");
+                    assert!(
+                        !events.contains(&format!("{param}=** redacted")),
+                        "{case}: {param}"
+                    );
+                }
             }
         }
     }

@@ -18,7 +18,6 @@ use aws_smithy_http::query_writer::QueryWriter;
 use http::header::{AsHeaderName, HeaderName, HOST};
 use http::uri::{Port, Scheme};
 use http::{HeaderMap, HeaderValue, Uri};
-use percent_encoding::percent_decode_str;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
@@ -56,17 +55,17 @@ pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
         .any(|d| name.eq_ignore_ascii_case(d))
 }
 
-/// Query parameter names whose values are redacted when a canonical request is logged: the
-/// session token of a request signed with query parameters, such as a presigned URL.
+/// Query params the signer adds whose values are redacted when `SigningInstructions` are logged:
+/// the session token of a request signed with query parameters, such as a presigned URL.
 const SIGV4_SENSITIVE_QUERY_PARAMS: &[&str] = &[
     param::X_AMZ_SECURITY_TOKEN,
     // S3 Express One Zone session token
     "X-Amz-S3session-Token",
 ];
 
-/// Returns true if the value of the query param `name` is redacted when a request is logged: it
-/// is in `SIGV4_SENSITIVE_QUERY_PARAMS`, or it is the name the session token is signed under (see
-/// `SigningSettings::session_token_name_override`).
+/// Returns true if the value of the signing param `name` is redacted when `SigningInstructions`
+/// are logged: it is in `SIGV4_SENSITIVE_QUERY_PARAMS`, or it is the name the session token is
+/// signed under (see `SigningSettings::session_token_name_override`).
 pub(super) fn is_sensitive_query_param(
     name: &str,
     session_token_name_override: Option<&str>,
@@ -78,23 +77,29 @@ pub(super) fn is_sensitive_query_param(
             .is_some_and(|token_name| name.eq_ignore_ascii_case(token_name))
 }
 
-/// Writes the query string `query` with the values of sensitive params redacted (see
-/// [`is_sensitive_query_param`]). Param names are percent-decoded before they are checked.
-pub(super) fn write_redacted_query(
-    f: &mut fmt::Formatter<'_>,
-    query: &str,
-    session_token_name_override: Option<&str>,
-) -> fmt::Result {
+/// Query params the signer adds when it signs with query params, such as for a presigned URL,
+/// whose values are written when a request is logged.
+const SIGV4_LOGGED_QUERY_PARAMS: &[&str] = &[
+    param::X_AMZ_ALGORITHM,
+    param::X_AMZ_CREDENTIAL,
+    param::X_AMZ_DATE,
+    param::X_AMZ_EXPIRES,
+    param::X_AMZ_SIGNED_HEADERS,
+    // SigV4a
+    "X-Amz-Region-Set",
+];
+
+/// Writes the query string `query` with every param value redacted, except the values of the
+/// params in `SIGV4_LOGGED_QUERY_PARAMS`. Any other value is whatever a caller or a service model
+/// put in the query, so only its length is written. A param without a value is written as it is.
+pub(super) fn write_redacted_query(f: &mut fmt::Formatter<'_>, query: &str) -> fmt::Result {
     for (i, pair) in query.split('&').enumerate() {
         if i > 0 {
             f.write_str("&")?;
         }
         match pair.split_once('=') {
             Some((name, value))
-                if is_sensitive_query_param(
-                    &percent_decode_str(name).decode_utf8_lossy(),
-                    session_token_name_override,
-                ) =>
+                if !value.is_empty() && !SIGV4_LOGGED_QUERY_PARAMS.contains(&name) =>
             {
                 write!(f, "{name}=** redacted (length={}) **", value.len())?
             }
@@ -202,9 +207,6 @@ pub(crate) struct CanonicalRequest<'a> {
     pub(crate) params: Option<String>,
     pub(crate) headers: HeaderMap,
     pub(crate) values: SignatureValues<'a>,
-    // The name the session token is signed under, if overridden, so that the redacted `Display`
-    // can redact it in the query string
-    session_token_name_override: Option<&'static str>,
 }
 
 impl CanonicalRequest<'_> {
@@ -311,7 +313,6 @@ impl CanonicalRequest<'_> {
             params: Self::params(req.uri(), &values, params.settings()),
             headers: canonical_headers,
             values,
-            session_token_name_override: params.settings().session_token_name_override,
         };
         Ok(creq)
     }
@@ -560,8 +561,9 @@ impl CanonicalRequest<'_> {
         }
     }
 
-    /// Returns a wrapper whose `Display` impl redacts sensitive header and query param values.
-    /// The session token is redacted too, whether it is signed as a header or as a query param.
+    /// Returns a wrapper whose `Display` impl redacts sensitive header values, and every query
+    /// param value except those in `SIGV4_LOGGED_QUERY_PARAMS`. The session token is redacted
+    /// too, whether it is signed as a header or as a query param.
     /// Use this for logging; use the plain `Display` impl (`to_string()`) when the
     /// raw canonical request is required (e.g. for signature computation).
     pub(crate) fn redacted(&self) -> RedactedCanonicalRequest<'_, '_> {
@@ -589,8 +591,8 @@ impl fmt::Display for CanonicalRequest<'_> {
 
 /// A wrapper around `CanonicalRequest` whose `Display` impl redacts sensitive
 /// header values. Use this when logging a canonical request, to avoid leaking
-/// credentials or session tokens into log output. Sensitive query param values
-/// are redacted too. The plain `Display` impl on
+/// credentials or session tokens into log output. Query param values are redacted
+/// too, except those in `SIGV4_LOGGED_QUERY_PARAMS`. The plain `Display` impl on
 /// `CanonicalRequest` remains unchanged and produces the raw canonical form
 /// required for signature computation.
 pub(crate) struct RedactedCanonicalRequest<'a, 'b>(&'a CanonicalRequest<'b>);
@@ -599,11 +601,7 @@ impl fmt::Display for RedactedCanonicalRequest<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{}", self.0.method)?;
         writeln!(f, "{}", self.0.path)?;
-        write_redacted_query(
-            f,
-            self.0.params.as_deref().unwrap_or(""),
-            self.0.session_token_name_override,
-        )?;
+        write_redacted_query(f, self.0.params.as_deref().unwrap_or(""))?;
         writeln!(f)?;
         for header in &self.0.values.signed_headers().headers {
             write!(f, "{}:", header.0.as_str())?;
@@ -1428,7 +1426,10 @@ mod tests {
                 "{output}"
             );
             assert!(output.contains("X-Amz-Expires=60&"), "{output}");
-            assert!(output.contains("color=blue"), "{output}");
+            assert!(
+                output.contains("&color=** redacted (length=4) **"),
+                "{output}"
+            );
             assert!(
                 creq.to_string()
                     .contains(&format!("{param}=notarealsessiontoken")),
@@ -1446,7 +1447,7 @@ mod tests {
                 &X-Amz-Credential=ANOTREAL%2F20210511%2Ftest-region%2Ftestservicename%2Faws4_request\
                 &X-Amz-Date=20210511T154045Z&X-Amz-Expires=30\
                 &X-Amz-SignedHeaders=host\
-                &X-Custom-Token=** redacted (length=20) **&list-type=2",
+                &X-Custom-Token=** redacted (length=20) **&list-type=** redacted (length=1) **",
             ),
             // The canonical query string holds the percent-encoded name
             (
@@ -1455,7 +1456,7 @@ mod tests {
                 &X-Amz-Credential=ANOTREAL%2F20210511%2Ftest-region%2Ftestservicename%2Faws4_request\
                 &X-Amz-Date=20210511T154045Z&X-Amz-Expires=30\
                 &X-Amz-SignedHeaders=host\
-                &X-Amz-Token%21=** redacted (length=20) **&list-type=2",
+                &X-Amz-Token%21=** redacted (length=20) **&list-type=** redacted (length=1) **",
             ),
         ] {
             let request = http::Request::builder()
