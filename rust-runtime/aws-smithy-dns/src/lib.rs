@@ -14,3 +14,6 @@ pub mod hickory;
 
 #[cfg(all(feature = "hickory-dns", not(target_family = "wasm")))]
 pub use hickory::HickoryDnsResolver;
+
+#[cfg(all(feature = "cache", not(target_family = "wasm")))]
+pub mod cache;
