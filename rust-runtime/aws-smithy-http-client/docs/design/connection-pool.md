@@ -729,7 +729,9 @@ only path that releases the permit.
 Admission stores free capacity as a count. Removing one unit creates a non-`Copy` `Permit` with a
 never-reused diagnostic identity. Delivery materializes that value into the `CapacityLease`; lease return
 increments the free count rather than storing returned permits. The representation avoids an allocation
-on capacity return while the permit and lease types preserve linear ownership.
+on capacity return while the permit and lease types preserve linear ownership. Debug and test builds also
+record the identities of outstanding permits, reject a returned identity that is not outstanding, and panic
+when a permit is dropped instead of returned.
 
 The spawned connection driver is wrapped by a **driver lifecycle guard** armed only after the record and its
 generation-specific close authority exist. The guard holds a non-retaining close handle, not the lease. If
@@ -1271,7 +1273,7 @@ returns the supplier to its index and advances or settles the match. Dropping
 an `H1ReservationAction` or `H1CancellationAction` clears the cell reservation
 and settles the admission match. Dropping an `H1Candidate` returns its sender
 before the supplier cell becomes selectable again. Dropping a `DeliveryGuard`
-returns the permit to admission. Fallbacks run no connector, protocol, wake, or
+returns the permit to admission. Fallbacks run no connector, protocol, waker, or
 listener code while a pool lock is held.
 
 A fallback invoked from `Drop` may synchronously acquire a bounded sequence of pool locks to publish its
@@ -1643,9 +1645,12 @@ checks specified in [Appendix B](#appendix-b-validation).
   transition or executes its typed fallback, so a demand assignment cannot remain pending solely because the
   executing future was dropped.
 * **Cross-lock isolation** [safety] — admission and cell locks are never nested, and no pool lock is held
-  across an await or while running connector, protocol, wake, or listener code. A synchronous fallback may
-  visit a bounded sequence of lock domains but holds at most one pool lock at a time; each transition retains
-  an idempotent fallback, and wakes and callbacks remain deferred until after unlock.
+  across an await or while running connector, protocol, waker, or listener code. Waker code includes a
+  waker's `clone` and `drop` as well as its `wake`: a poll clones the task's waker before locking and drops
+  any waker it displaces after unlocking, and cancellation moves the cancelled waiter's waker out of the lock
+  and drops it without waking it. A
+  synchronous fallback may visit a bounded sequence of lock domains but holds at most one pool lock at a time;
+  each transition retains an idempotent fallback, and wakes and callbacks remain deferred until after unlock.
 * **Bounded peer discovery** [optimization] — reuse and route work select connection state from stored
   origin or group heads and validate one cell rather than scanning cells or connections. H1 supply is linked
   once and repaired eagerly; a cell submits again only when its complete returnable or peer-blocked status

@@ -170,19 +170,30 @@ impl PartitionMaintenance {
     }
 
     /// Polls until a deadline publication or shutdown changes `observed`.
+    ///
+    /// The task's waker is cloned before taking the scheduler lock, and
+    /// whichever waker this poll no longer needs is dropped after releasing
+    /// it. Raw-waker `clone` and `drop` callbacks run executor code, which
+    /// must never run while a pool lock is held.
     fn poll_revision(&self, observed: u64, cx: &Context<'_>) -> Poll<()> {
-        let mut state = self.state.lock();
-        if state.shutdown || state.revision != observed {
-            return Poll::Ready(());
-        }
-        if state
-            .waker
-            .as_ref()
-            .is_none_or(|registered| !registered.will_wake(cx.waker()))
-        {
-            state.waker = Some(cx.waker().clone());
-        }
-        Poll::Pending
+        let mut waker = Some(cx.waker().clone());
+        let poll = {
+            let mut state = self.state.lock();
+            if state.shutdown || state.revision != observed {
+                Poll::Ready(())
+            } else {
+                if state
+                    .waker
+                    .as_ref()
+                    .is_none_or(|registered| !registered.will_wake(cx.waker()))
+                {
+                    waker = std::mem::replace(&mut state.waker, waker.take());
+                }
+                Poll::Pending
+            }
+        };
+        drop(waker);
+        poll
     }
 
     #[cfg(all(test, smithy_http_client_loom))]
@@ -593,6 +604,147 @@ mod tests {
             self.submitted.fetch_add(1, Ordering::SeqCst);
             drop(driver);
         }
+    }
+
+    /// A poll must clone the task's waker before taking the scheduler lock.
+    ///
+    /// This waker shuts the scheduler down from its `clone` callback, so cloning
+    /// it while the scheduler lock is held would re-enter that lock. Cloning it
+    /// first lets the same poll observe the shutdown.
+    #[test]
+    fn polling_clones_the_task_waker_outside_the_scheduler_lock() {
+        let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
+        let observed = maintenance
+            .begin_scan()
+            .expect("new maintenance scheduler was shut down");
+        let hook = maintenance.clone();
+        let waker = crate::client::pool::test_waker::waker_with_clone_hook(move || hook.shutdown());
+
+        assert!(
+            maintenance
+                .poll_revision(observed, &Context::from_waker(&waker))
+                .is_ready(),
+            "the waker's clone callback did not run before the scheduler was read"
+        );
+    }
+
+    /// A poll whose waker already wakes the task drops its clone outside the
+    /// scheduler lock.
+    ///
+    /// The poll keeps the stored waker, so the handle it drops is its own
+    /// clone. This waker shuts the scheduler down each time one of its handles
+    /// is dropped, so dropping the clone while the scheduler lock is held would
+    /// re-enter that lock.
+    #[test]
+    fn repolling_with_the_stored_waker_drops_the_clone_outside_the_scheduler_lock() {
+        let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
+        let observed = maintenance
+            .begin_scan()
+            .expect("new maintenance scheduler was shut down");
+        let drops = Arc::new(AtomicU64::new(0));
+        let hook = maintenance.clone();
+        let hook_drops = drops.clone();
+        let waker = crate::client::pool::test_waker::waker_with_drop_hook(move || {
+            hook_drops.fetch_add(1, Ordering::SeqCst);
+            hook.shutdown();
+        });
+
+        assert!(maintenance
+            .poll_revision(observed, &Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(
+            0,
+            drops.load(Ordering::SeqCst),
+            "the first poll did not store its clone"
+        );
+        assert!(maintenance
+            .poll_revision(observed, &Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(
+            1,
+            drops.load(Ordering::SeqCst),
+            "the second poll did not drop its clone"
+        );
+    }
+
+    /// A waker displaced by a later poll must drop outside the scheduler lock.
+    ///
+    /// Raw-waker `clone` and `drop` callbacks run executor code. One that
+    /// re-enters the pool while the scheduler lock is held trips the
+    /// lock-nesting assertion in debug builds and deadlocks in release builds.
+    /// This waker shuts the scheduler down from its destructor.
+    #[test]
+    fn replacing_the_task_waker_drops_it_outside_the_scheduler_lock() {
+        let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
+        let observed = maintenance
+            .begin_scan()
+            .expect("new maintenance scheduler was shut down");
+        let hook = maintenance.clone();
+        let reentrant =
+            crate::client::pool::test_waker::waker_with_last_drop_hook(move || hook.shutdown());
+        assert!(maintenance
+            .poll_revision(observed, &Context::from_waker(&reentrant))
+            .is_pending());
+        drop(reentrant);
+
+        // The second poll displaces the reentrant waker. Its destructor then
+        // shuts the scheduler down, which only the next poll can observe.
+        let replacement = Context::from_waker(std::task::Waker::noop());
+        assert!(maintenance
+            .poll_revision(observed, &replacement)
+            .is_pending());
+        assert!(
+            maintenance.poll_revision(observed, &replacement).is_ready(),
+            "the displaced waker's destructor did not run"
+        );
+    }
+
+    /// Parks the task behind a waker whose `wake` shuts the scheduler down.
+    ///
+    /// Shutting down re-enters the scheduler lock, so a wake that runs while
+    /// that lock is held trips the lock-nesting assertion. The returned flag
+    /// records that the wake ran.
+    fn park_with_wake_reentrant_waker(maintenance: &Arc<PartitionMaintenance>) -> Arc<AtomicBool> {
+        let observed = maintenance
+            .begin_scan()
+            .expect("new maintenance scheduler was shut down");
+        let woken = Arc::new(AtomicBool::new(false));
+        let hook = maintenance.clone();
+        let hook_woken = woken.clone();
+        let waker = crate::client::pool::test_waker::waker_with_wake_hook(move || {
+            hook_woken.store(true, Ordering::SeqCst);
+            hook.shutdown();
+        });
+        assert!(maintenance
+            .poll_revision(observed, &Context::from_waker(&waker))
+            .is_pending());
+        woken
+    }
+
+    /// A deadline publication wakes the task after the scheduler lock is released.
+    #[test]
+    fn deadline_publication_wakes_the_task_outside_the_scheduler_lock() {
+        let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
+        let woken = park_with_wake_reentrant_waker(&maintenance);
+
+        maintenance.notify_deadline(Some(std::time::UNIX_EPOCH + Duration::from_secs(1)));
+        assert!(
+            woken.load(Ordering::SeqCst),
+            "the published deadline did not wake the task"
+        );
+    }
+
+    /// Shutdown wakes the task after the scheduler lock is released.
+    #[test]
+    fn shutdown_wakes_the_task_outside_the_scheduler_lock() {
+        let maintenance = PartitionMaintenance::new(MaintenanceConfig::default());
+        let woken = park_with_wake_reentrant_waker(&maintenance);
+
+        maintenance.shutdown();
+        assert!(
+            woken.load(Ordering::SeqCst),
+            "shutdown did not wake the task"
+        );
     }
 
     #[test]
