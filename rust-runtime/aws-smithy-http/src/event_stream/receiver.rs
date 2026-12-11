@@ -180,6 +180,21 @@ impl<T, E> Receiver<T, E> {
         }
     }
 
+    /// Creates a new `Receiver` that also rejects, without buffering it, a message that declares
+    /// more than 128 KiB of headers or 24 MiB of payload.
+    ///
+    /// The event stream specification requires services to enforce these limits, and clients not
+    /// to, so only servers use this.
+    pub fn new_with_size_limits(
+        unmarshaller: impl UnmarshallMessage<Output = T, Error = E> + Send + Sync + 'static,
+        body: SdkBody,
+    ) -> Self {
+        Receiver {
+            decoder: MessageFrameDecoder::new_with_size_limits(),
+            ..Self::new(unmarshaller, body)
+        }
+    }
+
     fn unmarshall(&self, message: Message) -> Result<Option<T>, SdkError<E, RawMessage>> {
         match self.unmarshaller.unmarshall(&message) {
             Ok(unmarshalled) => match unmarshalled {
@@ -225,8 +240,8 @@ impl<T, E> Receiver<T, E> {
                     }
                     Ok(DecodedFrame::Incomplete) => {}
                     Err(err) => {
-                        // There is no message boundary to resume decoding from, so the stream
-                        // ends here instead of returning the same error on every call.
+                        // The specification requires the stream to end after a checksum failure,
+                        // and after an invalid prelude there is no message boundary to resume from.
                         self.buffer = RecvBuf::Terminated;
                         return Err(SdkError::response_error(
                             err,
@@ -599,14 +614,16 @@ mod tests {
 
         // A prelude with a valid checksum that declares a message of nearly 4 GiB, after which
         // the body stays open without sending the rest of the frame.
-        let prelude = Bytes::from_static(&[
-            0xff, 0xff, 0xff, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x7d, 0xaf, 0x68, 0x2e,
-        ]);
-        let chunk_stream = futures_util::stream::iter(map_to_frame(vec![Ok(prelude)]))
-            .chain(futures_util::stream::pending());
-        let stream_body = http_body_util::StreamBody::new(chunk_stream);
-        let body = SdkBody::from_body_1_x(stream_body);
-        let mut receiver = Receiver::<TestMessage, EventStreamError>::new(Unmarshaller, body);
+        let body = || {
+            let prelude = Bytes::from_static(&[
+                0xff, 0xff, 0xff, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x7d, 0xaf, 0x68, 0x2e,
+            ]);
+            let chunk_stream = futures_util::stream::iter(map_to_frame(vec![Ok(prelude)]))
+                .chain(futures_util::stream::pending());
+            SdkBody::from_body_1_x(http_body_util::StreamBody::new(chunk_stream))
+        };
+        let mut receiver =
+            Receiver::<TestMessage, EventStreamError>::new_with_size_limits(Unmarshaller, body());
 
         let err = receiver
             .recv()
@@ -616,13 +633,18 @@ mod tests {
         assert!(matches!(err, SdkError::ResponseError { .. }));
         let message = DisplayErrorContext(&err).to_string();
         assert!(message.contains("exceeds the limit"), "{message}");
+
+        // Without the size limits, as on a client, the receiver waits for the rest of the frame.
+        let mut receiver = Receiver::<TestMessage, EventStreamError>::new(Unmarshaller, body());
+        assert!(receiver.recv().now_or_never().is_none());
     }
 
     #[tokio::test]
     async fn receive_ends_the_stream_after_a_frame_that_cannot_be_decoded() {
         use futures_util::{FutureExt, StreamExt};
 
-        // Preludes that the decoder rejects, each followed by one more byte.
+        // Preludes that the decoder rejects, each followed by one more byte. Only a receiver with
+        // the size limits rejects the first one.
         let too_long = [
             0xff, 0xff, 0xff, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x7d, 0xaf, 0x68, 0x2e, 0x00,
         ];
@@ -631,13 +653,21 @@ mod tests {
         let too_short = [
             0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x90, 0xa2, 0x79, 0xa9, 0x00,
         ];
-        for chunk in [too_long, checksum_mismatch, too_short] {
+        for (chunk, size_limits) in [
+            (too_long, true),
+            (checksum_mismatch, false),
+            (too_short, false),
+        ] {
             // The body stays open, so reading it again would never complete.
             let chunks = map_to_frame(vec![Ok(Bytes::copy_from_slice(&chunk))]);
             let chunk_stream =
                 futures_util::stream::iter(chunks).chain(futures_util::stream::pending());
             let body = SdkBody::from_body_1_x(http_body_util::StreamBody::new(chunk_stream));
-            let mut receiver = Receiver::<TestMessage, EventStreamError>::new(Unmarshaller, body);
+            let mut receiver = if size_limits {
+                Receiver::<TestMessage, EventStreamError>::new_with_size_limits(Unmarshaller, body)
+            } else {
+                Receiver::<TestMessage, EventStreamError>::new(Unmarshaller, body)
+            };
 
             let first = receiver.recv().now_or_never().expect("must not wait");
             assert!(
