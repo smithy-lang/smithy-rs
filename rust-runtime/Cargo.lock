@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-eventstream"
-version = "0.61.6"
+version = "0.61.7"
 dependencies = [
  "arbitrary",
  "aws-smithy-types",
@@ -453,7 +453,7 @@ version = "0.3.0"
 
 [[package]]
 name = "aws-smithy-http"
-version = "0.64.3"
+version = "0.64.4"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-legacy-http"
-version = "0.63.4"
+version = "0.63.5"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
