@@ -33,6 +33,7 @@ use clap::Parser;
 use tokio::net::TcpListener;
 use tokio_rustls::{
     rustls::{
+        crypto::aws_lc_rs,
         pki_types::{CertificateDer, PrivateKeyDer},
         ServerConfig,
     },
@@ -214,10 +215,13 @@ pub async fn main() {
 pub fn acceptor(cert_path: &str, key_path: &str) -> TlsAcceptor {
     let certs = load_certs(cert_path);
     let key = load_key(key_path);
-    let mut server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .expect("could not create server config");
+    let mut server_config =
+        ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("could not set protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("could not create server config");
 
     // If we don't state we are accepting "h2", clients by default don't negotiate way up to http2.
     server_config.alpn_protocols = vec!["h2".into(), "http/1.1".into()];
