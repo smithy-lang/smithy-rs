@@ -45,6 +45,7 @@ aws-smithy-runtime-api = { path = "../../rust-runtime/aws-smithy-runtime-api", f
 aws-smithy-schema = { path = "../../rust-runtime/aws-smithy-schema" }
 aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types" }
 aws-smithy-xml = { path = "../../rust-runtime/aws-smithy-xml" }
+bytes = "1.11.1"
 fastrand = "2.3.0"
 futures-core = "0.3.34"
 futures-util = "0.3.34"
@@ -61,7 +62,6 @@ aws-sigv4 = { path = "../../aws/rust-runtime/aws-sigv4" }
 aws-smithy-async = { path = "../../rust-runtime/aws-smithy-async", features = ["test-util"] }
 aws-smithy-http-client = { path = "../../rust-runtime/aws-smithy-http-client", features = ["test-util"] }
 aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types", features = ["http-body-1-x", "rt-tokio"] }
-bytes = "1.11.1"
 http-body = "1.0.1"
 proptest = "1.11.0"
 tempfile = "3.27.0"

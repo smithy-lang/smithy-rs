@@ -13,6 +13,9 @@
                 },
                 {
                     "target": "example.checksums#PutStreamingWidget"
+                },
+                {
+                    "target": "example.checksums#GetWidget"
                 }
             ],
             "traits": {
@@ -115,6 +118,67 @@
             "type": "blob",
             "traits": {
                 "smithy.api#streaming": {}
+            }
+        },
+        "example.checksums#GetWidget": {
+            "type": "operation",
+            "input": {
+                "target": "example.checksums#GetWidgetInput"
+            },
+            "output": {
+                "target": "example.checksums#GetWidgetOutput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "GET",
+                    "uri": "/widgets",
+                    "code": 200
+                },
+                "aws.protocols#httpChecksum": {
+                    "requestValidationModeMember": "ChecksumMode",
+                    "responseAlgorithms": [
+                        "CRC32"
+                    ]
+                }
+            }
+        },
+        "example.checksums#GetWidgetInput": {
+            "type": "structure",
+            "members": {
+                "ChecksumMode": {
+                    "target": "example.checksums#ChecksumMode",
+                    "traits": {
+                        "smithy.api#httpHeader": "x-amz-checksum-mode"
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.checksums#ChecksumMode": {
+            "type": "enum",
+            "members": {
+                "ENABLED": {
+                    "target": "smithy.api#Unit",
+                    "traits": {
+                        "smithy.api#enumValue": "ENABLED"
+                    }
+                }
+            }
+        },
+        "example.checksums#GetWidgetOutput": {
+            "type": "structure",
+            "members": {
+                "Body": {
+                    "target": "example.checksums#WidgetData",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
             }
         }
     }

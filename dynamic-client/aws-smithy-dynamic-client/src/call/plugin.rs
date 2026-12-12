@@ -109,6 +109,10 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
             ));
         }
     }
+    #[cfg(feature = "aws")]
+    if let Some(interceptor) = crate::checksum::response_checksum_interceptor(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(interceptor));
+    }
     if compression::uses_gzip(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));
     }

@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::config::{BehaviorVersion, Config, RequestChecksumCalculation, RetryConfig};
+use crate::config::{
+    BehaviorVersion, Config, RequestChecksumCalculation, ResponseChecksumValidation, RetryConfig,
+};
 use crate::DynamicClient;
 use aws_smithy_async::test_util::instant_time_and_sleep;
-use aws_smithy_http_client::test_util::capture_request;
+use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
 use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
 use aws_smithy_runtime_api::client::http::{
     http_client_fn, HttpConnector, HttpConnectorFuture, SharedHttpConnector,
@@ -24,6 +26,9 @@ use std::time::UNIX_EPOCH;
 
 // The CRC32 of `{"data":"abc"}`, the body of each call, in base64.
 const BODY_CRC32: &str = "orTF/A==";
+
+// The CRC32 of `hello`, in base64.
+const HELLO_CRC32: &str = "NhCmhg==";
 
 // Returns a client of the checksums test model, with `config` layered over the test config.
 fn client(
@@ -170,8 +175,8 @@ async fn a_streaming_body_sends_the_checksum_as_an_aws_chunked_trailer() {
     let body = request.into_body().collect().await.unwrap().to_bytes();
     let body = std::str::from_utf8(&body).unwrap();
     assert_eq!(length, body.len());
-    // The CRC32 of `hello`, in base64.
-    assert!(body.contains("x-amz-checksum-crc32:NhCmhg=="), "{body}");
+    let trailer = format!("x-amz-checksum-crc32:{HELLO_CRC32}");
+    assert!(body.contains(&trailer), "{body}");
 }
 
 #[tokio::test]
@@ -260,7 +265,79 @@ async fn a_retry_sends_the_checksum_of_the_first_attempt() {
         .send()
         .await
         .unwrap();
-    // The CRC32 of `hello`, in base64.
-    let expected = "x-amz-checksum-crc32:NhCmhg==";
-    assert_eq!(vec![expected, expected], *trailers.lock().unwrap());
+    let expected = format!("x-amz-checksum-crc32:{HELLO_CRC32}");
+    assert_eq!(vec![expected.clone(), expected], *trailers.lock().unwrap());
+}
+
+// Calls `GetWidget` with `members`, on a client with `config` layered over the test config. The
+// response body is `hello`, and its CRC32 header is `checksum`. Returns the checksum mode header of
+// the request, and whether the response body reads without an error.
+async fn get(
+    members: &[(&str, &str)],
+    config: crate::config::Builder,
+    checksum: &'static str,
+) -> (Option<String>, bool) {
+    let mode = Arc::new(Mutex::new(None));
+    let sent = mode.clone();
+    let http_client = infallible_client_fn(move |request| {
+        *sent.lock().unwrap() = request
+            .headers()
+            .get("x-amz-checksum-mode")
+            .map(|mode| mode.to_str().unwrap().to_owned());
+        http::Response::builder()
+            .header("x-amz-checksum-crc32", checksum)
+            .body(SdkBody::from("hello"))
+            .unwrap()
+    });
+    let input = members
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), DocumentV2::String((*value).to_owned())))
+        .collect();
+    let mut output = client(http_client, config)
+        .call("GetWidget")
+        .input(DocumentV2::Object(input))
+        .send()
+        .await
+        .unwrap();
+    let read = output.take_payload().unwrap().collect().await.is_ok();
+    let mode = mode.lock().unwrap().clone();
+    (mode, read)
+}
+
+#[tokio::test]
+async fn a_response_with_a_matching_checksum_reads() {
+    let (mode, read) = get(&[], Config::builder(), HELLO_CRC32).await;
+    assert_eq!(Some("ENABLED"), mode.as_deref());
+    assert!(read);
+}
+
+#[tokio::test]
+async fn a_response_with_a_wrong_checksum_fails_to_read() {
+    let (_, read) = get(&[], Config::builder(), "AAAAAA==").await;
+    assert!(!read);
+}
+
+#[tokio::test]
+async fn when_required_skips_response_validation() {
+    let config = Config::builder().put(ResponseChecksumValidation::WhenRequired);
+    let (mode, read) = get(&[], config, "AAAAAA==").await;
+    assert_eq!(None, mode);
+    assert!(read);
+}
+
+#[tokio::test]
+async fn when_required_still_validates_a_call_that_enables_validation() {
+    let config = Config::builder().put(ResponseChecksumValidation::WhenRequired);
+    let (mode, read) = get(&[("ChecksumMode", "ENABLED")], config, "AAAAAA==").await;
+    assert_eq!(Some("ENABLED"), mode.as_deref());
+    assert!(!read);
+}
+
+#[tokio::test]
+async fn sdk_config_sets_the_response_checksum_validation() {
+    let sdk_config = aws_types::SdkConfig::builder()
+        .response_checksum_validation(ResponseChecksumValidation::WhenRequired)
+        .build();
+    let (mode, _) = get(&[], crate::config::Builder::from(&sdk_config), HELLO_CRC32).await;
+    assert_eq!(None, mode);
 }

@@ -119,12 +119,18 @@ const fn is_built_in_name(name: &[u8]) -> bool {
 mod aws {
     use super::{Applies, ConfigKey, EndpointBuiltIn};
     use aws_smithy_lang::ShapeId;
-    use aws_smithy_types::checksum_config::RequestChecksumCalculation;
+    use aws_smithy_types::checksum_config::{
+        RequestChecksumCalculation, ResponseChecksumValidation,
+    };
     use aws_types::endpoint_config::{AccountIdEndpointMode, UseDualStack, UseFips};
 
     const HTTP_CHECKSUM: ShapeId = ShapeId::from_static("aws.protocols#httpChecksum");
 
     impl ConfigKey for RequestChecksumCalculation {
+        const APPLIES: &'static [Applies] = &[Applies::Trait(HTTP_CHECKSUM)];
+    }
+
+    impl ConfigKey for ResponseChecksumValidation {
         const APPLIES: &'static [Applies] = &[Applies::Trait(HTTP_CHECKSUM)];
     }
 
