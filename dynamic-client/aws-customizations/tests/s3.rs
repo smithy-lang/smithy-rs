@@ -401,3 +401,35 @@ async fn a_call_without_credentials_is_unsigned() {
         .get("authorization")
         .is_none());
 }
+
+#[tokio::test]
+async fn delete_objects_sends_a_crc32_checksum() {
+    let (http_client, request) = capture_request(None);
+    let input = DocumentV2::Object(
+        [
+            ("Bucket".to_owned(), DocumentV2::String("cafe".to_owned())),
+            (
+                "Delete".to_owned(),
+                DocumentV2::Object(
+                    [(
+                        "Objects".to_owned(),
+                        DocumentV2::Array(vec![object(&[("Key", "beans.txt")])]),
+                    )]
+                    .into(),
+                ),
+            ),
+        ]
+        .into(),
+    );
+    let _ = s3(http_client)
+        .call("DeleteObjects")
+        .input(input)
+        .send()
+        .await;
+    let request = request.expect_request();
+    assert_eq!(
+        Some("CRC32"),
+        request.headers().get("x-amz-sdk-checksum-algorithm")
+    );
+    assert!(request.headers().get("x-amz-checksum-crc32").is_some());
+}

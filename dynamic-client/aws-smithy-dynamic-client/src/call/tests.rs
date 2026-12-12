@@ -23,6 +23,8 @@ use std::str::FromStr;
 use std::time::UNIX_EPOCH;
 
 mod aws_sdk;
+#[cfg(feature = "aws")]
+mod checksum;
 mod compression;
 mod config_override;
 mod errors;

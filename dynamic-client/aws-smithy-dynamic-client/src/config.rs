@@ -19,6 +19,8 @@ pub use aws_smithy_runtime::client::retries::RetryPartition;
 pub use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemePreference};
 pub use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
 pub use aws_smithy_runtime_api::client::stalled_stream_protection::StalledStreamProtectionConfig;
+#[cfg(feature = "aws")]
+pub use aws_smithy_types::checksum_config::RequestChecksumCalculation;
 pub use aws_smithy_types::retry::RetryConfig;
 pub use aws_smithy_types::timeout::TimeoutConfig;
 #[cfg(feature = "aws")]
@@ -824,6 +826,9 @@ impl From<&SdkConfig> for Builder {
         }
         if let Some(disable) = sdk_config.disable_request_compression() {
             builder = builder.put(DisableRequestCompression(disable));
+        }
+        if let Some(calculation) = sdk_config.request_checksum_calculation() {
+            builder = builder.put(calculation);
         }
         // As in generated clients, the request compression interceptor checks this minimum, and an
         // invalid minimum fails each call with `@requestCompression`.

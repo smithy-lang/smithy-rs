@@ -1,0 +1,48 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "example.checksums#Widgets": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                { "target": "example.checksums#PutWidget" },
+                { "target": "example.checksums#PutOptionalWidget" }
+            ],
+            "traits": { "aws.protocols#restJson1": {} }
+        },
+        "example.checksums#PutWidget": {
+            "type": "operation",
+            "input": { "target": "example.checksums#PutWidgetInput" },
+            "traits": {
+                "smithy.api#http": { "method": "PUT", "uri": "/widgets", "code": 200 },
+                "aws.protocols#httpChecksum": {
+                    "requestAlgorithmMember": "ChecksumAlgorithm",
+                    "requestChecksumRequired": true
+                }
+            }
+        },
+        "example.checksums#PutOptionalWidget": {
+            "type": "operation",
+            "input": { "target": "example.checksums#PutWidgetInput" },
+            "traits": {
+                "smithy.api#http": { "method": "PUT", "uri": "/optional-widgets", "code": 200 },
+                "aws.protocols#httpChecksum": { "requestAlgorithmMember": "ChecksumAlgorithm" }
+            }
+        },
+        "example.checksums#PutWidgetInput": {
+            "type": "structure",
+            "members": {
+                "ChecksumAlgorithm": {
+                    "target": "smithy.api#String",
+                    "traits": { "smithy.api#httpHeader": "x-amz-sdk-checksum-algorithm" }
+                },
+                "Checksum": {
+                    "target": "smithy.api#String",
+                    "traits": { "smithy.api#httpHeader": "x-amz-checksum-crc32" }
+                },
+                "data": { "target": "smithy.api#String" }
+            },
+            "traits": { "smithy.api#input": {} }
+        }
+    }
+}

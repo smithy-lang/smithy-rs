@@ -21,6 +21,8 @@
 
 mod auth;
 pub mod call;
+#[cfg(feature = "aws")]
+mod checksum;
 pub mod client;
 mod compression;
 pub mod config;

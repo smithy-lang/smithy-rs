@@ -19,7 +19,7 @@ default = ["aws", "default-https-client", "rt-tokio"]
 # TODO(dynamic-client): Default to the AWS-LC crypto backend for SigV4 signing once
 # https://github.com/smithy-lang/smithy-rs/pull/4874 merges. Keep a feature that selects the
 # RustCrypto backend, so WebAssembly builds still work.
-aws = ["dep:aws-credential-types", "dep:aws-runtime", "dep:aws-types", "aws-runtime/sigv4a", "aws-runtime/event-stream", "dep:regex-lite", "aws-smithy-dynamic-client-api/aws"]
+aws = ["dep:aws-credential-types", "dep:aws-smithy-checksums", "dep:aws-runtime", "dep:aws-types", "aws-runtime/sigv4a", "aws-runtime/event-stream", "dep:regex-lite", "aws-smithy-dynamic-client-api/aws"]
 # The default HTTP client, used when the config sets none.
 default-https-client = ["aws-smithy-runtime/default-https-client"]
 # The Tokio sleep, used when the config sets no sleep implementation.
@@ -32,6 +32,7 @@ aws-runtime = { path = "../../aws/rust-runtime/aws-runtime", optional = true }
 aws-types = { path = "../../aws/rust-runtime/aws-types", optional = true }
 aws-smithy-async = { path = "../../rust-runtime/aws-smithy-async" }
 aws-smithy-dynamic-client-api = { path = "../aws-smithy-dynamic-client-api" }
+aws-smithy-checksums = { path = "../../rust-runtime/aws-smithy-checksums", optional = true }
 aws-smithy-cbor = { path = "../../rust-runtime/aws-smithy-cbor" }
 aws-smithy-compression = { path = "../../rust-runtime/aws-smithy-compression" }
 aws-smithy-eventstream = { path = "../../rust-runtime/aws-smithy-eventstream" }
