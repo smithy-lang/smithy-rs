@@ -5,38 +5,7 @@
 
 #![allow(missing_docs)]
 
-use aws_smithy_http_server_metrics::smithy_metrics;
 use metrique::unit_of_work::metrics;
-
-#[smithy_metrics]
-#[metrics]
-#[derive(Default)]
-pub struct PokemonMetrics {
-    #[metrics(flatten)]
-    pub request_metrics: PokemonRequestMetrics,
-    #[metrics(flatten)]
-    pub response_metrics: PokemonResponseMetrics,
-    #[metrics(flatten)]
-    #[smithy_metrics(operation)]
-    pub operation_metrics: PokemonOperationMetrics,
-}
-
-#[metrics]
-#[derive(Default, Clone)]
-pub struct PokemonOperationMetrics {
-    #[metrics(flatten)]
-    pub get_pokemon_species_metrics: GetPokemonSpeciesMetrics,
-    #[metrics(flatten)]
-    pub get_storage_metrics: GetStorageMetrics,
-    #[metrics(flatten)]
-    pub get_server_statistics_metrics: GetServerStatisticsMetrics,
-    #[metrics(flatten)]
-    pub capture_pokemon_metrics: CapturePokemonMetrics,
-    #[metrics(flatten)]
-    pub check_health_metrics: CheckHealthMetrics,
-    #[metrics(flatten)]
-    pub stream_pokemon_radio_metrics: StreamPokemonRadioMetrics,
-}
 
 #[metrics]
 #[derive(Default, Clone)]
@@ -75,16 +44,4 @@ pub struct CheckHealthMetrics {
 #[derive(Default, Clone)]
 pub struct StreamPokemonRadioMetrics {
     pub stream_url: Option<String>,
-}
-
-#[metrics]
-#[derive(Default, Clone)]
-pub struct PokemonRequestMetrics {
-    pub test_request_metric: Option<String>,
-}
-
-#[metrics]
-#[derive(Default, Clone)]
-pub struct PokemonResponseMetrics {
-    pub test_response_metric: Option<String>,
 }

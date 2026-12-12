@@ -1,4 +1,170 @@
 <!-- Do not manually edit this file. Use the `changelogger` tool. -->
+December 11th, 2026
+===================
+**Breaking Changes:**
+- :warning::tada: (server) The API of `aws-smithy-http-server-metrics` has been simplified, reducing boilerplate and
+    error-proneness.
+
+    - Publishing metrics from operation handlers no longer requires a user-defined metrics entry struct.
+      Operation handlers can now extract `Metrics<T>` for any `#[metrics]` struct `T` implementing
+      `Default`, without declaring it anywhere else. A handler can extract several metrics types. Their
+      fields are added to the request's metrics entry through the `SmithyMetricsPool`, similar to
+      metrics contributed by middleware.
+
+      ```diff
+      @@ -1,16 +1,6 @@
+      -#[smithy_metrics]
+      -#[metrics]
+      -struct MyMetrics {
+      -    #[smithy_metrics(operation)]
+      -    #[metrics(flatten)]
+      -    operation_metrics: MyOperationMetrics,
+      -}
+      -
+      -let layer = MetricsLayer::builder()
+      -    .init_metrics(|_req| MyMetrics::default().append_on_drop(ServiceMetrics::sink()))
+      -    .build();
+      +let layer = MetricsLayer::new_with_sink(ServiceMetrics::sink());
+
+       async fn get_pokemon_species(
+           input: GetPokemonSpeciesInput,
+           mut metrics: Metrics<MyOperationMetrics>,
+       ) -> Result<GetPokemonSpeciesOutput, GetPokemonSpeciesError> { /* ... */ }
+      ```
+
+    - **Breaking:** The `#[smithy_metrics]` proc-macro has been removed, as it no longer serves any
+      purpose. With that removal, `aws-smithy-http-server-metrics` no longer depends onthe
+      `aws-smithy-http-server-metrics-macro` crate.
+
+    - To apply container-level `#[metrics(...)]` attributes such as `rename_all` or
+      `emf::dimension_sets` to the entry, define an entry type with the new **`custom_metrics!`** macro
+      and pass it to `MetricsLayerBuilder::entry`:
+
+      ```rust
+      custom_metrics! {
+          #[metrics(rename_all = "PascalCase")]
+          pub struct MyMetrics;
+      }
+      let layer = MetricsLayer::builder().entry::<MyMetrics>().build();
+      ```
+
+    - **Breaking:** `MetricsLayerBuilder::init_metrics` and `MetricsLayerBuilder::response_metrics` have
+      been removed. To record metrics derived from the request or response, use `SmithyMetricsPool` from
+      a `Layer` or `HttpPlugin` instead.
+    - **Breaking** (but unlikely to affect most consumers): `MetricsLayer` and `MetricsLayerBuilder` are
+      now generic over only the entry and sink types, and the builder no longer has typestate type
+      parameters. `MetricsLayerBuilder::build` is now an inherent method, replacing
+      `DefaultMetricsBuildExt`.
+    - **Breaking** (but unlikely to affect most consumers): Several APIs that were previously public but
+      documented as “not intended for direct use” are no longer public.
+    - Extracting `Metrics<T>` in a service that isn't wrapped in a `MetricsLayer` now fails with
+      `MetricsError::MissingMetricsLayer`, which replaces `MetricsError::UnknownExtension`.
+      `MetricsError::MetricAlreadyOpened` has been removed, as extracting the same metrics type more
+      than once is now allowed.
+    - If the operation handler publishes two metrics structs both having a field with the same name,
+      only one of those fields will be published. (Previously, both values would be sent to `metrique`,
+      with consequences that depended on the sink—for example, the EMF output may have had duplicate
+      keys, which could invalidate the entire entry.)
+- :warning::tada: (server, [smithy-rs#5001](https://github.com/smithy-lang/smithy-rs/issues/5001)) `aws-smithy-http-server` can now collect *standard server metrics* for each request. Because metrics
+    are collected from within the server itself, this change enables collection of certain kinds of
+    metrics that would be impossible to collect via external `Layer`s and `Plugin`s. Further details in
+    [RFC
+    49](https://smithy-lang.github.io/smithy-rs/design/rfcs/rfc0049_integrated_server_metrics.html).
+
+    `aws-smithy-http-server-metrics`'s `MetricsLayer` publishes these metrics when they are enabled.
+    `DefaultMetricsPlugin` is no longer necessary and has been removed (breaking change).
+
+    ```rust
+    use aws_smithy_http_server_metrics::MetricsLayer;
+    use tower::Layer;
+
+    let config = PokemonServiceConfig::builder()
+        .enable_standard_metrics()
+        .build();
+    let app = PokemonService::builder(config)
+        /* operation handlers... */
+        .build()?;
+    let app = MetricsLayer::new().layer(app);
+    ```
+
+    There are some minor changes to the way `aws-smithy-http-server-metrics` publishes metrics:
+
+    - Metrics are now published for unrouted requests. The `operation` field will be absent, naturally.
+    - Classification of requests into `success`, `client_error`, or `server_error` is now based on the
+      modeled result, rather than inferred from the HTTP status code of the serialized response.
+    - `operation_time` is no longer published, and `disable_default_operation_time_metric` has been
+      removed. Two new timings are published instead:
+        - `total_time`: the time from when the request reached the service until its response was fully
+          sent.
+        - `processing_time`: `total_time`, minus the time spent waiting for the request body to arrive
+          and sending the response. Unlike `operation_time`, it is not distorted by slow clients.
+    - `outstanding_requests` now counts all requests, even unrouted ones, and each request is now
+      counted for its entire duration, including the time it takes to send the response back to the
+      client.
+    - `service_version` is no longer published for services that don't have a version. (Previously an
+      empty string was published.)
+    - `http_status_code` reflects the final status code sent to the client. (Previously, outer layers
+      could modify the status code, and these modifications would not be reflected in
+      `http_status_code`.)
+
+
+    `aws-smithy-http-server` also exposes a new `RequestMetrics` API to allow other metrics-publishing
+    libraries (not just `aws-smithy-http-server-metrics`) to consume the collected metrics.
+
+    ```rust
+    use aws_smithy_http_server::metrics::RequestExt;
+    request.on_finish(|metrics| {
+        if let Some(metrics) = metrics {
+            // Publish `metrics`.
+        }
+    });
+    ```
+
+    In addition to the removal of `DefaultMetricsPlugin`, the following changes to
+    `aws-smithy-http-server` are technically also breaking, but unlikely to affect most applications:
+
+    - The fully parameterized type of generated services has changed. This is a breaking change if your
+      service's code spells out the complete name of the service type.
+        - Before: `PokemonService<RoutingService<RestRouter<Route>, RestJson1>>`
+        - After: `PokemonService<MetricsService<RoutingService<RestRouter<Route<RequestBody>>, RestJson1>>>`
+    - `MetricsService` converts each request's body to a `RequestBody` before passing the request on.
+      With generated serde, layers and HTTP plugins configured on the service now receive
+      `http::Request<RequestBody>`, as they already did with schema-based serde. Middleware that is
+      generic over the request body type is unaffected; middleware written for a specific body type,
+      such as `hyper::body::Incoming`, must be updated.
+    - With generated serde, the builder constructors (`PokemonService::builder` and the deprecated
+      `builder_with_plugins` and `builder_without_plugins`) no longer have a request body type
+      parameter: the builder's body type is always `RequestBody`.
+    - For services that directly use the `Router` trait API: the `Ok` variant of `Router::match_route`'s
+      return type is now wrapped in the `RouteMatch` struct.
+    - `RestRouter`, `AwsJsonRouter` and `RpcV2CborRouter` no longer implement `FromIterator`, and
+      `AwsJsonRouter::from_owned` and `RpcV2CborRouter::from_owned` are removed. These were
+      implementation details that were not intended to become part of the public API.
+
+    `aws-smithy-http-server` moves to 0.70.0 because of these changes. `aws-smithy-http-server-metrics`
+    moves to 0.5.0, to depend on it. This new version of `aws-smithy-http-server-metrics` removes the
+    `aws-smithy-http-server-065` and `aws-smithy-legacy-http-server` features, as it now requires
+    functionality that is not present in older versions of `aws-smithy-http-server`.
+- :warning: (server) The standard server metrics published by `aws-smithy-http-server-metrics`'s `MetricsLayer` are now
+    prefixed with `smithy_server_`. For example, `outstanding_requests` is now published as
+    `smithy_server_outstanding_requests`. Dashboards, alarms and EMF dimension sets that refer to these
+    metric names must be updated.
+
+**New this release:**
+- :tada: (client, @Mark-Simulacrum) The `aws-smithy-http-client` crate now advertises ML-KEM-1024 as a supported TLS key exchange group when using the AWS-LC or AWS-LC FIPS provider for rustls. A server that strongly prefers ML-KEM-1024 can now negotiate it, although this will cost a round trip in the handshake.
+- :tada: (client, [smithy-rs#5127](https://github.com/smithy-lang/smithy-rs/issues/5127)) Add `ResolveCachedIdentity::invalidate`. A service can reject a cached identity, and an identity cache can then use this method to mark that identity for refresh. The method receives the rejected identity, the runtime components and the config bag. Its default implementation does nothing, so existing identity caches keep working unchanged.
+- (client, [smithy-rs#5142](https://github.com/smithy-lang/smithy-rs/issues/5142), @marcbrooker) The orchestrator now iterates interceptors by reference instead of cloning each `SharedInterceptor` for every hook, which avoids atomic reference count updates on state shared between concurrent requests. `RuntimeComponents` and `RuntimeComponentsBuilder` gain an `interceptors_ref()` method; `interceptors()` is unchanged.
+- (all, [smithy-rs#5144](https://github.com/smithy-lang/smithy-rs/issues/5144), @marcbrooker) Speed up XML decoding in `aws-smithy-xml`. Plain elements, text and the end of the root element are now scanned directly from the bytes. Comments, CDATA, attributes below the root, prefixed or non-ASCII names, invalid characters, and anything after the root element other than whitespace are still read by `xmlparser`, so every document produces the same tokens and errors as before. Character data is read in a single pass using a byte-class table.
+- (client, [smithy-rs#5143](https://github.com/smithy-lang/smithy-rs/issues/5143), @marcbrooker) Generated operation runtime plugins now build their config layer and runtime components once per process instead of on every request. Neither depends on the request, so each request reuses a shared, immutable copy, which removes a batch of allocations and frees per call.
+
+    If you write your own client codegen decorators: code they emit into the `AdditionalRuntimePluginConfig`, `AdditionalInterceptors` and `RetryClassifiers` operation sections now runs once per process, and every request and client of the operation shares the result. That code must only produce values fixed at codegen time, and interceptors registered there must keep per-request state in the config bag's interceptor state rather than on themselves.
+
+**Contributors**
+Thank you for your contributions! ❤
+- @Mark-Simulacrum
+- @marcbrooker ([smithy-rs#5142](https://github.com/smithy-lang/smithy-rs/issues/5142), [smithy-rs#5143](https://github.com/smithy-lang/smithy-rs/issues/5143), [smithy-rs#5144](https://github.com/smithy-lang/smithy-rs/issues/5144))
+
+
 December 9th, 2026
 ==================
 **New this release:**

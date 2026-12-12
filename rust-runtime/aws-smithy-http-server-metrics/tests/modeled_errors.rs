@@ -3,11 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#![cfg(not(any(
-    feature = "aws-smithy-http-server-065",
-    feature = "aws-smithy-legacy-http-server"
-)))]
-
 use aws_smithy_http_server::{
     extension::ModeledErrorExtension,
     response::IntoResponse,
@@ -20,11 +15,8 @@ use aws_smithy_schema::shape_id;
 use http::StatusCode;
 use http_body_util::BodyExt;
 
-fn errors() -> [MetricsError; 2] {
-    [
-        MetricsError::UnknownExtension,
-        MetricsError::MetricAlreadyOpened,
-    ]
+fn errors() -> [MetricsError; 1] {
+    [MetricsError::MissingMetricsLayer]
 }
 
 #[tokio::test]
