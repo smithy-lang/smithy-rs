@@ -3,18 +3,49 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::config::{BehaviorVersion, Config, RequestChecksumCalculation};
+use crate::config::{BehaviorVersion, Config, RequestChecksumCalculation, RetryConfig};
 use crate::DynamicClient;
+use aws_smithy_async::test_util::instant_time_and_sleep;
 use aws_smithy_http_client::test_util::capture_request;
 use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
-use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
+use aws_smithy_runtime_api::client::http::{
+    http_client_fn, HttpConnector, HttpConnectorFuture, SharedHttpConnector,
+};
+use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
 use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
+use aws_smithy_types::body::SdkBody;
+use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::DocumentV2;
+use http_body_util::BodyExt;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 // The CRC32 of `{"data":"abc"}`, the body of each call, in base64.
 const BODY_CRC32: &str = "orTF/A==";
+
+// Returns a client of the checksums test model, with `config` layered over the test config.
+fn client(
+    http_client: impl aws_smithy_runtime_api::client::http::HttpClient + 'static,
+    config: crate::config::Builder,
+) -> DynamicClient {
+    let endpoint = StaticRuntimePlugin::new().with_runtime_components(
+        RuntimeComponentsBuilder::new("TestEndpoint")
+            .with_endpoint_resolver(Some(StaticUriEndpointResolver::uri("https://example.com"))),
+    );
+    DynamicClient::builder()
+        .model_file(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/checksums.json"))
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .runtime_plugin(endpoint),
+        )
+        .config(config)
+        .build()
+        .unwrap()
+}
 
 // Calls `operation` of the checksums test model with `members` and a `data` member, on a client
 // with `config` layered over the test config. Returns the request the client sent.
@@ -113,4 +144,123 @@ async fn sdk_config_sets_the_request_checksum_calculation() {
     )
     .await;
     assert!(request.headers().get("x-amz-checksum-crc32").is_none());
+}
+
+// Returns a streaming body of 5 bytes with a known length.
+fn streaming_body() -> ByteStream {
+    ByteStream::new(SdkBody::from_body_1_x(http_body_util::Full::new(
+        bytes::Bytes::from_static(b"hello"),
+    )))
+}
+
+#[tokio::test]
+async fn a_streaming_body_sends_the_checksum_as_an_aws_chunked_trailer() {
+    let (http_client, request) = capture_request(None);
+    let _ = client(http_client, Config::builder())
+        .call("PutStreamingWidget")
+        .payload(streaming_body())
+        .send()
+        .await;
+    let request = request.expect_request();
+    let headers = request.headers();
+    assert_eq!(Some("aws-chunked"), headers.get("content-encoding"));
+    assert_eq!(Some("x-amz-checksum-crc32"), headers.get("x-amz-trailer"));
+    assert_eq!(Some("5"), headers.get("x-amz-decoded-content-length"));
+    let length: usize = headers.get("content-length").unwrap().parse().unwrap();
+    let body = request.into_body().collect().await.unwrap().to_bytes();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert_eq!(length, body.len());
+    // The CRC32 of `hello`, in base64.
+    assert!(body.contains("x-amz-checksum-crc32:NhCmhg=="), "{body}");
+}
+
+#[tokio::test]
+async fn a_streaming_body_of_unknown_length_fails_before_it_sends() {
+    let (http_client, request) = capture_request(None);
+    let stream = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(
+        http_body::Frame::data(bytes::Bytes::from_static(b"hello")),
+    )]);
+    let body = ByteStream::new(SdkBody::from_body_1_x(http_body_util::StreamBody::new(
+        stream,
+    )));
+    let result = client(http_client, Config::builder())
+        .call("PutStreamingWidget")
+        .payload(body)
+        .send()
+        .await;
+    assert!(result.is_err());
+    request.expect_no_request();
+}
+
+#[tokio::test]
+async fn a_streaming_body_without_a_checksum_is_sent_as_is() {
+    let (http_client, request) = capture_request(None);
+    let config = Config::builder().put(RequestChecksumCalculation::WhenRequired);
+    let _ = client(http_client, config)
+        .call("PutStreamingWidget")
+        .payload(streaming_body())
+        .send()
+        .await;
+    let request = request.expect_request();
+    assert!(request.headers().get("content-encoding").is_none());
+    let body = request.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&b"hello"[..], &body[..]);
+}
+
+// Records the CRC32 trailer of each request it gets. It answers the first request with a 503 and
+// the others with a 200.
+#[derive(Debug)]
+struct TrailerRecorder(Arc<Mutex<Vec<String>>>);
+
+impl HttpConnector for TrailerRecorder {
+    fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+        let trailers = self.0.clone();
+        HttpConnectorFuture::new(async move {
+            let body = request.into_body().collect().await.unwrap().to_bytes();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            let trailer = body
+                .lines()
+                .find(|line| line.starts_with("x-amz-checksum-crc32:"))
+                .unwrap()
+                .to_owned();
+            let mut trailers = trailers.lock().unwrap();
+            trailers.push(trailer);
+            let status = if trailers.len() == 1 { 503 } else { 200 };
+            Ok(HttpResponse::new(
+                status.try_into().unwrap(),
+                SdkBody::from("{}"),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_retry_sends_the_checksum_of_the_first_attempt() {
+    // The body is `hello` until `TrailerRecorder` records the first request, and `jello` after
+    // that.
+    let trailers = Arc::new(Mutex::new(Vec::new()));
+    let sent = trailers.clone();
+    let body = SdkBody::retryable(move || {
+        let text: &'static [u8] = match sent.lock().unwrap().len() {
+            0 => b"hello",
+            _ => b"jello",
+        };
+        SdkBody::from_body_1_x(http_body_util::Full::new(bytes::Bytes::from_static(text)))
+    });
+    let recorder = trailers.clone();
+    let http_client =
+        http_client_fn(move |_, _| SharedHttpConnector::new(TrailerRecorder(recorder.clone())));
+    let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
+    let config = Config::builder()
+        .retry_config(RetryConfig::standard().with_max_attempts(2))
+        .sleep_impl(sleep);
+    client(http_client, config)
+        .call("PutStreamingWidget")
+        .payload(ByteStream::new(body))
+        .send()
+        .await
+        .unwrap();
+    // The CRC32 of `hello`, in base64.
+    let expected = "x-amz-checksum-crc32:NhCmhg==";
+    assert_eq!(vec![expected, expected], *trailers.lock().unwrap());
 }

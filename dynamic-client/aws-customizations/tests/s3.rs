@@ -13,6 +13,7 @@ use aws_smithy_dynamic_client::DynamicClient;
 use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
 use aws_smithy_runtime_api::client::http::HttpClient;
 use aws_smithy_types::body::SdkBody;
+use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::{DateTime, DocumentV2};
 use std::path::PathBuf;
@@ -40,6 +41,12 @@ fn object(members: &[(&str, &str)]) -> DocumentV2 {
             .map(|(name, value)| ((*name).to_owned(), DocumentV2::String((*value).to_owned())))
             .collect(),
     )
+}
+
+fn streaming_body() -> ByteStream {
+    ByteStream::new(SdkBody::from_body_1_x(http_body_util::Full::new(
+        bytes::Bytes::from_static(b"hello"),
+    )))
 }
 
 #[test]
@@ -400,6 +407,100 @@ async fn a_call_without_credentials_is_unsigned() {
         .headers()
         .get("authorization")
         .is_none());
+}
+
+#[tokio::test]
+async fn unsigned_streaming_put_over_http_uses_unsigned_chunks() {
+    let (http_client, request) = capture_request(None);
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .region(Region::new("us-east-1"))
+                .endpoint_url("http://localhost:9000")
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    let _ = s3
+        .call("PutObject")
+        .input(object(&[("Bucket", "cafe"), ("Key", "beans.txt")]))
+        .payload(streaming_body())
+        .send()
+        .await;
+    let request = request.expect_request();
+    assert!(request.headers().get("authorization").is_none());
+    let content_length: usize = request
+        .headers()
+        .get("content-length")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let body = http_body_util::BodyExt::collect(request.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert_eq!(content_length, body.len());
+    let signature = b";chunk-signature=";
+    assert!(!body
+        .windows(signature.len())
+        .any(|window| window == signature));
+    let checksum = b"x-amz-checksum-crc32:";
+    assert!(body
+        .windows(checksum.len())
+        .any(|window| window == checksum));
+    assert!(body.ends_with(b"\r\n\r\n"));
+}
+
+#[tokio::test]
+async fn signed_streaming_put_over_http_signs_chunks() {
+    let (http_client, request) = capture_request(None);
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .region(Region::new("us-east-1"))
+                .credentials_provider(Credentials::for_tests())
+                .endpoint_url("http://localhost:9000")
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    let _ = s3
+        .call("PutObject")
+        .input(object(&[("Bucket", "cafe"), ("Key", "beans.txt")]))
+        .payload(streaming_body())
+        .send()
+        .await;
+    let request = request.expect_request();
+    assert_eq!(
+        "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
+        request.headers().get("x-amz-content-sha256").unwrap()
+    );
+    let content_length: usize = request
+        .headers()
+        .get("content-length")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let body = http_body_util::BodyExt::collect(request.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert_eq!(content_length, body.len());
+    let signature = b";chunk-signature=";
+    assert!(body
+        .windows(signature.len())
+        .any(|window| window == signature));
+    let checksum = b"x-amz-checksum-crc32:";
+    assert!(body
+        .windows(checksum.len())
+        .any(|window| window == checksum));
+    assert!(body.ends_with(b"\r\n\r\n"));
 }
 
 #[tokio::test]

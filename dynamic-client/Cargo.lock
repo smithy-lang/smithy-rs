@@ -63,7 +63,9 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-smithy-xml",
+ "bytes",
  "http",
+ "http-body-util",
  "tokio",
 ]
 
@@ -230,6 +232,7 @@ dependencies = [
  "percent-encoding",
  "proptest",
  "regex-lite",
+ "tempfile",
  "tokio",
  "tracing",
  "url",
@@ -421,6 +424,7 @@ dependencies = [
  "base64-simd",
  "bytes",
  "bytes-utils",
+ "futures-core",
  "http",
  "http-body",
  "http-body-util",
@@ -430,6 +434,8 @@ dependencies = [
  "ryu",
  "serde",
  "time",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

@@ -101,6 +101,13 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     #[cfg(feature = "aws")]
     if let Some(interceptor) = crate::checksum::request_checksum_interceptor(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(interceptor));
+        // The checksum interceptor sets the trailer of the encoded body, so the client adds it
+        // first.
+        if crate::aws_chunked::has_streaming_input(&operation_view) {
+            components.push_interceptor(SharedInterceptor::permanent(
+                crate::aws_chunked::AwsChunkedContentEncodingInterceptor,
+            ));
+        }
     }
     if compression::uses_gzip(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));

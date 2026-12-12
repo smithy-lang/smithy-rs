@@ -20,6 +20,8 @@
 //! operations by name. Inputs and outputs are documents shaped by the model.
 
 mod auth;
+#[cfg(feature = "aws")]
+mod aws_chunked;
 pub mod call;
 #[cfg(feature = "aws")]
 mod checksum;
