@@ -10,7 +10,7 @@ use crate::config::{self, puts_plugin, ConfigParts};
 use crate::endpoint::{apply_endpoint_url, EndpointParamsInterceptor, InvalidEndpointUrl};
 use crate::error::DynamicOperationError;
 use crate::idempotency::{self, IdempotencyTokenInterceptor};
-use crate::serde::{DocumentDeserializer, DocumentSerializer};
+use crate::serde::{event_stream, DocumentDeserializer, DocumentSerializer};
 use crate::DynamicClient;
 use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::ShapeId;
@@ -20,6 +20,7 @@ use aws_smithy_runtime::client::identity::IdentityCache;
 use aws_smithy_runtime::client::retries::classifiers::{
     ModeledAsRetryableClassifier, TransientErrorClassifier,
 };
+use aws_smithy_runtime::client::stalled_stream_protection::StalledStreamProtectionInterceptor;
 use aws_smithy_runtime_api::client::auth::{AuthSchemeOptionResolverParams, SharedAuthScheme};
 use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
 use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
@@ -30,6 +31,13 @@ use aws_smithy_runtime_api::client::ser_de::{SharedRequestSerializer, SharedResp
 use aws_smithy_types::config_bag::Layer;
 
 const SENSITIVE: ShapeId = ShapeId::from_static("smithy.api#sensitive");
+
+// These operations can run longer than the stall grace period without transferring data.
+const STALLED_STREAM_OPT_OUT_IDS: &[&str] = &[
+    "com.amazonaws.lambda#Invoke",
+    "com.amazonaws.lambda#InvokeAsync",
+    "com.amazonaws.s3#CopyObject",
+];
 
 // Returns the operation plugin of one call. The plugin stores the same config as a generated
 // operation plugin.
@@ -91,6 +99,20 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     }
     if compression::uses_gzip(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));
+    }
+    // An event stream needs no stalled-stream protection. The operations in the opt-out list can
+    // run longer than the grace period without transferring data.
+    let operation_schema = client
+        .schemas
+        .operation(operation)
+        .expect("the client's operations are operation shapes of the model");
+    if !STALLED_STREAM_OPT_OUT_IDS.contains(&operation.as_str())
+        && event_stream(operation_schema.input()).is_none()
+        && event_stream(operation_schema.output()).is_none()
+    {
+        components.push_interceptor(SharedInterceptor::permanent(
+            StalledStreamProtectionInterceptor::default(),
+        ));
     }
     #[cfg(feature = "aws")]
     if modeled_sdk_id(&client.service_view()).is_some() {

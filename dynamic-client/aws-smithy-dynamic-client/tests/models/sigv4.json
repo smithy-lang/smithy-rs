@@ -34,6 +34,108 @@
                 }
             }
         },
+        "smithy.example#SignedEvents": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#Publish"
+                }
+            ],
+            "traits": {
+                "aws.protocols#restJson1": {},
+                "aws.auth#sigv4": {
+                    "name": "gizmo"
+                }
+            }
+        },
+        "smithy.example#SignedRpcEvents": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "smithy.example#PublishRpc"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_0": {},
+                "aws.auth#sigv4": {
+                    "name": "gizmo"
+                }
+            }
+        },
+        "smithy.example#PublishRpc": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#PublishRpcInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            }
+        },
+        "smithy.example#PublishRpcInput": {
+            "type": "structure",
+            "members": {
+                "topic": {
+                    "target": "smithy.api#String"
+                },
+                "events": {
+                    "target": "smithy.example#EventStream"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "smithy.example#Publish": {
+            "type": "operation",
+            "input": {
+                "target": "smithy.example#PublishInput"
+            },
+            "output": {
+                "target": "smithy.api#Unit"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "POST",
+                    "uri": "/events",
+                    "code": 200
+                }
+            }
+        },
+        "smithy.example#PublishInput": {
+            "type": "structure",
+            "members": {
+                "events": {
+                    "target": "smithy.example#EventStream",
+                    "traits": {
+                        "smithy.api#httpPayload": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "smithy.example#EventStream": {
+            "type": "union",
+            "members": {
+                "note": {
+                    "target": "smithy.example#Note"
+                }
+            },
+            "traits": {
+                "smithy.api#streaming": {}
+            }
+        },
+        "smithy.example#Note": {
+            "type": "structure",
+            "members": {
+                "text": {
+                    "target": "smithy.api#String"
+                }
+            }
+        },
         "smithy.example#GetThing": {
             "type": "operation"
         },

@@ -1,0 +1,84 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "example.stalled#Stalled": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "example.stalled#Normal"
+                }
+            ],
+            "traits": {
+                "aws.protocols#restJson1": {}
+            }
+        },
+        "example.stalled#Normal": {
+            "type": "operation",
+            "input": {
+                "target": "example.stalled#NormalInput"
+            },
+            "output": {
+                "target": "example.stalled#NormalOutput"
+            }
+        },
+        "example.stalled#NormalInput": {
+            "type": "structure",
+            "members": {
+                "id": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.stalled#NormalOutput": {
+            "type": "structure",
+            "members": {
+                "value": {
+                    "target": "smithy.api#String"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "com.amazonaws.lambda#Lambda": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "com.amazonaws.lambda#Invoke"
+                },
+                {
+                    "target": "com.amazonaws.lambda#InvokeAsync"
+                }
+            ],
+            "traits": {
+                "aws.protocols#restJson1": {}
+            }
+        },
+        "com.amazonaws.lambda#Invoke": {
+            "type": "operation"
+        },
+        "com.amazonaws.lambda#InvokeAsync": {
+            "type": "operation"
+        },
+        "com.amazonaws.s3#AmazonS3": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "com.amazonaws.s3#CopyObject"
+                }
+            ],
+            "traits": {
+                "aws.protocols#restJson1": {}
+            }
+        },
+        "com.amazonaws.s3#CopyObject": {
+            "type": "operation"
+        }
+    }
+}

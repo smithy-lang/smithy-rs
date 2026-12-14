@@ -389,7 +389,7 @@ mod tests {
             seen.lock()
                 .unwrap()
                 .push(header.map(|value| value.to_str().unwrap().to_owned()));
-            http_1x::Response::builder()
+            http::Response::builder()
                 .status(200)
                 .body(SdkBody::from("{}"))
                 .unwrap()

@@ -153,9 +153,7 @@ impl Intercept for RequestCompressionInterceptor {
             .append(gzip.header_name(), gzip.header_value());
         let body = request.take_body();
         let body = if body.is_streaming() {
-            request
-                .headers_mut()
-                .remove(http_1x::header::CONTENT_LENGTH);
+            request.headers_mut().remove(http::header::CONTENT_LENGTH);
             body.map(move |body| SdkBody::from_body_1_x(CompressedBody::new(body, gzip.clone())))
         } else {
             let body = CompressedBody::new(body, gzip).into_compressed_sdk_body()?;
@@ -164,7 +162,7 @@ impl Intercept for RequestCompressionInterceptor {
                 .expect("an in-memory body has a length");
             request
                 .headers_mut()
-                .insert(http_1x::header::CONTENT_LENGTH, length.to_string());
+                .insert(http::header::CONTENT_LENGTH, length.to_string());
             body
         };
         *request.body_mut() = body;

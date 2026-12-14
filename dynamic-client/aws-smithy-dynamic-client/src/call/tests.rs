@@ -26,16 +26,18 @@ mod aws_sdk;
 mod compression;
 mod config_override;
 mod errors;
+mod events;
 mod idempotency;
 mod input;
 mod operation_plugin;
 mod retries;
+mod streaming;
 mod struct_value;
 
 // Returns a client for the Sprockets test model. The HTTP client captures the request and
 // returns one response.
 fn client(status: u16, body: &'static str) -> (DynamicClient, CaptureRequestReceiver) {
-    let response = http_1x::Response::builder()
+    let response = http::Response::builder()
         .status(status)
         .body(SdkBody::from(body))
         .unwrap();
@@ -49,7 +51,7 @@ fn client(status: u16, body: &'static str) -> (DynamicClient, CaptureRequestRece
 fn client_with(config: crate::config::Builder) -> DynamicClient {
     let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
     let http_client = infallible_client_fn(|_| {
-        http_1x::Response::builder()
+        http::Response::builder()
             .status(200)
             .body(SdkBody::from(r#"{"id":"1"}"#))
             .unwrap()
@@ -77,6 +79,12 @@ fn sprocket(id: &str) -> DocumentV2 {
     DocumentV2::Object([("id".to_owned(), DocumentV2::String(id.to_owned()))].into())
 }
 
+// Returns an input event stream over `events`.
+pub(super) fn event_sender(events: Vec<DocumentV2>) -> EventSender {
+    EventSender::unfold(events.into_iter(), |mut events| async move {
+        events.next().map(|event| (event, events))
+    })
+}
 fn object<const N: usize>(members: [(&str, DocumentV2); N]) -> DocumentV2 {
     DocumentV2::Object(
         members
@@ -274,7 +282,7 @@ async fn a_present_nested_structure_gets_its_required_members() {
 async fn the_output_has_its_http_bound_members() {
     let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
     let http_client = infallible_client_fn(|_| {
-        http_1x::Response::builder()
+        http::Response::builder()
             .status(200)
             .header("x-color", "red")
             .header("x-meta-size", "large")

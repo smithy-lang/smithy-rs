@@ -6,7 +6,7 @@
 // Copied from `rust-runtime/inlineable/src/endpoint_lib/parse_url.rs`.
 
 use crate::endpoint_lib::diagnostic::DiagnosticCollector;
-use http_1x::Uri;
+use http::Uri;
 use url::{Host, Url as ParsedUrl};
 
 #[derive(PartialEq, Debug, Clone)]
