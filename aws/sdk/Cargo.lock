@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "aws-sigv4"
-version = "1.7.1"
+version = "1.7.2"
 dependencies = [
  "aws-credential-types",
  "aws-lc-rs",
