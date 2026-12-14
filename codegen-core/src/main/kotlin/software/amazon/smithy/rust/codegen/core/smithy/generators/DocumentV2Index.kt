@@ -191,14 +191,14 @@ class DocumentV2Index(model: Model) : KnowledgeIndex {
                     memberName = memberName,
                     type = v1Type.withDocumentV2(document, documentV2, member),
                     name = "${memberName.removePrefix("r##")}_v2",
-                    setterName = "${member.setterName()}_v2",
-                    getterName = "${member.getterName()}_v2",
+                    setterName = "${member.setterName(symbolProvider)}_v2",
+                    getterName = "${member.getterName(symbolProvider)}_v2",
                 )
             }
 
         val accessorOwners =
             shape.members().flatMap { member ->
-                listOf(symbolProvider.toMemberName(member).removePrefix("r##"), member.setterName(), member.getterName())
+                listOf(symbolProvider.toMemberName(member).removePrefix("r##"), member.setterName(symbolProvider), member.getterName(symbolProvider))
                     .map { it to member }
             }.toMap()
         val collisions = mutableListOf<DocumentV2NameCollision>()
