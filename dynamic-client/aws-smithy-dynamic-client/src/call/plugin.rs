@@ -157,6 +157,10 @@ pub(super) fn per_call_plugins(
     client: &DynamicClient,
     mut config_override: config::Builder,
 ) -> Result<Vec<SharedRuntimePlugin>, InvalidEndpointUrl> {
+    let mut child_config = config_override.clone();
+    child_config.interceptors.clear();
+    let mut child_layer = Layer::new("DynamicChildCallConfig");
+    child_layer.store_put(crate::client::child::PerCallConfig(child_config));
     let puts = std::mem::take(&mut config_override.puts);
     let endpoint_url = config_override.endpoint_url.take();
     warn_unused_keys(
@@ -192,5 +196,8 @@ pub(super) fn per_call_plugins(
             .with_runtime_components(components),
     ));
     plugins.extend(puts_plugin(&puts).map(SharedRuntimePlugin::new));
+    plugins.push(SharedRuntimePlugin::new(
+        StaticRuntimePlugin::new().with_config(child_layer.freeze()),
+    ));
     Ok(plugins)
 }

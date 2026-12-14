@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use struct_value::StructValue;
 
 mod builder;
+pub(crate) mod child;
 pub(crate) mod customization;
 mod struct_value;
 
@@ -74,6 +75,8 @@ pub struct DynamicClient {
     // clients apply them. The protocol and the service facts are stored in the config plugin's
     // layer.
     pub(crate) runtime_plugins: RuntimePlugins,
+    // The model, service, and config of this client, for a child client of the same service.
+    pub(crate) _child_parts: child::ChildClientParts,
 }
 
 impl DynamicClient {
@@ -88,6 +91,7 @@ impl DynamicClient {
         service: &ServiceView<'_>,
         endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
         runtime_plugins: RuntimePlugins,
+        child_parts: child::ChildClientParts,
     ) -> Self {
         let mut operations: Vec<ShapeId> = schemas.operation_ids().cloned().collect();
         operations.sort_by(|a, b| a.name().cmp(b.name()));
@@ -99,6 +103,7 @@ impl DynamicClient {
             unused_keys: Arc::default(),
             endpoint_parameters,
             runtime_plugins,
+            _child_parts: child_parts,
         }
     }
 

@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[derive(Clone, Debug, Default)]
 pub struct DynamicClientBuilder {
     model_file: Option<PathBuf>,
+    model: Option<Model>,
     service: Option<ShapeId>,
     config: config::Builder,
 }
@@ -95,17 +96,52 @@ impl DynamicClientBuilder {
     ///   `build()` reads each claim from
     ///   [`ClaimedCustomization`](config::ClaimedCustomization).
     pub fn build(self) -> Result<DynamicClient, BuildError> {
-        let path = self.model_file.ok_or_else(BuildError::missing_model)?;
-        let mut config = self.config;
+        let DynamicClientBuilder {
+            model_file,
+            model,
+            service,
+            config,
+        } = self;
+        let model = match model {
+            Some(model) => model,
+            None => {
+                let path = model_file.ok_or_else(BuildError::missing_model)?;
+                // TODO(dynamic-client): Also load Smithy IDL. Pick the loader by file extension,
+                // `.json` or `.smithy`, so `model_file(..)` stays the only setter. A fallback to
+                // IDL after a JSON failure would report an IDL syntax error for a broken JSON
+                // file.
+                Model::from_json_file(&path)
+                    .map_err(|source| BuildError::model_load_failed(path, source))?
+            }
+        };
         let behavior_version = config
             .behavior_version
             .ok_or_else(BuildError::missing_behavior_version)?;
-        // TODO(dynamic-client): Also load Smithy IDL. Pick the loader by file extension, `.json` or
-        // `.smithy`, so `model_file(..)` stays the only setter. A fallback to IDL after a JSON
-        // failure would report an IDL syntax error for a broken JSON file.
-        let model = Model::from_json_file(&path)
-            .map_err(|source| BuildError::model_load_failed(path, source))?;
-        let service_id = select_service(&model, self.service)?.id().clone();
+        let service_id = select_service(&model, service)?.id().clone();
+        Self::build_model(model, service_id, config, behavior_version)
+    }
+
+    // Builds a child client from a model that a parent client already holds.
+    pub(crate) fn from_parts(model: Model, service: ShapeId, config: config::Builder) -> Self {
+        Self {
+            model_file: None,
+            model: Some(model),
+            service: Some(service),
+            config,
+        }
+    }
+
+    // Builds a client from an in-memory model. `config` may hold the runtime components copied
+    // from the operation that creates a child client.
+    fn build_model(
+        model: Model,
+        service_id: ShapeId,
+        mut config: config::Builder,
+        behavior_version: BehaviorVersion,
+    ) -> Result<DynamicClient, BuildError> {
+        // A child client re-runs the transforms on the raw model, so it gets the same model.
+        let child_parts =
+            super::child::ChildClientParts::new(model.clone(), service_id.clone(), config.clone());
         // Reads each plugin's config layer in plugin order, so the transforms apply in that
         // order.
         let mut transforms = Vec::new();
@@ -126,7 +162,17 @@ impl DynamicClientBuilder {
         let (mut runtime_plugins, endpoints) =
             client_plugins(config, behavior_version, &model, &service, &puts)?;
         let endpoint_parameters = validate(&mut runtime_plugins, &service, endpoints)?;
-        let client = DynamicClient::new(schemas, &service, endpoint_parameters, runtime_plugins);
+        let mut child_layer = Layer::new("DynamicChildClient");
+        child_layer.store_put(child_parts.clone());
+        runtime_plugins = runtime_plugins
+            .with_client_plugin(StaticRuntimePlugin::new().with_config(child_layer.freeze()));
+        let client = DynamicClient::new(
+            schemas,
+            &service,
+            endpoint_parameters,
+            runtime_plugins,
+            child_parts,
+        );
         // Runs after the last step that can fail, so a failed build logs no warning.
         warn_unused_keys(
             &service,
