@@ -10,6 +10,9 @@
 /// Over time, new best-practice behaviors are introduced. However, these behaviors might not be
 /// backwards compatible. For example, a change which introduces new default timeouts or a new
 /// retry-mode for all operations might be the ideal behavior but could break existing applications.
+///
+/// See the [Smithy Rust changelog](https://github.com/smithy-lang/smithy-rs/blob/main/CHANGELOG.md)
+/// for a summary of behavior changes in each release.
 #[derive(Copy, Clone, PartialEq)]
 pub struct BehaviorVersion {
     inner: Inner,
