@@ -191,7 +191,8 @@ impl Builder {
     /// Sets the identity cache that holds resolved identities, such as credentials, until they
     /// expire.
     ///
-    /// Without one, the default lazy cache is used.
+    /// Without one, the default identity cache is used. The `aws` feature uses
+    /// `StaticStabilityCache`; other builds use the lazy cache.
     pub fn identity_cache(mut self, identity_cache: impl ResolveCachedIdentity + 'static) -> Self {
         self.identity_cache = Some(SharedIdentityCache::new(identity_cache));
         self

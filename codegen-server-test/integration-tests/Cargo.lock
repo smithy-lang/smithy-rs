@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-cbor"
-version = "0.64.1"
+version = "0.64.2"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-client"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-protocol-test",
@@ -104,8 +104,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-server"
-version = "0.69.1"
+version = "0.70.0"
 dependencies = [
+ "aws-smithy-async",
  "aws-smithy-cbor",
  "aws-smithy-eventstream",
  "aws-smithy-http",
@@ -129,6 +130,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "serde_urlencoded",
+ "sync_wrapper",
  "thiserror",
  "tokio",
  "tower 0.4.13",
@@ -198,9 +200,11 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-observability"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "tracing",
 ]
 
 [[package]]
@@ -212,7 +216,7 @@ dependencies = [
  "base64-simd",
  "cbor-diag",
  "ciborium",
- "http 0.2.12",
+ "http 1.4.0",
  "pretty_assertions",
  "regex-lite",
  "roxmltree",
@@ -222,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.16.2"
+version = "1.17.0"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-http",
@@ -244,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.19.2"
+version = "1.22.2"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",
@@ -268,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
@@ -277,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-types"
-version = "1.9.1"
+version = "1.9.5"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -290,7 +294,6 @@ dependencies = [
  "http-body-util",
  "hyper 0.14.32",
  "itoa",
- "num-integer",
  "pin-project-lite",
  "ryu",
  "serde",

@@ -167,6 +167,12 @@ fn client_plugins(
         ConnectionPoisoningInterceptor::new(),
     ));
     components.push_retry_classifier(HttpStatusCodeClassifier::default());
+    // With the `aws` feature, use the identity cache of an AWS SDK client. The config plugin
+    // runs later, so a cache set with `identity_cache(..)` still wins.
+    #[cfg(feature = "aws")]
+    components.set_identity_cache(Some(
+        aws_runtime::static_stability::StaticStabilityCache::builder().build(),
+    ));
     layer.store_put(protocol);
     // Each attempt resolves the auth scheme, then the identity, then the endpoint, as in
     // generated clients. So the endpoint resolver gets the identity's account ID.

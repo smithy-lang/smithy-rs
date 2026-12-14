@@ -16,6 +16,7 @@ use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime::client::auth::no_auth::{NoAuthScheme, NO_AUTH_SCHEME_ID};
 use aws_smithy_runtime::client::identity::no_auth::NoAuthIdentityResolver;
+#[cfg(not(feature = "aws"))]
 use aws_smithy_runtime::client::identity::IdentityCache;
 use aws_smithy_runtime::client::retries::classifiers::{
     ModeledAsRetryableClassifier, TransientErrorClassifier,
@@ -160,9 +161,14 @@ pub(super) fn per_call_plugins(
         apply_endpoint_url(url, parameters, &mut layer, &mut components)?;
     }
     // An override with its own identity resolver gets a short-lived identity cache, so the
-    // client's cache gains no partition for it. A plain lazy cache is enough, even for AWS. A
-    // per-call identity lives only as long as the call, so it needs no static stability cache.
+    // client's cache gains no partition for it. With the `aws` feature, use the same cache as an
+    // AWS SDK client. Other builds use a lazy cache with one partition.
     if components.has_identity_resolvers() && components.identity_cache().is_none() {
+        #[cfg(feature = "aws")]
+        components.set_identity_cache(Some(
+            aws_runtime::static_stability::StaticStabilityCache::builder().build(),
+        ));
+        #[cfg(not(feature = "aws"))]
         components.set_identity_cache(Some(IdentityCache::lazy().max_partitions(1).build()));
     }
     plugins.push(SharedRuntimePlugin::new(

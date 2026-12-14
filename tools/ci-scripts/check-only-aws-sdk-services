@@ -22,7 +22,7 @@ sed -i '/"examples\//d' Cargo.toml
 PARTITION="${1:-}"
 
 # Runs here because this is the full-SDK action GitHub Actions dispatches; its sibling
-# `check-aws-sdk-services`, which also runs it, is a local-only target. Asserting on resolved
+# `check-aws-sdk-services`, which also runs it, is not. Asserting on resolved
 # features is the one check no test can replace -- a non-validated crypto crate re-entering a FIPS
 # build changes nothing a test could observe -- so putting it only there would mean it never ran.
 #

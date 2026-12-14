@@ -16,9 +16,14 @@
 # toolchain and no `aws-lc-fips-sys` build -- the only check that can assert the FIPS graph on a
 # machine that cannot build the FIPS module.
 #
-# Run from the directory holding the generated SDK workspace. Both full-SDK actions invoke it:
-# `check-only-aws-sdk-services`, which GitHub Actions dispatches, and the local-only
-# `check-aws-sdk-services`.
+# Run from the directory holding the generated SDK workspace. Two actions invoke it.
+# `check-only-aws-sdk-services`, which GitHub Actions dispatches against the full SDK, runs it with
+# no arguments. `check-aws-sdk-services` passes `--allow-partial-sdk`, because it also runs against
+# SDKs generated with only a subset of services, such as a preview build of one service, and those
+# can contain none of the representative service crates below.
+#
+# Without `--allow-partial-sdk`, an SDK with none of the representative service crates is an error,
+# since the check would otherwise pass having asserted nothing. With it, that case is a skip.
 
 C_RED='\033[1;31m'
 C_GREEN='\033[1;32m'
@@ -26,6 +31,20 @@ C_YELLOW='\033[1;33m'
 C_RESET='\033[0m'
 
 set -u
+
+allow_partial_sdk=false
+for arg in "$@"; do
+    case "${arg}" in
+        --allow-partial-sdk)
+            allow_partial_sdk=true
+            ;;
+        *)
+            echo -e "${C_RED}error: unknown argument: ${arg}${C_RESET}" >&2
+            echo "Usage: $0 [--allow-partial-sdk]" >&2
+            exit 2
+            ;;
+    esac
+done
 
 if [[ ! -f "Cargo.toml" ]]; then
     echo -e "${C_RED}error: no Cargo.toml here. Run this from the generated SDK workspace root.${C_RESET}" >&2
@@ -270,6 +289,13 @@ ${parents}"
 done
 
 if [[ "${checked}" -eq 0 ]]; then
+    # A crate that could not be probed also leaves `checked` at zero. That is a failure, not an
+    # absent crate, so it is never skipped.
+    if [[ "${allow_partial_sdk}" == "true" && "${failures}" -eq 0 ]]; then
+        echo -e "${C_YELLOW}## Skipping FIPS crypto isolation: none of the representative service\
+ crates are in this SDK${C_RESET}"
+        exit 0
+    fi
     echo -e "${C_RED}error: none of the representative service crates are in this SDK.${C_RESET}" >&2
     echo "This check needs at least one of them to assert anything." >&2
     exit 1

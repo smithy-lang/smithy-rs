@@ -116,6 +116,9 @@ data class ClientCodegenConfig(
      * This is a one-way switch: it can only turn schema serde *off*. Setting it to `false` (the
      * default) leaves the decision to the allowlist, and setting it to `true` for a service whose
      * protocol is not allowlisted has no effect, because schema serde is already off there.
+     * Setting it for a service that a decorator requires on schema serde
+     * (`ClientCodegenDecorator.requiresSchemaSerde`) fails codegen, because that service has no
+     * legacy path.
      *
      * The intended use is an escape hatch during the phased rollout of schema serde — a service
      * that hits a schema-path bug can be reverted to the legacy path in its `smithy-build.json`
