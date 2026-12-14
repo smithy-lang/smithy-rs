@@ -250,15 +250,16 @@ class ServerStreamingOperationGenerator(
                 return@writable
             }
             val unionShape = model.expectShape(member.target, UnionShape::class.java)
+            // Services must enforce the event stream message size limits, and clients must not.
             rustTemplate(
                 """
-                    let unmarshaller = #{unmarshaller}::new(protocol.clone());
-                    let mut streaming = <#{Receiver}>::new(unmarshaller, body);
-                    #{apply_initial_request}(|message_type| streaming.try_recv_initial(message_type), &protocol, |deser| {
-                        #{Input}::${ServerSchemaDeserializeGenerator.INTO_FUNCTION_NAME}(&mut builder, deser)
-                    })
-                    .await?;
-                    """,
+                let unmarshaller = #{unmarshaller}::new(protocol.clone());
+                let mut streaming = <#{Receiver}>::new_with_size_limits(unmarshaller, body);
+                #{apply_initial_request}(|message_type| streaming.try_recv_initial(message_type), &protocol, |deser| {
+                    #{Input}::${ServerSchemaDeserializeGenerator.INTO_FUNCTION_NAME}(&mut builder, deser)
+                })
+                .await?;
+                """,
                 *codegenScope,
                 "Input" to inputSymbol,
                 "unmarshaller" to unmarshaller(unionShape),
