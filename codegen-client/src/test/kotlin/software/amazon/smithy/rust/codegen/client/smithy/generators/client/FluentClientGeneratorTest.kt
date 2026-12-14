@@ -214,4 +214,42 @@ class FluentClientGeneratorTest {
             }
         }
     }
+
+    @Test
+    fun `meta member bound to a header on a restXml error shape compiles`() {
+        val model =
+            """
+            namespace com.example
+            use aws.protocols#restXml
+
+            @restXml
+            service TestService {
+                operations: [TestOperation],
+                version: "1"
+            }
+
+            @http(uri: "/test", method: "POST")
+            operation TestOperation {
+                input: TestInput,
+                errors: [HeaderError, BodyError]
+            }
+
+            structure TestInput {
+                meta: String
+            }
+
+            @error("client")
+            structure HeaderError {
+                @httpHeader("x-meta")
+                meta: String
+            }
+
+            @error("server")
+            structure BodyError {
+                meta: String
+            }
+            """.asSmithyModel()
+
+        clientIntegrationTest(model)
+    }
 }
