@@ -39,6 +39,10 @@ impl EventSender {
     /// `next` returns the next event and the state for the next call. It returns `None` when the
     /// event stream ends. The runtime pulls one event at a time, so it never buffers the whole
     /// stream.
+    ///
+    /// On awsJson1_0, awsJson1_1, and rpcv2Cbor, `send()` waits for the service's first
+    /// message, to read the `initial-response`. A bidirectional caller must make input available
+    /// before `send()` returns if the service waits for that input.
     pub fn unfold<S, F, Fut>(state: S, next: F) -> Self
     where
         S: Send + 'static,

@@ -82,9 +82,14 @@ impl DynamicOutput {
 
     /// Takes the events of an operation with an output event stream.
     ///
-    /// The events stream from the response body, so `send()` returns before the service sends
-    /// them. Taking the events leaves the members readable. Returns `None` for an operation
-    /// without an output event stream, and after the first take.
+    /// The events stream from the response body. On REST protocols, `send()` returns before the
+    /// service sends them. On awsJson1_0, awsJson1_1, and rpcv2Cbor, `send()` waits for the
+    /// service's first message, to read the `initial-response`. A bidirectional caller must make
+    /// input available before `send()` returns if the service waits for that input.
+    ///
+    /// Interceptors see the output before the `initial-response` members are merged into it.
+    /// Taking the events leaves the members readable. Returns `None` for an operation without an
+    /// output event stream, and after the first take.
     pub fn take_events(&mut self) -> Option<EventReceiver> {
         match self.stream.take() {
             Some(OutputStream::Events(events)) => Some(events),

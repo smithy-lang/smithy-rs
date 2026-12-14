@@ -27,11 +27,13 @@ use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
 use aws_smithy_types::{DateTime, DocumentV2, Number};
 use bytes::{Buf, Bytes, BytesMut};
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, StreamBody};
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::task::Poll;
+use std::time::{Duration, UNIX_EPOCH};
 
 const TOPICS: &str = "example.events#Topics";
 
@@ -234,6 +236,122 @@ impl HttpClient for DuplexConnector {
     ) -> SharedHttpConnector {
         self.clone().into_shared()
     }
+}
+
+// This connector waits for the first input event. It then sends a response body with one `note`
+// event and no `initial-response` message.
+#[derive(Clone, Debug)]
+struct InputTriggeredResponse {
+    content_type: &'static str,
+    body_polled: Arc<AtomicBool>,
+}
+
+impl HttpConnector for InputTriggeredResponse {
+    fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+        let (response_tx, mut response_rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+        tokio::spawn(forward_frames(request.into_parts().body, frame_tx));
+        let content_type = self.content_type;
+        tokio::spawn(async move {
+            while let Some(message) = frame_rx.recv().await {
+                if header(&message, ":event-type") == Some(&string("initial-request")) {
+                    continue;
+                }
+                let payload: &'static [u8] = if content_type == "application/cbor" {
+                    &[0xbf, 0x64, b't', b'e', b'x', b't', 0x62, b'h', b'i', 0xff]
+                } else {
+                    br#"{"text":"hi"}"#
+                };
+                let mut bytes = Vec::new();
+                write_message_to(&event("note", content_type, payload), &mut bytes).unwrap();
+                let _ = response_tx.send(Bytes::from(bytes));
+                break;
+            }
+        });
+        let body_polled = self.body_polled.clone();
+        let stream = futures_util::stream::poll_fn(
+            move |cx| -> Poll<Option<Result<http_body::Frame<Bytes>, Infallible>>> {
+                body_polled.store(true, Ordering::SeqCst);
+                match response_rx.poll_recv(cx) {
+                    Poll::Ready(Some(bytes)) => {
+                        Poll::Ready(Some(Ok(http_body::Frame::data(bytes))))
+                    }
+                    Poll::Ready(None) => Poll::Ready(None),
+                    Poll::Pending => Poll::Pending,
+                }
+            },
+        );
+        let response = http::Response::builder()
+            .status(200)
+            .header("content-type", "application/vnd.amazon.eventstream")
+            .body(SdkBody::from_body_1_x(StreamBody::new(stream)))
+            .unwrap();
+        HttpConnectorFuture::ready(Ok(HttpResponse::try_from(response).unwrap()))
+    }
+}
+
+impl HttpClient for InputTriggeredResponse {
+    fn http_connector(
+        &self,
+        _: &HttpConnectorSettings,
+        _: &RuntimeComponents,
+    ) -> SharedHttpConnector {
+        self.clone().into_shared()
+    }
+}
+
+fn input_gated_client(
+    service: &str,
+    content_type: &'static str,
+) -> (DynamicClient, Arc<AtomicBool>) {
+    let body_polled = Arc::new(AtomicBool::new(false));
+    let connector = InputTriggeredResponse {
+        content_type,
+        body_polled: body_polled.clone(),
+    };
+    (
+        topics_client(service, Config::builder().http_client(connector)),
+        body_polled,
+    )
+}
+
+async fn assert_send_waits_for_input(service: &str, operation: &str, content_type: &'static str) {
+    let (client, body_polled) = input_gated_client(service, content_type);
+    let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel::<DocumentV2>();
+    let events = EventSender::unfold(input_rx, |mut rx| async move {
+        rx.recv().await.map(|event| (event, rx))
+    });
+    let mut send = Box::pin(
+        client
+            .call(operation)
+            .input(object([("topic", DocumentV2::String("a".to_owned()))]))
+            .events(events)
+            .send(),
+    );
+    let mut polls = 0;
+    while !body_polled.load(Ordering::SeqCst) {
+        assert!(
+            futures_util::poll!(&mut send).is_pending(),
+            "{service}: send() returned before any input"
+        );
+        tokio::task::yield_now().await;
+        polls += 1;
+        assert!(
+            polls < 10_000,
+            "{service}: send() did not reach the response body"
+        );
+    }
+    assert!(
+        futures_util::poll!(&mut send).is_pending(),
+        "{service}: send() returned before any input"
+    );
+    input_tx
+        .send(object([(
+            "note",
+            object([("text", DocumentV2::String("hi".to_owned()))]),
+        )]))
+        .unwrap();
+    send.await.unwrap();
 }
 
 // Calls `WatchTopic` on a client whose response body is `body`, and returns the output.
@@ -773,6 +891,7 @@ async fn a_bidirectional_call_carries_input_and_output_events() {
 
 #[tokio::test]
 async fn a_bidirectional_call_can_send_input_after_output_arrives() {
+    // `TOPICS` uses restJson1, so `send()` returns before the service sends any events.
     let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel::<DocumentV2>();
     let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
     let connector = DuplexConnector {
@@ -824,6 +943,43 @@ async fn a_bidirectional_call_can_send_input_after_output_arrives() {
     )]);
     assert_eq!(Some(second), output_events.recv().await.unwrap());
     assert_eq!(None, output_events.recv().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_rest_bidirectional_send_returns_before_any_input() {
+    let (client, body_polled) = input_gated_client(TOPICS, "application/json");
+    let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel::<DocumentV2>();
+    let events = EventSender::unfold(input_rx, |mut rx| async move {
+        rx.recv().await.map(|event| (event, rx))
+    });
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        client
+            .call("SyncTopic")
+            .input(topic("a"))
+            .events(events)
+            .send(),
+    )
+    .await
+    .expect("send() waited for the response body")
+    .unwrap();
+    assert!(!body_polled.load(Ordering::SeqCst));
+    drop(input_tx);
+}
+
+#[tokio::test]
+async fn an_aws_json_bidirectional_send_waits_for_input() {
+    assert_send_waits_for_input(
+        "example.events#SyncJson",
+        "SyncJsonTopic",
+        "application/json",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_rpc_v2_cbor_bidirectional_send_waits_for_input() {
+    assert_send_waits_for_input("example.events#CborTopics", "SyncCbor", "application/cbor").await;
 }
 
 #[tokio::test]
