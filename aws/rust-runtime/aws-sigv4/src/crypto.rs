@@ -11,13 +11,47 @@
 //! [aws-lc-rs](https://github.com/aws/aws-lc-rs) (`aws-lc-rs`, or `aws-lc-rs-fips` for the
 //! FIPS 140-3 validated build of AWS-LC), and the system OpenSSL (`openssl`). aws-lc-rs wins
 //! whenever it is enabled and `aws-lc-rs-fips` wins over `aws-lc-rs`, then OpenSSL, then
-//! RustCrypto. OpenSSL covers SigV4 only: selecting it for a `sigv4a` build is a compile-time
-//! error.
+//! RustCrypto.
 //!
 //! What stays outside: [`crate::sign::v4a::generate_signing_key`] assembles the derivation's
 //! fixed-info string and applies the FIPS 186-5 A.2.2 candidate test to the result with
-//! `crypto-bigint`. Neither needs a crypto primitive, so on an AWS-LC backend the KDF block runs
-//! inside the module while the loop around it stays in Rust.
+//! `crypto-bigint`. Neither needs a crypto primitive, so the candidate loop stays here while the
+//! KDF block inside it is the backend's. Only AWS-LC has a KDF of its own to call; on RustCrypto
+//! and OpenSSL that block is this crate asking the backend for one HMAC.
+
+use std::fmt;
+
+/// A cryptographic backend operation failed.
+#[derive(Debug)]
+pub(crate) struct Error {
+    message: String,
+}
+
+impl Error {
+    #[cfg(feature = "openssl")]
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // No "cryptographic operation failed" prefix: this is always the source of an error whose
+        // own `Display` says that, so repeating it here reads as a stutter in the chain.
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[cfg(feature = "openssl")]
+impl From<openssl::error::ErrorStack> for Error {
+    fn from(source: openssl::error::ErrorStack) -> Self {
+        Self::new(source.to_string())
+    }
+}
 
 /// Size in bytes of a SHA-256 digest, and so of an HMAC-SHA256 tag.
 pub(crate) const SHA256_OUTPUT_SIZE: usize = 32;
@@ -34,14 +68,6 @@ compile_error!(
     "aws-sigv4 was built with `--cfg aws_sdk_fips_only`, which removes the RustCrypto backend, but \
      no crypto backend is enabled. Enable `aws-lc-rs`, `aws-lc-rs-fips`, or `openssl`, or drop the \
      cfg."
-);
-
-// Same shape: name the fix ahead of the unresolved `ecdsa_p256_sha256_sign_der` and
-// `kdf_ctr_hmac_sha256` imports that a SigV4a build on this backend also causes.
-#[cfg(all(feature = "openssl", feature = "sigv4a", not(feature = "__aws-lc-rs")))]
-compile_error!(
-    "aws-sigv4's OpenSSL backend does not support SigV4a. Disable `sigv4a`, or enable `aws-lc-rs` \
-     or `aws-lc-rs-fips`, which do support it and take precedence over OpenSSL."
 );
 
 #[cfg(feature = "__aws-lc-rs")]
@@ -98,20 +124,22 @@ mod tests {
 
     #[test]
     fn sha256_known_answer() {
-        assert_eq!(EMPTY_SHA256, hex::encode(sha256(b"")));
+        assert_eq!(EMPTY_SHA256, hex::encode(sha256(b"").unwrap()));
         assert_eq!(
             SHA256_OUTPUT_SIZE,
-            sha256(b"the length is fixed regardless of input").len()
+            sha256(b"the length is fixed regardless of input")
+                .unwrap()
+                .len()
         );
     }
 
     #[test]
     fn hmac_sha256_known_answer() {
         // Split across two `update` calls so that incremental feeding is covered too.
-        let mut hmac = HmacSha256::new(RFC4231_TC2_KEY);
+        let mut hmac = HmacSha256::new(RFC4231_TC2_KEY).unwrap();
         hmac.update(b"what do ya want ");
         hmac.update(b"for nothing?");
-        assert_eq!(RFC4231_TC2_TAG, hex::encode(hmac.finalize()));
+        assert_eq!(RFC4231_TC2_TAG, hex::encode(hmac.finalize().unwrap()));
     }
 
     // Verifies rather than comparing bytes, because AWS-LC randomizes the ECDSA nonce and so has
@@ -127,7 +155,7 @@ mod tests {
         let private_key = [0x42u8; SHA256_OUTPUT_SIZE];
         let message = b"AWS4-ECDSA-P256-SHA256 string to sign";
 
-        let signature = super::ecdsa_p256_sha256_sign_der(&private_key, message);
+        let signature = super::ecdsa_p256_sha256_sign_der(&private_key, message).unwrap();
 
         let verifying_key = *SigningKey::from_slice(&private_key)
             .expect("test scalar is a valid P-256 private key")
@@ -156,13 +184,13 @@ mod tests {
         // byte, the access key, the candidate counter, then the output length in bits.
         let info = b"AWS4-ECDSA-P256-SHA256\x00AKIDEXAMPLE\x01\x00\x00\x01\x00";
 
-        let mut hmac = HmacSha256::new(secret);
+        let mut hmac = HmacSha256::new(secret).unwrap();
         hmac.update(&1i32.to_be_bytes());
         hmac.update(info);
 
         assert_eq!(
-            hex::encode(hmac.finalize()),
-            hex::encode(super::kdf_ctr_hmac_sha256(secret, info)),
+            hex::encode(hmac.finalize().unwrap()),
+            hex::encode(super::kdf_ctr_hmac_sha256(secret, info).unwrap()),
             "AWS-LC's counter-mode KDF no longer agrees with its HMAC over one block"
         );
     }

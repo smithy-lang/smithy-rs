@@ -12,13 +12,13 @@ C_RED='\033[1;31m'
 C_YELLOW='\033[1;33m'
 C_RESET='\033[0m'
 
-# Asserts that a rejected feature combination failed with the `compile_error!` naming the fix, and
-# that it is the error the consumer reads first. Both combinations below also cause unresolved
-# `crypto::` imports at the call sites, so ordering is the whole value of the diagnostic: `rustc`
-# reports a `compile_error!` ahead of the consequences of the same missing backend.
+# Asserts that a rejected build failed with the `compile_error!` naming the fix, and that it is the
+# error the consumer reads first. That build also causes unresolved `crypto::` imports at the call
+# sites, so ordering is the whole value of the diagnostic: `rustc` reports a `compile_error!` ahead
+# of the consequences of the same missing backend.
 #
-# No test can cover either one: the trigger is a cfg-and-feature combination, and deleting the
-# `compile_error!` breaks no build.
+# No test can cover it: the trigger is a cfg-and-feature combination, and deleting the `compile_error!`
+# breaks no build.
 expect_compile_error() {
     local expected="$1"
     local output="$2"
@@ -59,17 +59,19 @@ echo "### Checking that a build with no crypto backend explains itself"
 output="$(RUSTFLAGS="${RUSTFLAGS:-} --cfg aws_sdk_fips_only" cargo check --color never --no-default-features --features sign-http,http1 2>&1 || true)"
 expect_compile_error "no crypto backend is enabled" "${output}"
 
-# The OpenSSL backend implements SigV4's SHA-256 and HMAC-SHA256 only, so a SigV4a build that
-# selects it has no ECDSA or KDF to import.
-echo "### Checking that an OpenSSL SigV4a build explains itself"
-output="$(cargo check --color never --no-default-features --features sign-http,http1,openssl,sigv4a 2>&1 || true)"
-expect_compile_error "does not support SigV4a" "${output}"
-
 # OpenSSL is the other backend that can stand in for RustCrypto once `aws_sdk_fips_only` removes
 # it, and `--all-features` never compiles that arm because AWS-LC wins there.
 echo "### Checking the system OpenSSL backend with the RustCrypto crates dropped"
 RUSTFLAGS="${RUSTFLAGS:-} --cfg aws_sdk_fips_only" \
     cargo check --no-default-features --features sign-http,http1,openssl
+
+# This production-only lane deliberately excludes dev-dependencies. It ensures the OpenSSL SigV4a
+# implementation still builds when RustCrypto is absent. It also covers `crypto-bigint/zeroize`,
+# which `p256` used to supply transitively: `sign::v4a` wraps a `U256` encoding in `Zeroizing`, so
+# dropping that feature fails this build rather than silently leaving the scalar in memory.
+echo "### Checking the FIPS-only OpenSSL SigV4a production build"
+RUSTFLAGS="${RUSTFLAGS:-} --cfg aws_sdk_fips_only" \
+    cargo check --no-default-features --features sign-http,http1,sigv4a,openssl
 
 # The RustCrypto backend is the default and this crate's `crypto/rustcrypto_impl.rs` is new, but no
 # other CI leg compiles it: they all test with `--all-features`, which enables an AWS-LC arm and
@@ -91,6 +93,13 @@ echo "### Running the suite on AWS-LC with the RustCrypto crates dropped"
 RUSTFLAGS="${RUSTFLAGS:-} --cfg aws_sdk_fips_only" cargo test --no-default-features \
     --features sign-http,http1,sigv4a,aws-lc-rs
 
-# The OpenSSL arm is opt-in, so no other leg runs the signing suite against it.
+# The OpenSSL arm is opt-in, so no other leg runs the signing suite against it. Both combinations
+# run: without `sigv4a` the backend's ECDSA and KDF are not compiled at all, so only the leg below
+# covers them, and only this one covers the module with them absent.
 echo "### Running the SigV4 suite on the system OpenSSL backend"
 cargo test --no-default-features --features sign-http,http1,openssl
+
+# `sigv4a` is what a default `aws-sdk-s3` or `aws-sdk-sts` consumer gets, and this is the only leg
+# that compiles this backend's ECDSA and counter-mode KDF.
+echo "### Running the SigV4a suite on the system OpenSSL backend"
+cargo test --no-default-features --features sign-http,http1,sigv4a,openssl

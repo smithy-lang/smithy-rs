@@ -23,9 +23,7 @@
 //!
 //! `aws-lc-rs-fips` takes precedence over `aws-lc-rs`, either over `openssl`, and any of them over
 //! RustCrypto, so enabling more than one — which Cargo feature unification does routinely —
-//! resolves to the strongest backend rather than failing to build. OpenSSL covers SigV4 only;
-//! combining `openssl` with `sigv4a` is a compile-time error unless an aws-lc-rs feature is also
-//! on, in which case aws-lc-rs does the signing.
+//! resolves to the strongest backend rather than failing to build.
 //!
 //! ## Platform support
 //!
@@ -50,6 +48,10 @@
 //! reaches no further than that: features are additive, so another crate in the same graph
 //! enabling `openssl/vendored` enables it for the whole build. `OPENSSL_NO_VENDOR=1` is what
 //! settles it for a build either way.
+//!
+//! OpenSSL 3 resolves algorithms through providers at call time. If the active provider cannot
+//! supply a required algorithm, signing functions that return `Result` report a `SigningError`;
+//! the infallible signature and key-generation helpers panic.
 //!
 //! ## What ends up in the dependency tree
 //!
@@ -79,9 +81,10 @@
 //! pulls that crate in. Anything reaching it -- a generated SDK crate modelling `@httpChecksum`,
 //! and so most of the SDK -- needs an AWS-LC feature there regardless of what signs.
 //!
-//! `sigv4a` declares `p256` and `ecdsa` under every backend, and they bring `sha2` and `hmac` back
-//! transitively even with the cfg set. Nothing reaches them on an AWS-LC backend -- they are the
-//! RustCrypto ECDSA implementation. `crypto-bigint` does the FIPS 186-5 A.2.2 candidate test in
+//! `p256`, `ecdsa`, `hmac`, and `sha2` are the RustCrypto dependencies. The
+//! `aws_sdk_fips_only` cfg removes them from the normal/build graph even when `sigv4a` is enabled;
+//! `p256` remains as a dev-dependency so tests can verify signatures from the other backends.
+//! `crypto-bigint` does the FIPS 186-5 A.2.2 candidate test in
 //! [`sign::v4a::generate_signing_key`], with the derivation itself going through the backend.
 //!
 //! SigV4 output does not depend on the backend: HMAC-SHA256 is deterministic, and all three are
@@ -89,9 +92,9 @@
 //!
 //! SigV4a output does. ECDSA leaves the per-signature nonce to the implementation. RustCrypto
 //! derives it per RFC 6979, so the same inputs always produce the same signature and
-//! [`sign::v4a`]'s tests compare it against `p256`'s own signer byte for byte; AWS-LC randomizes
-//! it, so signing one input twice yields two different signatures and those tests verify instead.
-//! Both are valid over the same string to sign.
+//! [`sign::v4a`]'s tests compare it against `p256`'s own signer byte for byte; AWS-LC and OpenSSL
+//! both randomize it, so signing one input twice yields two different signatures and those tests
+//! verify instead. All of them are valid over the same string to sign.
 
 #![allow(clippy::derive_partial_eq_without_eq)]
 #![warn(
