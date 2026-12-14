@@ -448,7 +448,7 @@ internal fun MemberShape.asFluentBuilderInputDoc(symbolProvider: SymbolProvider)
  *
  *  _NOTE: This function generates the setter type names that appear under **"The fluent builder is configurable:"**_
  */
-private fun MemberShape.asFluentBuilderSetterDoc(symbolProvider: SymbolProvider): String {
+private fun MemberShape.asFluentBuilderSetterDoc(symbolProvider: RustSymbolProvider): String {
     val memberName = this.setterName(symbolProvider)
     val outerType = symbolProvider.toSymbol(this).rustType()
 

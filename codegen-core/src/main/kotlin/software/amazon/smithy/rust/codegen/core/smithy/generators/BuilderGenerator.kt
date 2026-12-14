@@ -11,6 +11,7 @@ import software.amazon.smithy.model.Model
 import software.amazon.smithy.model.shapes.MemberShape
 import software.amazon.smithy.model.shapes.StringShape
 import software.amazon.smithy.model.shapes.StructureShape
+import software.amazon.smithy.model.traits.ErrorTrait
 import software.amazon.smithy.rust.codegen.core.rustlang.Attribute
 import software.amazon.smithy.rust.codegen.core.rustlang.Attribute.Companion.derive
 import software.amazon.smithy.rust.codegen.core.rustlang.RustType
@@ -151,33 +152,20 @@ class OperationBuildError(private val runtimeConfig: RuntimeConfig) {
     }
 }
 
-// Builder setters/getters keep the raw member name in almost all cases: setter names don't
-// collide with Rust reserved words, and renaming would be a breaking change for consumers of
-// the generated SDK. The one exception is members named `meta` on error-struct builders, where
-// `ErrorGenerator` injects a `set_meta` method for `ErrorMetadata` — we fall back to the
-// symbol-provider-renamed name (`meta_value`) there to avoid a duplicate definition.
+// Setter and getter names never hit a reserved word, so they keep the raw member name. The exception is a `meta`
+// member of an error shape: the client's `ErrorGenerator` adds `set_meta` for `ErrorMetadata` to error builders, so
+// that member's accessors take its field name instead (`meta_value` on the client, unchanged on the server).
 // See https://github.com/smithy-lang/smithy-rs/issues/4338.
-fun MemberShape.setterName(symbolProvider: SymbolProvider): String {
-    val raw = this.memberName.toSnakeCase()
-    val name =
-        if (raw == "meta") {
-            symbolProvider.toMemberName(this).removePrefix("r##")
-        } else {
-            raw
-        }
-    return "set_$name"
+private fun MemberShape.accessorName(symbolProvider: RustSymbolProvider): String {
+    val name = memberName.toSnakeCase()
+    val collidesWithErrorMetadata =
+        name == "meta" && symbolProvider.model.expectShape(container).hasTrait<ErrorTrait>()
+    return if (collidesWithErrorMetadata) symbolProvider.toMemberName(this).removePrefix("r##") else name
 }
 
-fun MemberShape.getterName(symbolProvider: SymbolProvider): String {
-    val raw = this.memberName.toSnakeCase()
-    val name =
-        if (raw == "meta") {
-            symbolProvider.toMemberName(this).removePrefix("r##")
-        } else {
-            raw
-        }
-    return "get_$name"
-}
+fun MemberShape.setterName(symbolProvider: RustSymbolProvider) = "set_${accessorName(symbolProvider)}"
+
+fun MemberShape.getterName(symbolProvider: RustSymbolProvider) = "get_${accessorName(symbolProvider)}"
 
 class BuilderGenerator(
     private val model: Model,

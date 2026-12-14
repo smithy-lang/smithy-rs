@@ -33,7 +33,7 @@ interface BuilderInstantiator {
         mapErr: Writable? = null,
     ): Writable
 
-    fun setterProvider(field: MemberShape): String
+    fun setterName(field: MemberShape): String
 
     /** Set a field on a builder using the `$setterName` method. $value will be passed directly. */
     fun setFieldWithSetter(
@@ -41,6 +41,6 @@ interface BuilderInstantiator {
         value: Writable,
         field: MemberShape,
     ) = writable {
-        rustTemplate("$builder = $builder.${setterProvider(field)}(#{value})", "value" to value)
+        rustTemplate("$builder = $builder.${setterName(field)}(#{value})", "value" to value)
     }
 }

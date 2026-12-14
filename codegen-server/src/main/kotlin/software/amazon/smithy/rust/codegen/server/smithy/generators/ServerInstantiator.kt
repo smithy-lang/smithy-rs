@@ -322,7 +322,7 @@ class ServerBuilderInstantiator(
         }
     }
 
-    override fun setterProvider(field: MemberShape): String {
+    override fun setterName(field: MemberShape): String {
         return field.setterName(symbolProvider)
     }
 

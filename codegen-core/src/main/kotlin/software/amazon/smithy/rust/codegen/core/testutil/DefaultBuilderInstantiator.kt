@@ -28,7 +28,7 @@ class DefaultBuilderInstantiator(private val checkFallibleBuilder: Boolean, priv
         return setFieldWithSetter(builder, value, field)
     }
 
-    override fun setterProvider(field: MemberShape): String {
+    override fun setterName(field: MemberShape): String {
         return field.setterName(symbolProvider)
     }
 
