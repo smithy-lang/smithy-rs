@@ -222,45 +222,11 @@ sealed class CollectionTraitInfo {
                     )
                 },
                 asValidationExceptionField = {
-                    // smithy-typescript echoes back one instance of each repeated element after sorting them [0]:
-                    //
-                    // I think we shouldn't do this for several reasons:
-                    //
-                    // 1. In Rust we can't sort the elements to provide a stable message because they may not be `Ord`.
-                    // 2. If we return the elements' serialized representation, we'd have to generate serializers
-                    //    for all shapes in the closure of `@uniqueItems` lists just for this use case. These are
-                    //    typically shapes for which we only generate deserializers.
-                    // 3. Getting back one instance of each repeated element is not helpful:
-                    //        - The elements may be big (complex structures); smithy-typescript truncates them [1]. The
-                    //          caller might thus may not even get to see the repeated elements.
-                    //        - The caller does not know how many times each duplicate element occurred.
-                    //        - The caller does not know in which positions each duplicate element occurred.
-                    //
-                    // I think a better error message is to just return the indices of the duplicate elements: so, the
-                    // list:
-                    //
-                    //     ["a", "b", "a", "b", "c"]
-                    //
-                    // Would return:
-                    //
-                    //     [0, 1, 2, 3]
-                    //
-                    // An even better representation would be to return _groups_ of indices (with size >= 2), one per
-                    // equivalence class:
-                    //
-                    //     [[0, 2], [1, 3]]
-                    //
-                    // However, this latter representation comes at a non-negligible (?) performance cost, namely, the
-                    // allocation of one vector per equivalence class. Judging by how many clients are really interested
-                    // in parsing these (none?), perhaps it's sufficient to just return the "flattened" indices.
-                    //
-                    // [0]: https://github.com/awslabs/smithy-typescript/blob/517c85f8baccf0e5334b4e66d8786bdb5791c595/smithy-typescript-ssdk-libs/server-common/src/validation/validators.ts#L310
-                    // [1]: https://github.com/awslabs/smithy-typescript/blob/517c85f8baccf0e5334b4e66d8786bdb5791c595/smithy-typescript-ssdk-libs/server-common/src/validation/index.ts#L106-L111
                     rust(
                         """
-                        Self::UniqueItems { duplicate_indices, .. } =>
+                        Self::UniqueItems { .. } =>
                             crate::model::ValidationExceptionField {
-                                message: format!("${uniqueItemsTrait.validationErrorMessage()}", &duplicate_indices, &path),
+                                message: format!("${uniqueItemsTrait.validationErrorMessage()}", &path),
                                 path,
                             },
                         """,
