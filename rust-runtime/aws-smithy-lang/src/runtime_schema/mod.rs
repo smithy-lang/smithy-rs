@@ -63,7 +63,8 @@
 //!   operations have no schema.
 //! - Member schemas carry their own traits plus the `@timestampFormat`, `@mediaType`,
 //!   `@streaming`, and `@sensitive` of their target, and members that target a list or map
-//!   reference the target's member schemas. Each modeled member has exactly one schema.
+//!   reference the target's member schemas. Each modeled member has exactly one schema, and
+//!   [`member_target`](RuntimeSchemaSet::member_target) returns the schema of its target.
 //! - Structures and unions carry their schema-relevant traits; as in generated code, other
 //!   roots carry none.
 //! - Each operation has its own input root: the input structure's ID, members, and traits plus
@@ -83,7 +84,9 @@
 //! - the first [`operation`](RuntimeSchemaSet::operation) lookup of an operation builds its
 //!   input, output, and errors, and every shape they reach;
 //! - the first [`schema`](RuntimeSchemaSet::schema) lookup of a data shape or member builds
-//!   its root shape and every shape that reaches; and
+//!   its root shape and every shape that reaches;
+//! - the first [`member_target`](RuntimeSchemaSet::member_target) lookup of a target builds
+//!   the target and every shape it reaches; and
 //! - [`operations`](RuntimeSchemaSet::operations) builds each operation as it is reached,
 //!   [`operation_ids`](RuntimeSchemaSet::operation_ids) builds nothing, and
 //!   [`materialize_all`](RuntimeSchemaSet::materialize_all) builds whatever is left.
@@ -309,13 +312,64 @@ impl RuntimeSchemaSet {
     /// `@http` trait; use [`RuntimeSchemaSet::operation`] to serialize a request.
     pub fn schema(&self, id: &ShapeId) -> Option<&Schema<'_>> {
         let slot = self.plan.slot(self.model().data(), id)?;
+        Some(self.schema_at(slot))
+    }
+
+    /// The schema of the shape a member schema targets, or `None` if `member` is not the
+    /// schema of a member selected in this set.
+    ///
+    /// A member schema carries the member's traits, and only those of its target's traits
+    /// listed in the [module documentation](self#what-is-built). It references the member
+    /// schemas of a list or map target, but not those of a structure or union target, so
+    /// serializing a nested structure or union needs its target's schema:
+    ///
+    /// ```
+    /// # use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
+    /// # use aws_smithy_lang::{Model, ShapeId};
+    /// # let model = Model::from_json_str("m.json", r#"{"smithy": "2.0", "shapes": {
+    /// #     "example#Outer": {"type": "structure", "members": {
+    /// #         "inner": {"target": "example#Inner"}}},
+    /// #     "example#Inner": {"type": "structure", "members": {
+    /// #         "id": {"target": "smithy.api#String"}}}
+    /// # }}"#)?;
+    /// let schemas = RuntimeSchemaSet::try_from(&model)?;
+    /// let outer = schemas.schema(&ShapeId::new("example#Outer")?).unwrap();
+    /// let member = outer.member_schema("inner").unwrap();
+    /// assert!(member.member_schema("id").is_none());
+    ///
+    /// let inner = schemas.member_target(member).unwrap();
+    /// assert_eq!(inner.shape_id().as_str(), "example#Inner");
+    /// assert!(inner.member_schema("id").is_some());
+    ///
+    /// // A root schema is not a member.
+    /// assert!(schemas.member_target(outer).is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// `member` is found by its absolute shape ID, as [`schema`](Self::schema) finds an ID, so
+    /// it need not come from this set: a member of an [`operation`](Self::operation) input, a
+    /// member schema from another set, and a generated member schema with the same ID all
+    /// resolve to this set's target. For a [lazy](Materialization::Lazy) set, the first lookup
+    /// of a target builds it and every shape it reaches, but not the member's container.
+    pub fn member_target<'s>(&'s self, member: &Schema<'_>) -> Option<&'s Schema<'s>> {
+        member.member_name()?;
+        // Split the absolute ID rather than using its parts: generated member schemas leave
+        // the member name out of the parts.
+        let (root, name) = member.shape_id().as_str().split_once('$')?;
+        let member = self.plan.selected_member(self.model().data(), root, name)?;
+        let target = self.plan.members[member].target as usize;
+        Some(self.schema_at(Slot::Root(target)))
+    }
+
+    /// The schema in `slot`, materializing it if needed.
+    fn schema_at(&self, slot: Slot) -> &Schema<'_> {
         let handle = match self.plan.get(slot) {
             Some(handle) => handle,
             None => self.materialize(slot),
         };
         // SAFETY: INV-9: `handle` comes from `self.plan`, which holds only handles from
         // `self.storage`.
-        Some(unsafe { self.storage.schema(handle) })
+        unsafe { self.storage.schema(handle) }
     }
 
     /// The schemas of an operation, or `None` if it was not selected.
