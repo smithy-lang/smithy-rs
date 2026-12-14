@@ -2877,6 +2877,11 @@ mod loom_tests {
     /// each such model records its outcomes and asserts afterwards that both
     /// occurred. The count lives outside the modeled program, so it is a
     /// standard atomic rather than a Loom one.
+    ///
+    /// A preemption bound from `LOOM_MAX_PREEMPTIONS` applies to every model
+    /// that uses this count and takes precedence over a model's own bound. At
+    /// zero, Loom explores too few schedules to reach both outcomes, so
+    /// `assert_reached` fails even though every explored schedule was correct.
     struct OutcomeCount(std::sync::atomic::AtomicUsize);
 
     impl OutcomeCount {

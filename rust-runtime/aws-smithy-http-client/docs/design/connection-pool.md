@@ -1648,9 +1648,9 @@ checks specified in [Appendix B](#appendix-b-validation).
   across an await or while running connector, protocol, waker, or listener code. Waker code includes a
   waker's `clone` and `drop` as well as its `wake`: a poll clones the task's waker before locking and drops
   any waker it displaces after unlocking, and cancellation moves the cancelled waiter's waker out of the lock
-  and drops it without waking it. A
-  synchronous fallback may visit a bounded sequence of lock domains but holds at most one pool lock at a time;
-  each transition retains an idempotent fallback, and wakes and callbacks remain deferred until after unlock.
+  and drops it without waking it. A synchronous fallback may visit a bounded sequence of lock domains but
+  holds at most one pool lock at a time; each transition retains an idempotent fallback, and wakes and
+  callbacks remain deferred until after unlock.
 * **Bounded peer discovery** [optimization] — reuse and route work select connection state from stored
   origin or group heads and validate one cell rather than scanning cells or connections. H1 supply is linked
   once and repaired eagerly; a cell submits again only when its complete returnable or peer-blocked status
