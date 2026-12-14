@@ -73,23 +73,15 @@ class ClientProtocolTestGenerator(
     companion object {
         private val ExpectFail =
             setOf<FailingTest>(
-                // Failing because we don't serialize default values if they match the default.
-                FailingTest.ResponseTest(AWS_JSON_10, "AwsJson10ClientPopulatesDefaultsValuesWhenMissingInResponse"),
+                // Error correction fills a missing required member with its zero value (`""`) instead of its
+                // modeled `@default` value (`"hi"`).
                 FailingTest.ResponseTest(
                     AWS_JSON_10,
                     "AwsJson10ClientErrorCorrectsWithDefaultValuesWhenServerFailsToSerializeRequiredValues",
                 ),
-                FailingTest.RequestTest(AWS_JSON_10, "AwsJson10ClientUsesExplicitlyProvidedMemberValuesOverDefaults"),
-                FailingTest.RequestTest(AWS_JSON_10, "AwsJson10ClientPopulatesDefaultValuesInInput"),
-                FailingTest.RequestTest(REST_JSON, "RestJsonClientPopulatesDefaultValuesInInput"),
-                FailingTest.RequestTest(REST_JSON, "RestJsonClientUsesExplicitlyProvidedMemberValuesOverDefaults"),
-                FailingTest.ResponseTest(REST_JSON, "RestJsonClientPopulatesDefaultsValuesWhenMissingInResponse"),
+                // The client encodes `defaultTimestamp` as a 64-bit float (`1(0.0)`) where the test expects an
+                // integer (`1(0)`), and `defaultDouble`/`zeroDouble` as 64-bit floats where the test expects 32-bit.
                 FailingTest.RequestTest(RPC_V2_CBOR, "RpcV2CborClientPopulatesDefaultValuesInInput"),
-                FailingTest.ResponseTest(
-                    RPC_V2_CBOR,
-                    "RpcV2CborClientPopulatesDefaultsValuesWhenMissingInResponse",
-                ),
-                FailingTest.RequestTest(RPC_V2_CBOR, "RpcV2CborClientUsesExplicitlyProvidedMemberValuesOverDefaults"),
                 // Failing due to bug in httpPreficHeaders serialization
                 // https://github.com/smithy-lang/smithy-rs/issues/4184
                 FailingTest.RequestTest(REST_XML, "HttpEmptyPrefixHeadersRequestClient"),
