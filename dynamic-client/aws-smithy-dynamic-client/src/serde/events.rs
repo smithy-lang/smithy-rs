@@ -100,7 +100,7 @@ impl EventMarshaller {
         &self,
         headers: &mut Vec<Header>,
         event_schema: &Schema<'_>,
-        event: &DocumentObject,
+        mut event: DocumentObject,
     ) -> Result<Vec<u8>, Error> {
         let payload_member = event_schema
             .members()
@@ -110,7 +110,7 @@ impl EventMarshaller {
         if let Some(member) = payload_member {
             let name = member.member_name().expect("structure members have names");
             let value = event
-                .get(name)
+                .remove(name)
                 .filter(|value| !matches!(value, DocumentV2::Null));
             let media_type = match member.shape_type() {
                 ShapeType::Blob => Some("application/octet-stream"),
@@ -127,12 +127,10 @@ impl EventMarshaller {
                 headers.push(string_header(":content-type", media_type));
             }
             return match (member.shape_type(), value) {
-                (ShapeType::Blob, Some(DocumentV2::Blob(bytes))) => Ok(bytes.clone()),
-                (ShapeType::String, Some(DocumentV2::String(text))) => {
-                    Ok(text.clone().into_bytes())
-                }
+                (ShapeType::Blob, Some(DocumentV2::Blob(bytes))) => Ok(bytes),
+                (ShapeType::String, Some(DocumentV2::String(text))) => Ok(text.into_bytes()),
                 (ShapeType::Structure | ShapeType::Union, Some(value)) => {
-                    self.serialize_payload(member, value)
+                    self.serialize_payload(member, &value)
                 }
                 (_, None) => Ok(Vec::new()),
                 _ => Err(Error::marshalling(format!(
@@ -156,11 +154,11 @@ impl EventMarshaller {
         }
         let mut body = DocumentObject::new();
         for (name, value) in event {
-            let is_body_member = event_schema.member_schema(name).is_some_and(|member| {
+            let is_body_member = event_schema.member_schema(&name).is_some_and(|member| {
                 member.event_header().is_none() && member.event_payload().is_none()
             });
             if is_body_member {
-                body.insert(name.clone(), value.clone());
+                body.insert(name, value);
             }
         }
         if let Some(media_type) = self.protocol.event_stream_media_type() {
@@ -175,7 +173,7 @@ impl MarshallMessage for EventMarshaller {
 
     fn marshall(&self, input: Self::Input) -> Result<Message, Error> {
         let union = self.union_schema()?;
-        let DocumentV2::Object(event) = &input else {
+        let DocumentV2::Object(event) = input else {
             return Err(Error::marshalling("an event is not an object"));
         };
         if event.len() != 1 {
@@ -183,27 +181,29 @@ impl MarshallMessage for EventMarshaller {
                 "an event must have exactly one union member",
             ));
         }
-        let (name, value) = event.iter().next().expect("the event has one member");
+        let (name, value) = event.into_iter().next().expect("the event has one member");
         let member = union
-            .member_schema(name)
+            .member_schema(&name)
             .filter(|member| !is_error(&self.schemas, member))
             .ok_or_else(|| {
                 Error::marshalling(format!("the event stream has no member named `{name}`"))
             })?;
         let event_schema = target_schema(&self.schemas, member)
             .map_err(|error| Error::marshalling(error.to_string()))?;
-        let DocumentV2::Object(event_members) = value else {
+        let DocumentV2::Object(_) = &value else {
             return Err(Error::marshalling(format!(
                 "event `{name}` is not an object"
             )));
         };
-        let event_document = DocumentV2::Object(event_members.clone());
         // Check the event against its structure before reading header and payload members.
-        check_input(&self.schemas, event_schema, &event_document)
+        check_input(&self.schemas, event_schema, &value)
             .map_err(|error| Error::marshalling(error.to_string()))?;
+        let DocumentV2::Object(event_members) = value else {
+            unreachable!("the event value was just checked")
+        };
         let mut headers = vec![
             string_header(":message-type", "event"),
-            string_header(":event-type", name),
+            string_header(":event-type", &name),
         ];
         for member in event_schema.members() {
             if member.event_header().is_none() {
