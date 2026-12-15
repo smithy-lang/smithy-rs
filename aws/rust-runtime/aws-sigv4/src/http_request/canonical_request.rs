@@ -34,12 +34,39 @@ const SIGV4_SENSITIVE_HEADERS: &[&str] = &[
     "x-amz-s3session-token",
     "x-amz-sso_bearer_token",
     "authentication",
+    // EC2 instance metadata (IMDS) session token
+    "x-aws-ec2-metadata-token",
+    // Tokens that service models bind to headers (Connect Participant, Managed Grafana), and the
+    // DPoP proof that the `aws-config` login credentials provider sends
+    "x-amz-bearer",
+    "grafana-token",
+    "dpop",
     "cookie",
     "set-cookie",
     "x-amz-server-side-encryption-customer-key",
     "x-amz-server-side-encryption-customer-key-md5",
     "x-amz-copy-source-server-side-encryption-customer-key",
     "x-amz-copy-source-server-side-encryption-customer-key-md5",
+    // Header values that AWS service models mark `@sensitive`: Amazon S3 SSE-KMS encryption
+    // context and key ID, also as S3 Object Lambda forwards it
+    "x-amz-server-side-encryption-context",
+    "x-amz-server-side-encryption-aws-kms-key-id",
+    "x-amz-fwd-header-x-amz-server-side-encryption-aws-kms-key-id",
+    // Amazon Lex runtime V1 and V2
+    "x-amz-lex-active-contexts",
+    "x-amz-lex-encoded-input-transcript",
+    "x-amz-lex-encoded-message",
+    "x-amz-lex-message",
+    "x-amz-lex-request-attributes",
+    "x-amz-lex-session-attributes",
+    "x-amz-lex-session-state",
+    // Amazon Bedrock runtime request metadata
+    "x-amzn-bedrock-request-metadata",
+    // Amazon SageMaker runtime custom attributes and SageMaker Gateway Runtime identity token
+    "x-amzn-sagemaker-custom-attributes",
+    "x-amzn-sagemaker-customer-identity-token",
+    // AWS Wickr Admin API client token
+    "x-client-token",
 ];
 
 pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
@@ -48,13 +75,61 @@ pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
         .any(|d| name.eq_ignore_ascii_case(d))
 }
 
-/// Query parameter names whose values are redacted when a canonical request is logged: the
-/// session token of a request signed with query parameters, such as a presigned URL.
+/// Query params the signer adds whose values are redacted when `SigningInstructions` are logged:
+/// the signature and the session token of a request signed with query parameters, such as a
+/// presigned URL.
 const SIGV4_SENSITIVE_QUERY_PARAMS: &[&str] = &[
+    param::X_AMZ_SIGNATURE,
     param::X_AMZ_SECURITY_TOKEN,
     // S3 Express One Zone session token
     "X-Amz-S3session-Token",
 ];
+
+/// Returns true if the value of the signing param `name` is redacted when `SigningInstructions`
+/// are logged: it is in `SIGV4_SENSITIVE_QUERY_PARAMS`, or it is the name the session token is
+/// signed under (see `SigningSettings::session_token_name_override`).
+pub(super) fn is_sensitive_query_param(
+    name: &str,
+    session_token_name_override: Option<&str>,
+) -> bool {
+    SIGV4_SENSITIVE_QUERY_PARAMS
+        .iter()
+        .any(|p| name.eq_ignore_ascii_case(p))
+        || session_token_name_override
+            .is_some_and(|token_name| name.eq_ignore_ascii_case(token_name))
+}
+
+/// Query params the signer adds when it signs with query params, such as for a presigned URL,
+/// whose values are written when a request is logged.
+const SIGV4_LOGGED_QUERY_PARAMS: &[&str] = &[
+    param::X_AMZ_ALGORITHM,
+    param::X_AMZ_CREDENTIAL,
+    param::X_AMZ_DATE,
+    param::X_AMZ_EXPIRES,
+    param::X_AMZ_SIGNED_HEADERS,
+    // SigV4a
+    "X-Amz-Region-Set",
+];
+
+/// Writes the query string `query` with every param value redacted, except the values of the
+/// params in `SIGV4_LOGGED_QUERY_PARAMS`. Any other value is whatever a caller or a service model
+/// put in the query, so only its length is written. A param without a value is written as it is.
+pub(super) fn write_redacted_query(f: &mut fmt::Formatter<'_>, query: &str) -> fmt::Result {
+    for (i, pair) in query.split('&').enumerate() {
+        if i > 0 {
+            f.write_str("&")?;
+        }
+        match pair.split_once('=') {
+            Some((name, value))
+                if !value.is_empty() && !SIGV4_LOGGED_QUERY_PARAMS.contains(&name) =>
+            {
+                write!(f, "{name}=** redacted (length={}) **", value.len())?
+            }
+            _ => f.write_str(pair)?,
+        }
+    }
+    Ok(())
+}
 
 #[cfg(feature = "sigv4a")]
 pub(crate) mod sigv4a;
@@ -508,7 +583,9 @@ impl CanonicalRequest<'_> {
         }
     }
 
-    /// Returns a wrapper whose `Display` impl redacts sensitive header values.
+    /// Returns a wrapper whose `Display` impl redacts sensitive header values, and every query
+    /// param value except those in `SIGV4_LOGGED_QUERY_PARAMS`. The session token is redacted
+    /// too, whether it is signed as a header or as a query param.
     /// Use this for logging; use the plain `Display` impl (`to_string()`) when the
     /// raw canonical request is required (e.g. for signature computation).
     pub(crate) fn redacted(&self) -> RedactedCanonicalRequest<'_, '_> {
@@ -536,7 +613,8 @@ impl fmt::Display for CanonicalRequest<'_> {
 
 /// A wrapper around `CanonicalRequest` whose `Display` impl redacts sensitive
 /// header values. Use this when logging a canonical request, to avoid leaking
-/// credentials or session tokens into log output. The plain `Display` impl on
+/// credentials or session tokens into log output. Query param values are redacted
+/// too, except those in `SIGV4_LOGGED_QUERY_PARAMS`. The plain `Display` impl on
 /// `CanonicalRequest` remains unchanged and produces the raw canonical form
 /// required for signature computation.
 pub(crate) struct RedactedCanonicalRequest<'a, 'b>(&'a CanonicalRequest<'b>);
@@ -545,28 +623,7 @@ impl fmt::Display for RedactedCanonicalRequest<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{}", self.0.method)?;
         writeln!(f, "{}", self.0.path)?;
-        for (i, pair) in self
-            .0
-            .params
-            .as_deref()
-            .unwrap_or("")
-            .split('&')
-            .enumerate()
-        {
-            if i > 0 {
-                f.write_str("&")?;
-            }
-            match pair.split_once('=') {
-                Some((name, value))
-                    if SIGV4_SENSITIVE_QUERY_PARAMS
-                        .iter()
-                        .any(|p| name.eq_ignore_ascii_case(p)) =>
-                {
-                    write!(f, "{name}=** redacted (length={}) **", value.len())?
-                }
-                _ => f.write_str(pair)?,
-            }
-        }
+        write_redacted_query(f, self.0.params.as_deref().unwrap_or(""))?;
         writeln!(f)?;
         for header in &self.0.values.signed_headers().headers {
             write!(f, "{}:", header.0.as_str())?;
@@ -1418,6 +1475,10 @@ mod tests {
             "x-amz-sso_bearer_token",
             "x-amz-s3session-token",
             "authentication",
+            "x-aws-ec2-metadata-token",
+            "x-amz-bearer",
+            "grafana-token",
+            "dpop",
         ] {
             let request = http::Request::builder()
                 .uri("https://example.amazonaws.com/")
@@ -1441,6 +1502,54 @@ mod tests {
                 "{name}: {output}"
             );
         }
+    }
+
+    #[test]
+    fn signer_logs_redact_modeled_sensitive_headers() {
+        // `@httpHeader` names whose members target `@sensitive` shapes in AWS service models.
+        // aws-sigv4 receives header values as plain strings, so its name list is the only thing
+        // that keeps them out of the "signing request" and canonical request TRACE events.
+        let mut leaked = Vec::new();
+        for name in [
+            // Amazon S3 SSEKMSEncryptionContext and SSEKMSKeyId
+            "x-amz-server-side-encryption-context",
+            "x-amz-server-side-encryption-aws-kms-key-id",
+            "x-amz-fwd-header-x-amz-server-side-encryption-aws-kms-key-id",
+            // Amazon Lex runtime V1 and V2
+            "x-amz-lex-active-contexts",
+            "x-amz-lex-encoded-input-transcript",
+            "x-amz-lex-encoded-message",
+            "x-amz-lex-message",
+            "x-amz-lex-request-attributes",
+            "x-amz-lex-session-attributes",
+            "x-amz-lex-session-state",
+            // Amazon Bedrock runtime request metadata
+            "x-amzn-bedrock-request-metadata",
+            // Amazon SageMaker runtime custom attributes and SageMaker Gateway Runtime identity token
+            "x-amzn-sagemaker-custom-attributes",
+            "x-amzn-sagemaker-customer-identity-token",
+            // AWS Wickr Admin API client token
+            "x-client-token",
+        ] {
+            let request = http::Request::builder()
+                .uri("https://example.amazonaws.com/")
+                .header(name, "SECRETMODELEDMARKER")
+                .body("")
+                .unwrap()
+                .into();
+            let request = SignableRequest::from(&request);
+            let identity = Credentials::for_tests().into();
+            let signing_params = signing_params(&identity, SigningSettings::default());
+            let creq = CanonicalRequest::from(&request, &signing_params).unwrap();
+            let canonical_request = format!("{}", creq.redacted());
+            let signable_request = format!("{request:?}");
+            if canonical_request.contains("SECRETMODELEDMARKER")
+                || signable_request.contains("SECRETMODELEDMARKER")
+            {
+                leaked.push(name);
+            }
+        }
+        assert!(leaked.is_empty(), "logged in clear: {leaked:?}");
     }
 
     #[test]
@@ -1473,12 +1582,61 @@ mod tests {
                 "{output}"
             );
             assert!(output.contains("X-Amz-Expires=60&"), "{output}");
-            assert!(output.contains("color=blue"), "{output}");
+            assert!(
+                output.contains("&color=** redacted (length=4) **"),
+                "{output}"
+            );
             assert!(
                 creq.to_string()
                     .contains(&format!("{param}=notarealsessiontoken")),
                 "the raw canonical request is unchanged"
             );
+        }
+    }
+
+    #[test]
+    fn canonical_request_redacted_display_redacts_overridden_session_token_param() {
+        for (session_token_name_override, expected_params) in [
+            (
+                "X-Custom-Token",
+                "X-Amz-Algorithm=AWS4-HMAC-SHA256\
+                &X-Amz-Credential=ANOTREAL%2F20210511%2Ftest-region%2Ftestservicename%2Faws4_request\
+                &X-Amz-Date=20210511T154045Z&X-Amz-Expires=30\
+                &X-Amz-SignedHeaders=host\
+                &X-Custom-Token=** redacted (length=20) **&list-type=** redacted (length=1) **",
+            ),
+            // The canonical query string holds the percent-encoded name
+            (
+                "X-Amz-Token!",
+                "X-Amz-Algorithm=AWS4-HMAC-SHA256\
+                &X-Amz-Credential=ANOTREAL%2F20210511%2Ftest-region%2Ftestservicename%2Faws4_request\
+                &X-Amz-Date=20210511T154045Z&X-Amz-Expires=30\
+                &X-Amz-SignedHeaders=host\
+                &X-Amz-Token%21=** redacted (length=20) **&list-type=** redacted (length=1) **",
+            ),
+        ] {
+            let request = http::Request::builder()
+                .uri("https://example.amazonaws.com/?list-type=2")
+                .body("")
+                .unwrap()
+                .into();
+            let request = SignableRequest::from(&request);
+            let settings = SigningSettings {
+                signature_location: SignatureLocation::QueryParams,
+                expires_in: Some(Duration::from_secs(30)),
+                session_token_name_override: Some(session_token_name_override),
+                ..Default::default()
+            };
+            let identity = Credentials::for_tests_with_session_token().into();
+            let signing_params = signing_params(&identity, settings);
+            let creq = CanonicalRequest::from(&request, &signing_params).unwrap();
+            let output = format!("{}", creq.redacted());
+            assert_eq!(Some(expected_params), output.lines().nth(2));
+            assert!(
+                !output.contains("notarealsessiontoken"),
+                "session token must not appear in redacted Display output"
+            );
+            assert!(creq.to_string().contains("=notarealsessiontoken&"));
         }
     }
 
