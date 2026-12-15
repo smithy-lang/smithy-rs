@@ -81,8 +81,9 @@ fn bounded_lane_reaches_every_transition() {
     assert!(total.cancel_launching > 0, "{total:?}");
     assert!(total.cancel_repeated > 0, "{total:?}");
 
-    // Wakers came back for outstanding polls.
+    // Wakers came back for outstanding polls, by transition and by cancel.
     assert!(total.wakes > 0, "{total:?}");
+    assert!(total.released_wakers > 0, "{total:?}");
     assert!(total.polls_pending > 0, "{total:?}");
     assert!(total.polls_resolved > 0, "{total:?}");
 }

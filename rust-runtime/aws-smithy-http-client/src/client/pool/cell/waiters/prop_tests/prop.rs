@@ -213,8 +213,10 @@ fn cancel_during_crossing_returns_both_payloads() {
     assert_eq!(1, report.cancel_reserved);
     assert_eq!(1, report.cancel_repeated);
     assert_eq!(1, report.borrowed_refused_cancelled);
-    // The cancelled attempt's waker still comes back with the payloads.
-    assert_eq!(1, report.wakes);
+    // Cancellation releases the polled attempt's waker unwoken; the later
+    // commit returns the payloads without it.
+    assert_eq!(1, report.released_wakers);
+    assert_eq!(0, report.wakes);
 }
 
 #[test]

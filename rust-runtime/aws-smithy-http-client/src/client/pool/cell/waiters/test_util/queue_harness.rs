@@ -17,8 +17,9 @@
 //! every outcome handed to the queue is in exactly one place; permits are
 //! conserved by count; demand generations retire and succeed in order; a
 //! returned sender or activation goes to the oldest compatible attempt; and
-//! an attempt that polled `Pending` gets its waker back on the transition
-//! that would make its next poll ready.
+//! an attempt that polled `Pending` gets its waker back exactly once, either
+//! on the transition that would make its next poll ready or, unwoken, from
+//! its cancellation.
 //!
 //! [`Harness::quiesce`] drives every live attempt to a delivered outcome the
 //! way production would and asserts the queue is empty afterwards.
@@ -53,7 +54,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Poll, Wake, Waker};
 
 /// Upper bound on quiesce steps before the harness reports a livelock.
 const QUIESCE_STEP_LIMIT: usize = 1_024;
@@ -158,8 +159,9 @@ struct Slot {
     launch: Launch,
     /// Waker this slot polls with.
     waker: Arc<SlotWaker>,
-    /// Polled `Pending` and not yet woken. The transition that makes the
-    /// next poll ready must return this slot's waker; nothing else may.
+    /// Polled `Pending` and the queue still holds this slot's waker. The
+    /// transition that makes the next poll ready, or cancellation, must
+    /// return that waker; nothing else may.
     awaiting_wake: bool,
     /// Local result installed while a delivery was crossing.
     pending_token: Option<u64>,
@@ -177,6 +179,16 @@ impl Slot {
             awaiting_wake: false,
             pending_token: None,
         }
+    }
+
+    /// Asserts that `waker` was built from this slot's waker.
+    ///
+    /// Proves identity by waking it once and observing this slot's count.
+    fn assert_owns_waker(&self, index: usize, waker: &Waker) {
+        let before = self.waker.wakes.load(Ordering::SeqCst);
+        waker.wake_by_ref();
+        let after = self.waker.wakes.load(Ordering::SeqCst);
+        assert_eq!(before + 1, after, "waker did not belong to slot {index}");
     }
 
     /// Whether the record is in the queue.
@@ -444,6 +456,7 @@ report_fields! {
     supersede_true,
     supersede_false,
     wakes,
+    released_wakers,
     quiesce_runs,
     quiesce_steps,
 }
@@ -660,16 +673,33 @@ impl Harness {
             waker.is_some()
         );
         if let Some(waker) = waker {
-            let before = slot.waker.wakes.load(Ordering::SeqCst);
-            waker.wake();
-            let after = slot.waker.wakes.load(Ordering::SeqCst);
-            assert_eq!(
-                before + 1,
-                after,
-                "returned waker did not belong to slot {index}"
-            );
+            slot.assert_owns_waker(index, &waker);
             slot.awaiting_wake = false;
             self.report.wakes += 1;
+        }
+    }
+
+    /// Checks the waker a cancellation released.
+    ///
+    /// The queue must hand back this slot's waker if it still held one, and
+    /// no waker otherwise. Production drops a released waker without waking
+    /// it, so it does not count toward `wakes`.
+    fn release_waker(&mut self, index: usize, waker: Option<Waker>) {
+        let slot = self.slots[index]
+            .as_mut()
+            .expect("released waker for empty slot");
+        assert_eq!(
+            slot.awaiting_wake,
+            waker.is_some(),
+            "slot {index} ({:?}) awaiting_wake={} but released waker.is_some()={}",
+            slot.phase,
+            slot.awaiting_wake,
+            waker.is_some()
+        );
+        if let Some(waker) = waker {
+            slot.assert_owns_waker(index, &waker);
+            slot.awaiting_wake = false;
+            self.report.released_wakers += 1;
         }
     }
 
@@ -749,18 +779,19 @@ impl Harness {
         let waiter = current.waiter;
         let phase = current.phase;
 
+        let mut released = None;
+        let cancelled = self.queue.cancel_waiter(waiter, &self.group, &mut released);
+        // Settle the released waker before the phase changes below.
+        self.release_waker(index, released);
+
         match phase {
             Phase::CancelledReserved | Phase::Detached => {
-                let repeated = self.queue.cancel_waiter(waiter, &self.group);
-                assert!(repeated.is_none(), "second cancellation returned work");
+                assert!(cancelled.is_none(), "second cancellation returned work");
                 self.report.cancel_repeated += 1;
             }
             Phase::Waiting => {
                 let is_head = self.waiting_head().is_some_and(|(head, _)| head == index);
-                let cancelled = self
-                    .queue
-                    .cancel_waiter(waiter, &self.group)
-                    .expect("waiting attempt cancels");
+                let cancelled = cancelled.expect("waiting attempt cancels");
                 // Change phase before computing the successor.
                 self.slots[index] = None;
                 let expected_updates = if is_head {
@@ -781,22 +812,16 @@ impl Harness {
                 );
             }
             Phase::Reserved | Phase::ReservedWithPending => {
-                let cancelled = self
-                    .queue
-                    .cancel_waiter(waiter, &self.group)
-                    .expect("reserved attempt cancels");
+                let cancelled = cancelled.expect("reserved attempt cancels");
                 assert!(cancelled.demand_updates.iter().all(Option::is_none));
                 assert!(cancelled.returned_steps.iter().all(Option::is_none));
                 let current = self.slots[index].as_mut().expect("slot present");
                 current.phase = Phase::CancelledReserved;
-                // awaiting_wake and pending_token carry into the marker.
+                // pending_token carries into the marker; the waker does not.
                 self.report.cancel_reserved += 1;
             }
             Phase::Admitted => {
-                let cancelled = self
-                    .queue
-                    .cancel_waiter(waiter, &self.group)
-                    .expect("admitted attempt cancels");
+                let cancelled = cancelled.expect("admitted attempt cancels");
                 assert!(cancelled.demand_updates.iter().all(Option::is_none));
                 let [first, second] = cancelled.returned_steps;
                 assert!(
@@ -809,10 +834,7 @@ impl Harness {
                 self.report.cancel_admitted += 1;
             }
             Phase::HasResult => {
-                let cancelled = self
-                    .queue
-                    .cancel_waiter(waiter, &self.group)
-                    .expect("ready attempt cancels");
+                let cancelled = cancelled.expect("ready attempt cancels");
                 assert!(cancelled.demand_updates.iter().all(Option::is_none));
                 let [first, second] = cancelled.returned_steps;
                 assert!(
@@ -825,10 +847,7 @@ impl Harness {
                 self.report.cancel_ready += 1;
             }
             Phase::LaunchSubmitted | Phase::LaunchStarted => {
-                let cancelled = self
-                    .queue
-                    .cancel_waiter(waiter, &self.group)
-                    .expect("launching attempt cancels");
+                let cancelled = cancelled.expect("launching attempt cancels");
                 assert!(cancelled.demand_updates.iter().all(Option::is_none));
                 assert!(cancelled.returned_steps.iter().all(Option::is_none));
                 self.retire_slot(index);
@@ -854,10 +873,10 @@ impl Harness {
         let current = self.slots[index].as_ref().expect("polled empty slot");
         let waiter = current.waiter;
         let phase = current.phase;
-        let waker = Waker::from(current.waker.clone());
-        let mut cx = Context::from_waker(&waker);
+        let registered = current.awaiting_wake;
+        let mut waker = Some(Waker::from(current.waker.clone()));
 
-        let polled = self.queue.poll_waiter(waiter, &mut cx);
+        let polled = self.queue.poll_waiter(waiter, &mut waker);
         match (phase, polled) {
             (Phase::Admitted, Poll::Ready(step @ AcquisitionStep::StartEstablishment(_))) => {
                 self.absorb_step(step);
@@ -883,6 +902,16 @@ impl Harness {
                 Poll::Pending,
             ) => {
                 let current = self.slots[index].as_mut().expect("slot present");
+                // A first pending poll keeps the clone. A later one keeps a
+                // waker for this slot and hands the other back.
+                assert_eq!(
+                    registered,
+                    waker.is_some(),
+                    "slot {index} ({phase:?}) pending poll handed back {waker:?}"
+                );
+                if let Some(waker) = &waker {
+                    current.assert_owns_waker(index, waker);
+                }
                 current.awaiting_wake = true;
                 self.report.polls_pending += 1;
             }
@@ -1097,7 +1126,8 @@ impl Harness {
                     "cancelled capacity commit did not return the permit"
                 );
                 self.absorb_steps([first, second]);
-                self.settle_waker(index, waker, awaiting);
+                // Cancellation already released the waker.
+                assert!(waker.is_none(), "cancelled commit carried a waker");
                 self.slots[index] = None;
                 self.report.capacity_refused_cancelled += 1;
             }
@@ -1173,7 +1203,8 @@ impl Harness {
                     other => panic!("cancelled borrowed commit returned {other:?}"),
                 }
                 self.absorb_steps([first, second]);
-                self.settle_waker(index, waker, awaiting);
+                // Cancellation already released the waker.
+                assert!(waker.is_none(), "cancelled commit carried a waker");
                 self.slots[index] = None;
                 self.report.borrowed_refused_cancelled += 1;
             }
