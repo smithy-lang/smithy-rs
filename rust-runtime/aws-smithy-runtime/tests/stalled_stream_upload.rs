@@ -249,6 +249,61 @@ async fn user_provides_data_too_slowly() {
     assert_eq!(200, result.await.unwrap().expect("success").as_u16());
 }
 
+// Scenario: The HTTP client polls the request body from its own connection task, as hyper
+//           does, not from the response future. The body returns `Poll::Pending` while the
+//           customer takes time to produce more data, and is next polled when it wakes.
+// Expected: MUST NOT timeout.
+#[tokio::test]
+async fn user_provides_data_too_slowly_body_polled_by_connection_task() {
+    let _logs = show_test_logs();
+
+    let (server, time, sleep) = connection_task_server(None);
+    let op = operation(server, time.clone(), sleep.clone());
+
+    let (body, body_sender) = channel_body();
+    let result = tokio::spawn(async move { op.invoke(body).await });
+
+    let _streamer = tokio::spawn(async move {
+        body_sender.send(NEAT_DATA).await.unwrap();
+        tick!(time, Duration::from_secs(1));
+        body_sender.send(NEAT_DATA).await.unwrap();
+
+        // The customer takes 10 seconds, twice the grace period, to produce more data.
+        tick!(time, Duration::from_secs(10));
+        body_sender.send(NEAT_DATA).await.unwrap();
+        drop(body_sender);
+        tick!(time, Duration::from_secs(1));
+    });
+
+    assert_eq!(200, result.await.unwrap().expect("success").as_u16());
+}
+
+// Scenario: The HTTP client polls the request body from its own connection task and stops
+//           polling after the first frame while the body still has data ready.
+// Expected: MUST timeout.
+#[tokio::test]
+async fn connection_task_stops_polling_ready_body() {
+    let _logs = show_test_logs();
+
+    let (server, time, sleep) = connection_task_server(Some(1));
+    let op = operation(server, time.clone(), sleep);
+
+    let (body, body_sender) = channel_body();
+    let result = tokio::spawn(async move { op.invoke(body).await });
+
+    let _streamer = tokio::spawn(async move {
+        for send in 1..=100 {
+            info!("send {send}");
+            body_sender.send(NEAT_DATA).await.unwrap();
+            tick!(time, Duration::from_secs(1));
+        }
+        drop(body_sender);
+        time.tick(Duration::from_secs(1)).await;
+    });
+
+    expect_timeout(result.await.expect("no panics"));
+}
+
 use upload_test_tools::*;
 mod upload_test_tools {
     use crate::stalled_stream_common::*;
@@ -463,6 +518,46 @@ mod upload_test_tools {
             (usize, Option<Duration>),
             (content_len, respond_after)
         )
+    }
+
+    /// Fake server/connector that, like hyper, polls the request body from its own connection
+    /// task; the response future only waits for that task. The connection task reads the body to
+    /// its end and then lets the response complete. With `stop_after: Some(n)` it stops polling
+    /// after `n` frames and never responds.
+    pub fn connection_task_server(
+        stop_after: Option<usize>,
+    ) -> (SharedHttpConnector, TickAdvanceTime, TickAdvanceSleep) {
+        #[derive(Debug)]
+        struct ConnectionTaskServer(Option<usize>);
+        impl HttpConnector for ConnectionTaskServer {
+            fn call(&self, mut request: HttpRequest) -> HttpConnectorFuture {
+                let mut body = SdkBody::taken();
+                mem::swap(request.body_mut(), &mut body);
+                let stop_after = self.0;
+                let (read_done, response_ready) = tokio::sync::oneshot::channel::<()>();
+                tokio::spawn(
+                    async move {
+                        let mut body = std::pin::pin!(body);
+                        let mut frames = 0;
+                        while poll_fn(|cx| body.as_mut().poll_frame(cx)).await.is_some() {
+                            frames += 1;
+                            if Some(frames) == stop_after {
+                                tracing::info!("connection task stops polling the body");
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                        let _ = read_done.send(());
+                    }
+                    .instrument(tracing::span!(tracing::Level::INFO, "CONNECTION TASK")),
+                );
+                HttpConnectorFuture::new(async move {
+                    let _ = response_ready.await;
+                    Ok(successful_response())
+                })
+            }
+        }
+        let (time, sleep) = tick_advance_time_and_sleep();
+        (ConnectionTaskServer(stop_after).into_shared(), time, sleep)
     }
 
     pub fn expect_timeout(result: Result<StatusCode, SdkError<Infallible, Response<SdkBody>>>) {
