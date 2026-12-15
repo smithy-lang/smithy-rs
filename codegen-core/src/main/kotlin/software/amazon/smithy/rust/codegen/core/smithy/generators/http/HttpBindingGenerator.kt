@@ -23,6 +23,7 @@ import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.shapes.UnionShape
 import software.amazon.smithy.model.traits.EnumTrait
 import software.amazon.smithy.model.traits.MediaTypeTrait
+import software.amazon.smithy.model.traits.SensitiveTrait
 import software.amazon.smithy.model.traits.TimestampFormatTrait
 import software.amazon.smithy.rust.codegen.core.rustlang.RustWriter
 import software.amazon.smithy.rust.codegen.core.rustlang.Writable
@@ -55,6 +56,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.protocols.parse.EventStre
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.serialize.SerializerUtil
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.serialize.ValueExpression
 import software.amazon.smithy.rust.codegen.core.smithy.rustType
+import software.amazon.smithy.rust.codegen.core.util.REDACTION
 import software.amazon.smithy.rust.codegen.core.util.UNREACHABLE
 import software.amazon.smithy.rust.codegen.core.util.dq
 import software.amazon.smithy.rust.codegen.core.util.hasTrait
@@ -500,6 +502,13 @@ class HttpBindingGenerator(
         }
     }
 
+    /**
+     * Whether the header values bound to this member are marked sensitive, which keeps them out of
+     * `Debug` output: the member or what it targets is `@sensitive`, or the structure that holds it is.
+     */
+    private fun MemberShape.hasSensitiveHeaderValues(): Boolean =
+        shouldRedact(model) || model.expectShape(container).hasTrait<SensitiveTrait>()
+
     private fun RustWriter.renderHeaders(
         httpBinding: HttpBinding,
         serializeEmptyHeaders: Boolean,
@@ -511,21 +520,20 @@ class HttpBindingGenerator(
         val headerName = httpBinding.locationName
         val timestampFormat =
             index.determineTimestampFormat(memberShape, HttpBinding.Location.HEADER, defaultTimestampFormat)
+        val sensitive = memberShape.hasSensitiveHeaderValues()
         val renderErrorMessage = { headerValueVariableName: String ->
             OperationBuildError(runtimeConfig).invalidField(memberName) {
                 rust(
                     """
                     format!(
                         "`{}` cannot be used as a header value: {}",
-                        &${memberShape.redactIfNecessary(model, headerValueVariableName)},
+                        &${if (sensitive) REDACTION else headerValueVariableName},
                         err
                     )
                     """,
                 )
             }
         }
-        // Values of `@sensitive` members are marked sensitive, which keeps them out of `Debug` output.
-        val sensitive = memberShape.shouldRedact(model)
 
         val memberSymbol = symbolProvider.toSymbol(memberShape)
         // If a header is of a primitive type and required (e.g. `bool`), we do not serialize it on the

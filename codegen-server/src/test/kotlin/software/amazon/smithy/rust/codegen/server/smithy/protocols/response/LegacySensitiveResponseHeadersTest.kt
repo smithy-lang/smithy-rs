@@ -74,4 +74,49 @@ internal class LegacySensitiveResponseHeadersTest {
             }
         }
     }
+
+    /** Every header value of an output structure that is itself `@sensitive` is marked sensitive. */
+    @Test
+    fun `legacy response headers mark values of a sensitive output`() {
+        val model =
+            """
+            ${'$'}version: "2"
+            namespace test.legacysensitiveoutput
+            use aws.protocols#restJson1
+            @restJson1
+            service Secrets { version: "1", operations: [Read] }
+            @http(uri: "/", method: "GET")
+            operation Read { output: Headers }
+            @sensitive
+            structure Headers {
+                @httpHeader("x-whole") whole: String
+            }
+            """.asSmithyModel()
+        serverIntegrationTest(
+            model,
+            IntegrationTestParams(
+                additionalSettings = ServerAdditionalSettings.builder().schemaSerde(false).toObjectNode(),
+                cargoCommand = "cargo test --quiet --lib",
+            ),
+        ) { context, crate ->
+            check(!context.usesSchemaHttpSerde)
+            crate.testModule {
+                unitTest("legacy_response_headers_mark_values_of_a_sensitive_output") {
+                    rustTemplate(
+                        """
+                        use crate::server::protocol::rest_json_1::RestJson1;
+                        use crate::server::response::{IntoResponse, Response};
+
+                        let output = crate::output::ReadOutput {
+                            whole: Some("whole-value".to_owned()),
+                        };
+                        let response: Response = IntoResponse::<RestJson1>::into_response(output);
+                        assert!(response.headers()["x-whole"].is_sensitive(), "x-whole should be marked sensitive");
+                        assert_eq!(response.headers()["x-whole"], "whole-value");
+                        """,
+                    )
+                }
+            }
+        }
+    }
 }
