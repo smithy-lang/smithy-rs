@@ -15,6 +15,7 @@ use auth::{resolve_identity, sign_request};
 use aws_smithy_async::rt::sleep::AsyncSleep;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::http::{HttpClient, HttpConnector, HttpConnectorSettings};
+use aws_smithy_runtime_api::client::identity::ResolveCachedIdentity;
 use aws_smithy_runtime_api::client::interceptors::context::{
     Error, Input, InterceptorContext, Output, RewindResult,
 };
@@ -30,7 +31,7 @@ use aws_smithy_runtime_api::client::ser_de::{
 };
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::ByteStream;
-use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::config_bag::{ConfigBag, Storable, StoreReplace};
 use aws_smithy_types::retry::{MergeRetryConfig, RetryConfig, RetrySpec};
 use aws_smithy_types::timeout::{MergeTimeoutConfig, TimeoutConfig};
 use endpoints::apply_endpoint;
@@ -48,6 +49,21 @@ mod http;
 
 /// Utility for making one-off unmodeled requests with the orchestrator.
 pub mod operation;
+
+/// Config-bag marker requesting that the identity resolved for the current attempt be invalidated
+/// after the target service rejected it with an authentication failure.
+///
+/// Read (and consumed) at the end of `try_attempt`, while the resolved identity is still in
+/// scope, so it must be set no later than the `read_after_deserialization` interceptor hook.
+/// Setting it from `read_after_attempt` is too late: that hook runs afterward in `finally_attempt`,
+/// so the flag would be missed on the final (retries-exhausted) attempt.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct InvalidateResolvedIdentity;
+
+impl Storable for InvalidateResolvedIdentity {
+    type Storer = StoreReplace<Self>;
+}
 
 macro_rules! halt {
     ([$ctx:ident] => $err:expr) => {{
@@ -585,6 +601,18 @@ async fn try_attempt(
 
     ctx.enter_after_deserialization_phase();
     run_interceptors!(halt_on_err: read_after_deserialization(ctx, runtime_components, cfg));
+
+    // An interceptor may flag (via `InvalidateResolvedIdentity`) that the service rejected the
+    // resolved identity. Honor it with the in-scope signing identity, then consume the marker so a
+    // stale flag can't affect the next attempt. `invalidate` is a trait-default no-op for caches
+    // that don't override it.
+    if cfg.load::<InvalidateResolvedIdentity>().is_some() {
+        runtime_components
+            .identity_cache()
+            .invalidate(&identity, runtime_components, cfg);
+        cfg.interceptor_state()
+            .unset::<InvalidateResolvedIdentity>();
+    }
 }
 
 async fn finally_attempt(
@@ -840,6 +868,37 @@ mod tests {
             assert!(logs_contain("FailingInterceptorB called!"));
             assert!(logs_contain("FailingInterceptorC called!"));
         };
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn transmitting_request_log_redacts_query_values_and_omits_the_body() {
+        #[derive(Debug)]
+        struct RequestWithQueryAndBody;
+        impl RuntimePlugin for RequestWithQueryAndBody {
+            fn config(&self) -> Option<FrozenLayer> {
+                let mut request = HttpRequest::new(SdkBody::from("not-a-real-body"));
+                request.set_uri("/path?key=not-a-real-key").unwrap();
+                let mut layer = Layer::new("RequestWithQueryAndBody");
+                layer.store_put(SharedRequestSerializer::new(
+                    CannedRequestSerializer::success(request),
+                ));
+                Some(layer.freeze())
+            }
+        }
+
+        let runtime_plugins = RuntimePlugins::new()
+            .with_operation_plugin(TestOperationRuntimePlugin::new())
+            .with_operation_plugin(NoAuthRuntimePluginV2::new())
+            .with_operation_plugin(RequestWithQueryAndBody);
+        invoke("test", "test", Input::doesnt_matter(), &runtime_plugins)
+            .await
+            .expect("the request succeeds");
+
+        assert!(logs_contain("transmitting request"));
+        assert!(logs_contain("/path?key=** redacted (length=14) **"));
+        assert!(!logs_contain("not-a-real-key"));
+        assert!(!logs_contain("not-a-real-body"));
     }
 
     #[tokio::test]
