@@ -3,123 +3,180 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Expectations about demand and supply, derived without calling the selectors.
-use super::super::demand::{DemandAudit, DemandResidence, ProtocolRequirement};
-use super::super::h1::{H1SupplierAudit, H1SupplyAudit};
-use super::super::h2::{H2SupplyAudit, H2SupplyStatus};
-use crate::client::pool::cell::h2::H2GenerationId;
-use crate::client::pool::partition::{EligibilityGroup, PartitionId};
+//! Cell publications, FIFO positions and crossings expected from the operation history.
+use super::super::demand::{
+    DemandAssignment, DemandAssignmentOutcome, DemandId, DemandSnapshot, DemandState, QueuedDemand,
+    SnapshotVersion,
+};
+use super::super::h1::H1MatchKind;
+use super::super::h2::H2SupplyStatus;
+use super::super::SupplyRevision;
+use crate::client::pool::partition::PartitionId;
+use std::collections::BTreeMap;
 
-/// Per-partition monotonic identities the cell would allocate.
-#[derive(Debug, Default)]
-pub(super) struct PartitionCounters {
-    /// Last demand identity published for this partition.
+#[derive(Default)]
+pub(super) struct Cell {
     pub(super) next_demand: u64,
-    /// Last HTTP/1 supply revision reported for this partition.
     pub(super) next_h1_revision: u64,
-    /// Last HTTP/2 supply revision reported for this partition.
-    pub(super) next_h2_revision: u64,
-    /// Last HTTP/2 generation identity issued for this partition.
     pub(super) next_generation: u64,
-    /// Generation the partition currently reports as accepting, if any.
-    pub(super) current_generation: Option<H2GenerationId>,
+    /// Most recent status observed under the cell lock.
+    pub(super) observed: Option<SupplyRevision<H2SupplyStatus>>,
+    /// Newest status that has actually crossed to admission.
+    pub(super) published: Option<SupplyRevision<H2SupplyStatus>>,
 }
 
-// Readiness recomputed from raw records.
-//
-// These helpers read audit snapshots only. They must not call a production
-// selector; the point of each is to state the selection rule a second time,
-// in terms of record fields, so that the two statements check each other.
-
-/// Queued demand derived from audit records.
-pub(super) struct AuditHead {
-    /// Cell whose demand is queued.
-    pub(super) requester: PartitionId,
-    /// Protocol the queued demand accepts.
-    pub(super) requirement: ProtocolRequirement,
-    /// Eligibility group named by the queued demand.
-    pub(super) group: EligibilityGroup,
-}
-
-/// Returns `requester`'s demand if its record says it is queued.
-fn audit_head(demand: &DemandAudit, requester: PartitionId) -> Option<AuditHead> {
-    let partition = demand.partition(&requester)?;
-    if !matches!(partition.residence, DemandResidence::Queued { .. }) {
-        return None;
+impl Cell {
+    pub(super) fn observe(&mut self, status: H2SupplyStatus) -> SupplyRevision<H2SupplyStatus> {
+        let revision = SupplyRevision::new(self.observed.map_or(1, |r| r.revision + 1), status);
+        self.observed = Some(revision);
+        revision
     }
-    Some(AuditHead {
-        requester,
-        requirement: partition
-            .requirement
-            .expect("queued demand has an active requirement"),
-        group: partition
-            .active_group
-            .clone()
-            .expect("queued demand has an active eligibility group"),
-    })
+
+    pub(super) fn publish(&mut self, report: SupplyRevision<H2SupplyStatus>) {
+        if self
+            .published
+            .is_none_or(|current| report.revision > current.revision)
+        {
+            self.published = Some(report);
+        }
+    }
 }
 
-/// Returns the origin-order head if it is queued.
-pub(super) fn queued_head(demand: &DemandAudit) -> Option<AuditHead> {
-    audit_head(demand, *demand.origin_order.first()?)
+#[derive(Default)]
+pub(super) struct DemandModel {
+    pub(super) latest: BTreeMap<PartitionId, DemandSnapshot>,
+    pub(super) previous: BTreeMap<PartitionId, DemandSnapshot>,
+    // Both production lists append together. Each profile assigns a stable group.
+    order: Vec<PartitionId>,
+    pending: BTreeMap<PartitionId, (DemandAssignment, SnapshotVersion)>,
 }
 
-/// Returns the group-order head of `group` if it is queued.
-pub(super) fn queued_group_head(
-    demand: &DemandAudit,
-    group: &EligibilityGroup,
-) -> Option<AuditHead> {
-    let (_, order) = demand
-        .group_orders
-        .iter()
-        .find(|(candidate, _)| candidate == group)?;
-    audit_head(demand, *order.first()?)
+fn newer(candidate: &DemandSnapshot, current: &DemandSnapshot) -> bool {
+    (candidate.id, candidate.version) > (current.id, current.version)
 }
 
-/// Whether one HTTP/1 record may be selected for borrow or reclaim.
-pub(super) fn h1_selectable(record: &H1SupplierAudit) -> bool {
-    record.status.has_returnable_connection
-        && !record.status.peer_use_blocked
-        && record.reserved_by.is_none()
-}
+impl DemandModel {
+    pub(super) fn publish(&mut self, requester: PartitionId, snapshot: &DemandSnapshot) {
+        let current = self.latest.get(&requester);
+        if current.is_some_and(|old| !newer(snapshot, old)) {
+            return;
+        }
+        let same_generation = current.is_some_and(|old| old.id == snapshot.id && old.is_active());
+        if let Some(old) = self.latest.insert(requester, snapshot.clone()) {
+            self.previous.insert(requester, old);
+        }
+        if !self.pending.contains_key(&requester) && !(same_generation && snapshot.is_active()) {
+            self.requeue(requester);
+        }
+    }
 
-/// Whether a selectable HTTP/1 supplier other than `requester` exists.
-///
-/// `group` restricts the search to one eligibility group, as borrow does.
-/// `None` searches origin-wide, as reclaim does.
-///
-/// Production bounds its traversal at `MAX_H1_SUPPLIER_CHECKS` entries past
-/// the order head. Every profile has at most four partitions, so the bound
-/// never truncates and an unbounded scan states the same rule.
-pub(super) fn has_selectable_h1_peer(
-    h1: &H1SupplyAudit,
-    group: Option<&EligibilityGroup>,
-    requester: PartitionId,
-) -> bool {
-    h1.suppliers.iter().any(|(supplier, record)| {
-        *supplier != requester
-            && group.is_none_or(|group| record.eligibility_group == *group)
-            && h1_selectable(record)
-    })
-}
+    fn requeue(&mut self, requester: PartitionId) {
+        self.order.retain(|id| *id != requester);
+        if self.latest[&requester].is_active() {
+            self.order.push(requester);
+        }
+    }
 
-/// Whether an accepting HTTP/2 generation other than `requester`'s exists in `group`.
-pub(super) fn has_accepting_h2_peer(
-    h2: &H2SupplyAudit,
-    group: &EligibilityGroup,
-    requester: PartitionId,
-) -> bool {
-    h2.suppliers.iter().any(|(supplier, record)| {
-        *supplier != requester
-            && record.eligibility_group == *group
-            && matches!(record.status, H2SupplyStatus::Accepting { .. })
-    })
-}
-
-/// Whether reclaim could select an idle HTTP/2 generation right now.
-pub(super) fn has_idle_h2_generation(h2: &H2SupplyAudit) -> bool {
-    h2.reclaiming.is_none()
-        && h2.suppliers.iter().any(|(_, record)| {
-            matches!(record.status, H2SupplyStatus::Accepting { idle: true, .. })
+    pub(super) fn head(
+        &self,
+        accepts_partition: impl Fn(PartitionId) -> bool,
+    ) -> Option<QueuedDemand> {
+        let requester = *self.order.iter().find(|id| accepts_partition(**id))?;
+        let latest = &self.latest[&requester];
+        if self.pending.contains_key(&requester) {
+            return None;
+        }
+        let DemandState::Active {
+            requirement,
+            eligibility_group,
+        } = &latest.state
+        else {
+            panic!("inactive partition in model FIFO");
+        };
+        Some(QueuedDemand {
+            requester,
+            demand: latest.id,
+            requirement: *requirement,
+            eligibility_group: eligibility_group.clone(),
         })
+    }
+
+    pub(super) fn queued(&self, requester: PartitionId, demand: DemandId) -> bool {
+        !self.pending.contains_key(&requester)
+            && self
+                .latest
+                .get(&requester)
+                .is_some_and(|s| s.id == demand && s.is_active())
+    }
+
+    pub(super) fn assign(&mut self, assignment: &DemandAssignment) {
+        assert!(
+            self.queued(assignment.requester, assignment.demand),
+            "assignment did not name the queued generation"
+        );
+        let version = self.latest[&assignment.requester].version;
+        self.pending
+            .insert(assignment.requester, (assignment.clone(), version));
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        assignment: &DemandAssignment,
+        outcome: &DemandAssignmentOutcome,
+    ) {
+        let requester = assignment.requester;
+        let (expected, version) = self
+            .pending
+            .remove(&requester)
+            .expect("model has an assignment");
+        assert_eq!(&expected, assignment);
+        let current = &self.latest[&requester];
+        match outcome {
+            DemandAssignmentOutcome::RetrySamePosition => {
+                if self.queued(requester, assignment.demand) {
+                    return;
+                }
+            }
+            DemandAssignmentOutcome::Accepted { successor }
+            | DemandAssignmentOutcome::Refused { successor } => {
+                let replacement = successor
+                    .as_ref()
+                    .filter(|s| s.id > assignment.demand && newer(s, current))
+                    .cloned()
+                    .unwrap_or_else(|| DemandSnapshot::inactive(assignment.demand, version.next()));
+                if newer(&replacement, current) {
+                    self.previous.insert(
+                        requester,
+                        self.latest.insert(requester, replacement).unwrap(),
+                    );
+                }
+            }
+        }
+        self.requeue(requester);
+    }
+}
+
+/// Identity fixed when a candidate is requested. A later retry of the same
+/// demand cannot revive a reservation that has already been cancelled.
+pub(super) struct ExpectedMatch {
+    pub(super) requester: PartitionId,
+    pub(super) demand: DemandId,
+    pub(super) kind: H1MatchKind,
+    pub(super) supplier: PartitionId,
+    pub(super) probed: Vec<PartitionId>,
+    pub(super) cancelled: bool,
+}
+
+impl ExpectedMatch {
+    pub(super) fn decision(&self, demand: &DemandModel) -> Option<H1MatchKind> {
+        if self.cancelled || !demand.queued(self.requester, self.demand) {
+            return None;
+        }
+        if self.kind == H1MatchKind::BorrowSender
+            && demand.head(|_| true)?.requester != self.requester
+        {
+            return None;
+        }
+        Some(self.kind)
+    }
 }

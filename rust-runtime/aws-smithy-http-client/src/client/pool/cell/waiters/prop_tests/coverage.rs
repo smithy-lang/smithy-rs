@@ -7,94 +7,15 @@
 //! before teardown, so draining outstanding work cannot satisfy an assertion.
 
 use super::driver::{run_before_quiesce, SequenceReport};
-use super::operations::{
-    CutoffSelector,
-    DemandSelector::*,
-    Lane,
-    Operation::{self, *},
-    Requirement, SLOTS,
-};
+use super::operations::{targeted_sequences, Lane, SLOTS};
 use proptest::prelude::*;
 
 fn exercise(lane: Lane, slot: u8, other: u8) -> SequenceReport {
-    let register = Register {
-        slot,
-        requirement: Requirement::H1Compatible,
-    };
-    let reserve = ReserveDelivery { demand: Current };
-    let capacity = CommitCapacity { crossing: 0 };
-    let borrowed = CommitBorrowedH1 { crossing: 0 };
-    let poll = Poll { slot };
-    let cancel = Cancel { slot };
-    let start = StartEstablishment { slot };
-    let finish = CommitEstablishment { slot };
-    let h2 = OfferH2Activation {
-        cutoff: CutoffSelector::None,
-    };
-    let mut total = SequenceReport::default();
-    let mut run = |setup: &[Operation], events: &[Operation]| {
-        let mut ops = setup.to_vec();
-        ops.extend_from_slice(events);
-        total.absorb(&run_before_quiesce(lane, &ops));
-    };
-    run(&[], &[OfferReturnedH1, h2.clone()]);
-    let mut admitted = vec![register.clone()];
-    if lane.is_bounded() {
-        let waiting = admitted.clone();
-        let reserved = [register.clone(), poll.clone(), reserve.clone()];
-        run(
-            &waiting,
-            &[
-                Register {
-                    slot: other,
-                    requirement: Requirement::H2Required,
-                },
-                Cancel { slot: other },
-                cancel.clone(),
-            ],
-        );
-        run(
-            &waiting,
-            &[
-                ReserveDelivery { demand: Stale },
-                SupersedeDemand { demand: Stale },
-                SupersedeDemand { demand: Current },
-            ],
-        );
-        for offer in [OfferReturnedH1, h2.clone()] {
-            run(&waiting, &[offer.clone()]);
-            for commit in [capacity.clone(), borrowed.clone()] {
-                run(&reserved, &[offer.clone(), commit.clone(), poll.clone()]);
-                run(
-                    &reserved,
-                    &[offer.clone(), cancel.clone(), cancel.clone(), commit],
-                );
-            }
-        }
-        run(&reserved, &[borrowed, poll.clone()]);
-        admitted.extend([reserve, capacity]);
+    let mut report = SequenceReport::default();
+    for sequence in targeted_sequences(lane, slot, other) {
+        report.absorb(&run_before_quiesce(lane, &sequence));
     }
-    run(&admitted, &[cancel.clone()]);
-    for offer in [OfferReturnedH1, h2] {
-        run(&admitted, &[offer.clone(), cancel.clone()]);
-        run(
-            &admitted,
-            &[poll.clone(), poll.clone(), offer, poll.clone()],
-        );
-    }
-    run(
-        &admitted,
-        &[
-            poll.clone(),
-            cancel.clone(),
-            cancel,
-            start.clone(),
-            finish.clone(),
-        ],
-    );
-    run(&admitted, &[poll.clone(), finish.clone(), poll.clone()]);
-    run(&admitted, &[poll.clone(), start, finish, poll]);
-    total
+    report
 }
 
 fn check_bounded(total: SequenceReport) {

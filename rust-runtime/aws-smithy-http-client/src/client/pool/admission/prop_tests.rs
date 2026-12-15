@@ -16,7 +16,7 @@ mod model;
 mod operations;
 
 use driver::{run_sequence, SequenceReport};
-use operations::{sequence, Operation, Outcome, Profile, Requirement};
+use operations::{sequence, Operation, Outcome, Profile, Requirement, Successor};
 use proptest::prelude::*;
 
 macro_rules! profile_property {
@@ -208,7 +208,7 @@ fn report_counts_are_exact_for_a_mixed_sequence() {
             Operation::SettleAssignment {
                 slot: 0,
                 outcome: Outcome::Accepted,
-                successor: false,
+                successor: Successor::None,
                 stale_route: false,
             },
         ],
@@ -222,4 +222,233 @@ fn report_counts_are_exact_for_a_mixed_sequence() {
         },
         report
     );
+}
+
+#[test]
+fn acknowledgement_installs_successor_and_ignores_replayed_demand() {
+    use Operation::*;
+    for outcome in [Outcome::Accepted, Outcome::Refused] {
+        let report = driver::run_before_quiesce(
+            Profile::SharedGroup,
+            &[
+                PublishDemand {
+                    partition: 0,
+                    requirement: Requirement::H1Required,
+                },
+                PrepareCapacityDelivery,
+                SettleAssignment {
+                    slot: 0,
+                    outcome,
+                    successor: Successor::Fresh(Requirement::H2Required),
+                    stale_route: false,
+                },
+                ReplayDemand {
+                    partition: 0,
+                    previous: true,
+                },
+                PrepareCapacityDelivery,
+            ],
+        );
+        assert_eq!(report.capacity_deliveries, 2);
+    }
+}
+
+#[test]
+fn cancelled_h1_reservation_cannot_serve_a_replacement_or_retried_demand() {
+    use operations::ReservationReply;
+    use Operation::*;
+    for retry in [false, true] {
+        let demand = PublishDemand {
+            partition: 0,
+            requirement: Requirement::H1Compatible,
+        };
+        let mut ops = vec![
+            PublishH1Supply {
+                partition: 1,
+                returnable: true,
+                blocked: false,
+            },
+            demand.clone(),
+            PrepareH1Match,
+            H1ReservationReply {
+                slot: 0,
+                reply: ReservationReply::Installed,
+            },
+        ];
+        if retry {
+            ops.extend([
+                PrepareCapacityDelivery,
+                SettleAssignment {
+                    slot: 0,
+                    outcome: Outcome::Retry,
+                    successor: Successor::None,
+                    stale_route: false,
+                },
+            ]);
+        } else {
+            ops.extend([CancelDemand { partition: 0 }, demand]);
+        }
+        ops.push(H1SenderReturned {
+            slot: 0,
+            accepted: true,
+        });
+        assert_eq!(
+            0,
+            driver::run_before_quiesce(Profile::SharedGroup, &ops).h1_borrows
+        );
+    }
+}
+
+#[test]
+fn cancellation_releases_an_installed_h1_reservation() {
+    use operations::ReservationReply;
+    use Operation::*;
+    let demand = PublishDemand {
+        partition: 0,
+        requirement: Requirement::H1Compatible,
+    };
+    for cancel_before_install in [false, true] {
+        let install = H1ReservationReply {
+            slot: 0,
+            reply: ReservationReply::Installed,
+        };
+        let cancel = CancelDemand { partition: 0 };
+        let mut ops = vec![
+            PublishH1Supply {
+                partition: 1,
+                returnable: true,
+                blocked: false,
+            },
+            demand.clone(),
+            PrepareH1Match,
+        ];
+        ops.extend(if cancel_before_install {
+            [cancel, install]
+        } else {
+            [install, cancel]
+        });
+        ops.extend([
+            H1CancelStep,
+            demand.clone(),
+            PrepareH1Match,
+            H1ReservationReply {
+                slot: 0,
+                reply: ReservationReply::Candidate,
+            },
+        ]);
+        assert_eq!(
+            1,
+            driver::run_before_quiesce(Profile::SharedGroup, &ops).h1_borrows
+        );
+    }
+}
+
+#[test]
+fn missed_h1_probes_reserve_the_last_untried_peer() {
+    use operations::{ProbeReply, ReservationReply};
+    use Operation::*;
+    let mut ops: Vec<_> = (1..=3)
+        .map(|partition| PublishH1Supply {
+            partition,
+            returnable: true,
+            blocked: false,
+        })
+        .collect();
+    ops.extend([
+        PublishDemand {
+            partition: 0,
+            requirement: Requirement::H1Compatible,
+        },
+        PrepareH1Match,
+        H1ProbeReply {
+            slot: 0,
+            reply: ProbeReply::Busy,
+        },
+        H1ProbeReply {
+            slot: 0,
+            reply: ProbeReply::Expired,
+        },
+        H1ReservationReply {
+            slot: 0,
+            reply: ReservationReply::Candidate,
+        },
+    ]);
+    assert_eq!(
+        1,
+        driver::run_before_quiesce(Profile::SharedGroup, &ops).h1_borrows
+    );
+}
+
+#[test]
+fn replaced_h2_generation_survives_a_late_reclaim() {
+    use Operation::*;
+    for observed_before_replacement in [false, true] {
+        let accepting = PublishH2Supply {
+            partition: 1,
+            fresh_generation: true,
+            idle: true,
+        };
+        let mut ops = vec![
+            TakePermit,
+            TakePermit,
+            accepting.clone(),
+            PublishDemand {
+                partition: 0,
+                requirement: Requirement::H1Required,
+            },
+            PrepareH2Reclaim,
+        ];
+        if observed_before_replacement {
+            // The old generation was busy. Its reply arrives after the newer idle report.
+            ops.push(ObserveH2Reclaim { closed: false });
+        }
+        ops.extend([
+            accepting,
+            SettleH2Reclaim { closed: true },
+            PrepareCapacityDelivery,
+            PrepareH2Reclaim,
+            SettleH2Reclaim { closed: true },
+            PrepareCapacityDelivery,
+        ]);
+        let report = driver::run_before_quiesce(Profile::SharedGroup, &ops);
+        assert_eq!(report.h2_reclaims, 2);
+        assert_eq!(report.capacity_deliveries, 1);
+    }
+}
+
+#[test]
+fn a_stale_route_withdraws_only_its_exact_h2_generation() {
+    use Operation::*;
+    for replace in [false, true] {
+        let report = driver::run_before_quiesce(
+            Profile::SharedGroup,
+            &[
+                TakePermit,
+                TakePermit,
+                PublishH2Supply {
+                    partition: 1,
+                    fresh_generation: true,
+                    idle: false,
+                },
+                PublishDemand {
+                    partition: 0,
+                    requirement: Requirement::H2Required,
+                },
+                PrepareH2Route,
+                PublishH2Supply {
+                    partition: 1,
+                    fresh_generation: replace,
+                    idle: false,
+                },
+                SettleAssignment {
+                    slot: 0,
+                    outcome: Outcome::Retry,
+                    successor: Successor::None,
+                    stale_route: true,
+                },
+                PrepareH2Route,
+            ],
+        );
+        assert_eq!(report.h2_routes, if replace { 2 } else { 1 });
+    }
 }

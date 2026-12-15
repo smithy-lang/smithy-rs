@@ -38,6 +38,9 @@
 //! cancellation raced with the install acknowledgement. The extracted sender
 //! must complete its terminal transition before cancellation can finish.
 
+#[cfg(all(test, not(smithy_http_client_loom)))]
+mod test_util;
+
 use super::{
     AdmissionAction, DeliveryGuard, DemandAssignmentOutcome, DemandId, DemandSchedule,
     IntrusiveLinks, IntrusiveOrder, OriginAdmission, SupplyRevision,
@@ -62,7 +65,7 @@ const MAX_H1_SUPPLIER_CHECKS: usize = 3;
 /// The fixed-size representation keeps the miss path allocation-free and
 /// prevents a supplier that re-enters the FIFO from being checked twice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct H1IdleProbeSet {
+pub(super) struct H1IdleProbeSet {
     suppliers: [Option<PartitionId>; MAX_H1_SUPPLIER_CHECKS],
     len: usize,
 }
@@ -219,25 +222,25 @@ impl H1SupplyIndexState {
 
 /// Admission-owned state for one nonterminal demand/supplier match.
 #[derive(Clone, Debug)]
-struct H1Match {
+pub(super) struct H1Match {
     /// Cell whose connection is reserved by this match.
-    supplier: PartitionId,
+    pub(super) supplier: PartitionId,
     /// Cell whose demand caused this match.
-    requester: PartitionId,
+    pub(super) requester: PartitionId,
     /// Exact requesting-cell demand generation that caused this match.
-    demand: DemandId,
+    pub(super) demand: DemandId,
     /// Whether resolution borrows a sender or reclaims its capacity.
-    kind: H1MatchKind,
+    pub(super) kind: H1MatchKind,
     /// Admission-side progress of the match.
-    state: H1MatchState,
+    pub(super) state: H1MatchState,
     /// Whether requesting cell demand became stale before connection-cell
     /// resolution.
-    cancelled: bool,
+    pub(super) cancelled: bool,
 }
 
 /// Origin-side progress of one retained H1 match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum H1MatchState {
+pub(super) enum H1MatchState {
     /// Admission is checking bounded supplier cells for an idle sender.
     ProbingIdle {
         /// Exact suppliers already checked by this search.
@@ -278,44 +281,12 @@ pub(super) enum PreparedH1Match {
     Reserve(PreparedH1Reservation),
 }
 
-#[cfg(test)]
-impl PreparedH1Match {
-    /// Returns the match this crossing belongs to.
-    pub(super) fn match_id(&self) -> H1MatchId {
-        match self {
-            Self::ProbeIdle(prepared) => prepared.match_id,
-            Self::Reserve(prepared) => prepared.match_id,
-        }
-    }
-
-    /// Returns the supplier cell this crossing goes to.
-    pub(super) fn supplier(&self) -> PartitionId {
-        match self {
-            Self::ProbeIdle(prepared) => prepared.supplier,
-            Self::Reserve(prepared) => prepared.supplier,
-        }
-    }
-}
-
 /// Work required to cancel a reservation outside the admission lock.
 pub(super) struct PreparedH1Cancellation {
     /// Match whose supplier reservation must be cleared.
-    match_id: H1MatchId,
+    pub(super) match_id: H1MatchId,
     /// Cell that owns the reservation.
-    supplier: PartitionId,
-}
-
-#[cfg(test)]
-impl PreparedH1Cancellation {
-    /// Returns the match whose reservation this crossing clears.
-    pub(super) fn match_id(&self) -> H1MatchId {
-        self.match_id
-    }
-
-    /// Returns the supplier cell that owns the reservation.
-    pub(super) fn supplier(&self) -> PartitionId {
-        self.supplier
-    }
+    pub(super) supplier: PartitionId,
 }
 
 impl H1SupplyIndex {
@@ -630,7 +601,7 @@ impl H1SupplyIndex {
 }
 
 impl H1Supply {
-    fn apply_revision(
+    pub(super) fn apply_revision(
         &mut self,
         supplier: PartitionId,
         eligibility_group: EligibilityGroup,
@@ -768,7 +739,7 @@ impl H1Supply {
     ///
     /// Only the supplier-cell probe reply path calls this method. The supplier
     /// named by `outcome` is still reserved by `match_id` on entry.
-    fn prepare_next_idle_probe(
+    pub(super) fn prepare_next_idle_probe(
         &mut self,
         match_id: H1MatchId,
         demand: &DemandSchedule,
@@ -836,7 +807,7 @@ impl H1Supply {
     }
 
     /// Advances one successful idle probe to candidate resolution.
-    fn settle_idle_probe_candidate(&mut self, match_id: H1MatchId) -> Option<H1Match> {
+    pub(super) fn settle_idle_probe_candidate(&mut self, match_id: H1MatchId) -> Option<H1Match> {
         let retained = self.matches.get_mut(&match_id)?;
         if !matches!(retained.state, H1MatchState::ProbingIdle { .. }) {
             return None;
@@ -863,7 +834,11 @@ impl H1Supply {
         None
     }
 
-    fn settle_reservation(&mut self, match_id: H1MatchId, resolved: bool) -> Option<H1Match> {
+    pub(super) fn settle_reservation(
+        &mut self,
+        match_id: H1MatchId,
+        resolved: bool,
+    ) -> Option<H1Match> {
         let retained = self.matches.get_mut(&match_id)?;
         if retained.state != H1MatchState::Reserving {
             return None;
@@ -897,7 +872,11 @@ impl H1Supply {
         Some(retained)
     }
 
-    fn settle_match(&mut self, match_id: H1MatchId, outcome: H1SupplyOutcome) -> Option<H1Match> {
+    pub(super) fn settle_match(
+        &mut self,
+        match_id: H1MatchId,
+        outcome: H1SupplyOutcome,
+    ) -> Option<H1Match> {
         let outcome_supplier = *outcome.supplier();
         self.apply_h1_supply_outcome(outcome);
         let retained = self.remove_match(match_id);
@@ -1009,210 +988,6 @@ impl H1Supply {
                     "H1 cancellation was queued more than once"
                 );
             }
-        }
-    }
-}
-
-/// Admission-side phase of one retained match, without probe bookkeeping.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum H1MatchPhase {
-    /// Mirrors `H1MatchState::ProbingIdle`.
-    ProbingIdle,
-    /// Mirrors `H1MatchState::Reserving`.
-    Reserving,
-    /// Mirrors `H1MatchState::WaitingForSender`.
-    WaitingForSender,
-    /// Mirrors `H1MatchState::Resolving`.
-    Resolving,
-    /// Mirrors `H1MatchState::Cancelling`.
-    Cancelling,
-}
-
-/// Facts about one retained match.
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct H1MatchAudit {
-    /// Cell whose demand caused the match.
-    pub(super) requester: PartitionId,
-    /// Cell whose connection the match selected.
-    pub(super) supplier: PartitionId,
-    /// Demand generation that caused the match.
-    pub(super) demand: DemandId,
-    /// Whether resolution borrows a sender or reclaims capacity.
-    pub(super) kind: H1MatchKind,
-    /// Admission-side progress of the match.
-    pub(super) phase: H1MatchPhase,
-    /// Whether the requesting demand went stale before resolution.
-    pub(super) cancelled: bool,
-    /// Distinct suppliers checked so far while probing.
-    pub(super) probed_suppliers: usize,
-}
-
-#[cfg(test)]
-impl H1Match {
-    /// Reports this match's fields without its probe set.
-    fn audit(&self) -> H1MatchAudit {
-        let (phase, probed_suppliers) = match self.state {
-            H1MatchState::ProbingIdle { probed } => (H1MatchPhase::ProbingIdle, probed.len),
-            H1MatchState::Reserving => (H1MatchPhase::Reserving, 0),
-            H1MatchState::WaitingForSender => (H1MatchPhase::WaitingForSender, 0),
-            H1MatchState::Resolving => (H1MatchPhase::Resolving, 0),
-            H1MatchState::Cancelling => (H1MatchPhase::Cancelling, 0),
-        };
-        H1MatchAudit {
-            requester: self.requester,
-            supplier: self.supplier,
-            demand: self.demand,
-            kind: self.kind,
-            phase,
-            cancelled: self.cancelled,
-            probed_suppliers,
-        }
-    }
-}
-
-/// Facts about one indexed supplier cell.
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct H1SupplierAudit {
-    /// Reuse group the cell advertises in.
-    pub(super) eligibility_group: EligibilityGroup,
-    /// Newest report admission accepted from the cell.
-    pub(super) revision: u64,
-    /// Status named by that report.
-    pub(super) status: H1SupplyStatus,
-    /// Match holding the cell's connection, if any.
-    pub(super) reserved_by: Option<H1MatchId>,
-    /// Whether the cell is linked in the group and reclaim orders.
-    pub(super) linked: bool,
-}
-
-/// Complete HTTP/1 supply and match state reported for cross-structure checks.
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct H1SupplyAudit {
-    /// Every indexed supplier, sorted by identity.
-    pub(super) suppliers: Vec<(PartitionId, H1SupplierAudit)>,
-    /// Every retained match, sorted by identity.
-    pub(super) matches: Vec<(H1MatchId, H1MatchAudit)>,
-    /// Requester index, sorted by requester.
-    pub(super) by_requester: Vec<(PartitionId, H1MatchId)>,
-    /// Lazy cancellation queue in order.
-    pub(super) cancellations: Vec<H1MatchId>,
-    /// Origin-wide reclaim order from head to tail.
-    pub(super) reclaim_order: Vec<PartitionId>,
-}
-
-/// State-level operations for the admission property-test harness.
-///
-/// Production reaches these transitions through detached actions that own
-/// cell-side resources. The harness holds identities instead and drives the
-/// same transitions directly, so each forwarder exists only under `test`.
-#[cfg(test)]
-impl H1Supply {
-    /// Applies one supplier report as the cell's status publication would.
-    pub(super) fn apply_revision_for_test(
-        &mut self,
-        supplier: PartitionId,
-        eligibility_group: EligibilityGroup,
-        revision: SupplyRevision<H1SupplyStatus>,
-    ) {
-        self.apply_revision(supplier, eligibility_group, revision);
-    }
-
-    /// Applies a probe miss and prepares the next crossing, if any.
-    pub(super) fn probe_missed_for_test(
-        &mut self,
-        match_id: H1MatchId,
-        demand: &DemandSchedule,
-        outcome: H1SupplyOutcome,
-    ) -> Option<PreparedH1Match> {
-        self.prepare_next_idle_probe(match_id, demand, outcome)
-    }
-
-    /// Records that a probe found an idle sender; the match is now resolving.
-    pub(super) fn probe_found_candidate_for_test(&mut self, match_id: H1MatchId) -> bool {
-        self.settle_idle_probe_candidate(match_id).is_some()
-    }
-
-    /// Records the supplier cell's reservation decision.
-    pub(super) fn reservation_settled_for_test(
-        &mut self,
-        match_id: H1MatchId,
-        resolved: bool,
-    ) -> bool {
-        self.settle_reservation(match_id, resolved).is_some()
-    }
-
-    /// Removes one retained match and applies its terminal supplier outcome.
-    pub(super) fn settle_match_for_test(
-        &mut self,
-        match_id: H1MatchId,
-        outcome: H1SupplyOutcome,
-    ) -> Option<H1MatchAudit> {
-        self.settle_match(match_id, outcome)
-            .map(|retained| retained.audit())
-    }
-
-    /// Returns one retained match by identity, if it is still retained.
-    pub(super) fn match_audit(&self, match_id: H1MatchId) -> Option<H1MatchAudit> {
-        self.matches.get(&match_id).map(H1Match::audit)
-    }
-
-    /// Reports the complete HTTP/1 supply and match state.
-    pub(super) fn audit(&self) -> H1SupplyAudit {
-        let mut suppliers: Vec<_> = self
-            .index
-            .records
-            .iter()
-            .map(|(supplier, record)| {
-                (
-                    *supplier,
-                    H1SupplierAudit {
-                        eligibility_group: record.eligibility_group.clone(),
-                        revision: record.revision,
-                        status: record.status,
-                        reserved_by: record.reserved_by,
-                        linked: record.index_state.is_linked(),
-                    },
-                )
-            })
-            .collect();
-        suppliers.sort_by_key(|(supplier, _)| *supplier);
-        let mut matches: Vec<_> = self
-            .matches
-            .iter()
-            .map(|(match_id, retained)| (*match_id, retained.audit()))
-            .collect();
-        matches.sort_by_key(|(match_id, _)| *match_id);
-        let mut by_requester: Vec<_> = self
-            .by_requester
-            .iter()
-            .map(|(requester, match_id)| (*requester, *match_id))
-            .collect();
-        by_requester.sort_by_key(|(requester, _)| *requester);
-        let mut reclaim_order = Vec::with_capacity(self.index.reclaim_order.len());
-        let mut current = self.index.reclaim_order.head();
-        while let Some(supplier) = current {
-            reclaim_order.push(supplier);
-            current = match &self
-                .index
-                .records
-                .get(&supplier)
-                .expect("ordered H1 supplier disappeared")
-                .index_state
-            {
-                H1SupplyIndexState::Linked { reclaim, .. } => reclaim.next,
-                H1SupplyIndexState::Unlinked => None,
-            };
-        }
-        H1SupplyAudit {
-            suppliers,
-            matches,
-            by_requester,
-            cancellations: self.cancellations.iter().copied().collect(),
-            reclaim_order,
         }
     }
 }

@@ -35,6 +35,9 @@
 //! installation crosses those steps and settles it on drop.
 //! [`H2CapacityReclaim`] provides the fallback for idle-generation reclaim.
 
+#[cfg(all(test, not(smithy_http_client_loom)))]
+mod test_util;
+
 use super::{
     AdmissionAction, DemandAssignment, DemandAssignmentId, DemandAssignmentOutcome, DemandId,
     DemandSchedule, IntrusiveLinks, IntrusiveOrder, OriginAdmission, SupplyRevision,
@@ -551,7 +554,7 @@ impl H2Supply {
         self.index.has_route_ready_group()
     }
 
-    fn apply_revision(
+    pub(super) fn apply_revision(
         &mut self,
         supplier: PartitionId,
         eligibility_group: EligibilityGroup,
@@ -569,7 +572,7 @@ impl H2Supply {
         self.assert_consistent(demand);
     }
 
-    fn remove_exact_generation(
+    pub(super) fn remove_exact_generation(
         &mut self,
         supplier: &PartitionId,
         generation: H2GenerationId,
@@ -629,7 +632,7 @@ impl H2Supply {
         Some(prepared)
     }
 
-    fn settle_reclaim(
+    pub(super) fn settle_reclaim(
         &mut self,
         prepared: &PreparedH2Reclaim,
         revision: Option<SupplyRevision<H2SupplyStatus>>,
@@ -669,117 +672,6 @@ impl H2Supply {
                 demand,
                 self.reclaiming.as_ref().map(|reclaim| reclaim.supplier),
             );
-        }
-    }
-}
-
-/// Facts about one indexed HTTP/2 supplier cell.
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct H2SupplierAudit {
-    /// Reuse group the cell advertises in.
-    pub(super) eligibility_group: EligibilityGroup,
-    /// Newest report admission accepted from the cell.
-    pub(super) revision: u64,
-    /// Status named by that report.
-    pub(super) status: H2SupplyStatus,
-    /// Whether the cell is linked in its eligibility-group supplier order.
-    pub(super) group_linked: bool,
-    /// Whether the cell is linked in the origin-wide idle reclaim order.
-    pub(super) reclaim_linked: bool,
-}
-
-/// Complete HTTP/2 supply state reported for cross-structure checks.
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct H2SupplyAudit {
-    /// Every indexed supplier, sorted by identity.
-    pub(super) suppliers: Vec<(PartitionId, H2SupplierAudit)>,
-    /// Groups admission currently considers route-ready, sorted.
-    pub(super) route_ready_groups: Vec<EligibilityGroup>,
-    /// Group selected by the most recent route, for rotation checks.
-    pub(super) last_route_group: Option<EligibilityGroup>,
-    /// Origin-wide idle reclaim order from head to tail.
-    pub(super) reclaim_order: Vec<PartitionId>,
-    /// Exact reclaim reservation crossing to its cell, if any.
-    pub(super) reclaiming: Option<PreparedH2Reclaim>,
-}
-
-/// State-level operations for the admission property-test harness.
-///
-/// Production reaches these transitions through detached actions that own
-/// cell-side resources. The harness holds identities instead and drives the
-/// same transitions directly, so each forwarder exists only under `test`.
-#[cfg(test)]
-impl H2Supply {
-    /// Applies one supplier report as the cell's status publication would.
-    pub(super) fn apply_revision_for_test(
-        &mut self,
-        supplier: PartitionId,
-        eligibility_group: EligibilityGroup,
-        revision: SupplyRevision<H2SupplyStatus>,
-        demand: &DemandSchedule,
-    ) {
-        self.apply_revision(supplier, eligibility_group, revision, demand);
-    }
-
-    /// Withdraws one exact generation after a route found it stale.
-    pub(super) fn remove_exact_generation_for_test(
-        &mut self,
-        supplier: &PartitionId,
-        generation: H2GenerationId,
-        demand: &DemandSchedule,
-    ) {
-        self.remove_exact_generation(supplier, generation, demand);
-    }
-
-    /// Completes the outstanding reclaim crossing.
-    pub(super) fn settle_reclaim_for_test(
-        &mut self,
-        prepared: &PreparedH2Reclaim,
-        revision: Option<SupplyRevision<H2SupplyStatus>>,
-        demand: &DemandSchedule,
-    ) {
-        self.settle_reclaim(prepared, revision, demand);
-    }
-
-    /// Reports the complete HTTP/2 supply state.
-    pub(super) fn audit(&self) -> H2SupplyAudit {
-        let mut suppliers: Vec<_> = self
-            .index
-            .records
-            .iter()
-            .map(|(supplier, record)| {
-                (
-                    *supplier,
-                    H2SupplierAudit {
-                        eligibility_group: record.eligibility_group.clone(),
-                        revision: record.revision,
-                        status: record.status,
-                        group_linked: record.group_index.links().is_some(),
-                        reclaim_linked: record.reclaim_links.is_some(),
-                    },
-                )
-            })
-            .collect();
-        suppliers.sort_by_key(|(supplier, _)| *supplier);
-        let mut reclaim_order = Vec::with_capacity(self.index.reclaim_order.len());
-        let mut current = self.index.reclaim_order.head();
-        while let Some(supplier) = current {
-            reclaim_order.push(supplier);
-            current = self
-                .index
-                .records
-                .get(&supplier)
-                .and_then(|record| record.reclaim_links.as_ref())
-                .and_then(|links| links.next);
-        }
-        H2SupplyAudit {
-            suppliers,
-            route_ready_groups: self.index.route_ready_groups.iter().cloned().collect(),
-            last_route_group: self.index.last_route_group.clone(),
-            reclaim_order,
-            reclaiming: self.reclaiming.clone(),
         }
     }
 }

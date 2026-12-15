@@ -142,6 +142,14 @@ pub(super) enum Outcome {
     Retry,
 }
 
+/// Demand snapshot carried by an assignment acknowledgement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Successor {
+    None,
+    Fresh(Requirement),
+    Previous,
+}
+
 /// Supplier-cell reply to an HTTP/1 idle probe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ProbeReply {
@@ -183,6 +191,8 @@ pub(super) enum Operation {
     BumpDemandVersion { partition: u8 },
     /// Publishes an inactive snapshot for the current generation.
     CancelDemand { partition: u8 },
+    /// Redeliver a duplicate or older cell publication.
+    ReplayDemand { partition: u8, previous: bool },
 
     // Permits held outside admission, standing in for connection leases.
     /// Takes one permit for an establishment that bypasses demand.
@@ -199,13 +209,13 @@ pub(super) enum Operation {
     PrepareCapacityDelivery,
     /// Settles one held assignment of any source.
     ///
-    /// `successor` publishes the requesting cell's next demand generation
-    /// with the settlement. `stale_route` applies only to an HTTP/2 route and
+    /// `successor` selects a fresh, previously published, or absent snapshot.
+    /// `stale_route` applies only to an HTTP/2 route and
     /// reports that the requesting cell found the selected generation gone.
     SettleAssignment {
         slot: u8,
         outcome: Outcome,
-        successor: bool,
+        successor: Successor,
         stale_route: bool,
     },
 
@@ -263,9 +273,11 @@ pub(super) enum Operation {
     PrepareH2Reclaim,
     /// Settles the held HTTP/2 reclaim.
     ///
-    /// `closed` reports that the connection cell closed the generation and
-    /// returned its permit; otherwise the generation was found busy.
+    /// `closed` requests closure if the selected generation is still idle.
+    /// An earlier `ObserveH2Reclaim` supplies the reply when present.
     SettleH2Reclaim { closed: bool },
+    /// Observe the cell response now and deliver it in a later settlement.
+    ObserveH2Reclaim { closed: bool },
 
     // Liveness.
     /// Drains admission the way production would and checks for stalls.
@@ -320,15 +332,21 @@ fn reservation_reply() -> impl Strategy<Value = ReservationReply> {
 fn operation(profile: Profile) -> impl Strategy<Value = Operation> {
     let partition = 0u8..profile.partitions();
     let slot = 0u8..4;
+    let successor = prop_oneof![
+        Just(Successor::None),
+        requirement().prop_map(Successor::Fresh),
+        Just(Successor::Previous),
+    ];
     prop_oneof![
         8 => (partition.clone(), requirement())
             .prop_map(|(partition, requirement)| Operation::PublishDemand { partition, requirement }),
         1 => partition.clone().prop_map(|partition| Operation::BumpDemandVersion { partition }),
         2 => partition.clone().prop_map(|partition| Operation::CancelDemand { partition }),
+        2 => (partition.clone(), any::<bool>()).prop_map(|(partition, previous)| Operation::ReplayDemand { partition, previous }),
         3 => Just(Operation::TakePermit),
         3 => slot.clone().prop_map(|slot| Operation::ReturnPermit { slot }),
         6 => Just(Operation::PrepareCapacityDelivery),
-        6 => (slot.clone(), outcome(), any::<bool>(), any::<bool>()).prop_map(
+        6 => (slot.clone(), outcome(), successor, any::<bool>()).prop_map(
             |(slot, outcome, successor, stale_route)| Operation::SettleAssignment {
                 slot,
                 outcome,
@@ -361,12 +379,103 @@ fn operation(profile: Profile) -> impl Strategy<Value = Operation> {
         2 => partition.prop_map(|partition| Operation::PublishH2Unavailable { partition }),
         5 => Just(Operation::PrepareH2Route),
         3 => Just(Operation::PrepareH2Reclaim),
+        2 => any::<bool>().prop_map(|closed| Operation::ObserveH2Reclaim { closed }),
         3 => any::<bool>().prop_map(|closed| Operation::SettleH2Reclaim { closed }),
         1 => Just(Operation::Quiesce),
     ]
 }
 
-/// Generates one sequence of up to `MAX_OPERATIONS` operations for `profile`.
+/// Prefixes shared by the reachability checks and the unrestricted property.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Path {
+    Capacity,
+    H1Reuse,
+    H1Reclaim,
+    H2Route,
+    H2Reclaim,
+}
+
+impl Path {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Capacity,
+        Self::H1Reuse,
+        Self::H1Reclaim,
+        Self::H2Route,
+        Self::H2Reclaim,
+    ];
+
+    pub(super) fn prefix(self, profile: Profile, requester: u8, idle: bool) -> Vec<Operation> {
+        use Operation::*;
+        let requester = requester % profile.partitions();
+        let peer = (requester ^ 1) % profile.partitions();
+        let demand = |requirement| PublishDemand {
+            partition: requester,
+            requirement,
+        };
+        if matches!(self, Self::Capacity) {
+            return vec![demand(Requirement::H1Compatible), PrepareCapacityDelivery];
+        }
+        let mut ops = vec![TakePermit; profile.limit().get()];
+        match self {
+            Self::Capacity => unreachable!(),
+            Self::H1Reuse | Self::H1Reclaim => {
+                let requirement = if matches!(self, Self::H1Reuse) {
+                    Requirement::H1Compatible
+                } else {
+                    Requirement::H2Required
+                };
+                ops.extend([
+                    PublishH1Supply {
+                        partition: peer,
+                        returnable: true,
+                        blocked: false,
+                    },
+                    demand(requirement),
+                    PrepareH1Match,
+                    H1ReservationReply {
+                        slot: 0,
+                        reply: ReservationReply::Candidate,
+                    },
+                ]);
+            }
+            Self::H2Route => ops.extend([
+                PublishH2Supply {
+                    partition: peer,
+                    fresh_generation: true,
+                    idle,
+                },
+                demand(Requirement::H2Required),
+                PrepareH2Route,
+            ]),
+            Self::H2Reclaim => ops.extend([
+                PublishH2Supply {
+                    partition: peer,
+                    fresh_generation: true,
+                    idle: true,
+                },
+                demand(Requirement::H1Required),
+                PrepareH2Reclaim,
+                SettleH2Reclaim { closed: true },
+            ]),
+        }
+        ops
+    }
+}
+
+/// Some sequences begin with a guaranteed crossing. Subsequent operations
+/// can settle, cancel or replace the resulting demand and supply.
 pub(super) fn sequence(profile: Profile) -> impl Strategy<Value = Vec<Operation>> {
-    prop::collection::vec(operation(profile), 1..=MAX_OPERATIONS)
+    let prefix = prop_oneof![
+        3 => Just(Vec::new()),
+        1 => (prop::sample::select(Path::ALL.to_vec()), 0..profile.partitions(), any::<bool>())
+            .prop_map(move |(path, requester, idle)| path.prefix(profile, requester, idle)),
+    ];
+    (
+        prefix,
+        prop::collection::vec(operation(profile), 1..=MAX_OPERATIONS),
+    )
+        .prop_map(|(mut prefix, tail)| {
+            prefix.extend(tail.into_iter().take(MAX_OPERATIONS - prefix.len()));
+            prefix
+        })
 }

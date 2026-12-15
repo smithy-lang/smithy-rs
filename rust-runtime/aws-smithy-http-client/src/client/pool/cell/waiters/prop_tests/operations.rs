@@ -189,7 +189,102 @@ fn operation(lane: Lane) -> BoxedStrategy<Operation> {
     }
 }
 
-/// Generates one sequence of up to `MAX_OPERATIONS` operations for `lane`.
+/// Construct crossings, local offers and cancellations from each queue residence.
+pub(super) fn targeted_sequences(lane: Lane, slot: u8, other: u8) -> Vec<Vec<Operation>> {
+    use DemandSelector::*;
+    use Operation::*;
+    let register = Register {
+        slot,
+        requirement: Requirement::H1Compatible,
+    };
+    let reserve = ReserveDelivery { demand: Current };
+    let capacity = CommitCapacity { crossing: 0 };
+    let borrowed = CommitBorrowedH1 { crossing: 0 };
+    let poll = Poll { slot };
+    let cancel = Cancel { slot };
+    let start = StartEstablishment { slot };
+    let finish = CommitEstablishment { slot };
+    let h2 = OfferH2Activation {
+        cutoff: CutoffSelector::None,
+    };
+    let mut sequences = Vec::new();
+    let mut add = |setup: &[Operation], events: &[Operation]| {
+        let mut ops = setup.to_vec();
+        ops.extend_from_slice(events);
+        sequences.push(ops);
+    };
+    add(&[], &[OfferReturnedH1, h2.clone()]);
+    let mut admitted = vec![register.clone()];
+    if lane.is_bounded() {
+        let waiting = admitted.clone();
+        let reserved = [register.clone(), poll.clone(), reserve.clone()];
+        add(
+            &waiting,
+            &[
+                Register {
+                    slot: other,
+                    requirement: Requirement::H2Required,
+                },
+                Cancel { slot: other },
+                cancel.clone(),
+            ],
+        );
+        add(
+            &waiting,
+            &[
+                ReserveDelivery { demand: Stale },
+                SupersedeDemand { demand: Stale },
+                SupersedeDemand { demand: Current },
+            ],
+        );
+        for offer in [OfferReturnedH1, h2.clone()] {
+            add(&waiting, &[offer.clone()]);
+            for commit in [capacity.clone(), borrowed.clone()] {
+                add(&reserved, &[offer.clone(), commit.clone(), poll.clone()]);
+                add(
+                    &reserved,
+                    &[offer.clone(), cancel.clone(), cancel.clone(), commit],
+                );
+            }
+        }
+        add(&reserved, &[borrowed, poll.clone()]);
+        admitted.extend([reserve, capacity]);
+    }
+    add(&admitted, &[cancel.clone()]);
+    for offer in [OfferReturnedH1, h2] {
+        add(&admitted, &[offer.clone(), cancel.clone()]);
+        add(
+            &admitted,
+            &[poll.clone(), poll.clone(), offer, poll.clone()],
+        );
+    }
+    add(
+        &admitted,
+        &[
+            poll.clone(),
+            cancel.clone(),
+            cancel,
+            start.clone(),
+            finish.clone(),
+        ],
+    );
+    add(&admitted, &[poll.clone(), finish.clone(), poll.clone()]);
+    add(&admitted, &[poll.clone(), start, finish, poll]);
+    sequences
+}
+
 pub(super) fn sequence(lane: Lane) -> impl Strategy<Value = Vec<Operation>> {
-    prop::collection::vec(operation(lane), 1..=MAX_OPERATIONS)
+    let prefix = prop_oneof![
+        3 => Just(Vec::new()),
+        1 => (0..SLOTS, 1..SLOTS).prop_flat_map(move |(slot, offset)|
+            prop::sample::select(targeted_sequences(lane, slot, (slot + offset) % SLOTS))),
+    ];
+    (
+        prefix,
+        prop::collection::vec(operation(lane), 1..=MAX_OPERATIONS),
+    )
+        .prop_map(|(mut prefix, tail)| {
+            prefix.extend(tail.into_iter().take(MAX_OPERATIONS - prefix.len()));
+            prefix
+        })
 }
