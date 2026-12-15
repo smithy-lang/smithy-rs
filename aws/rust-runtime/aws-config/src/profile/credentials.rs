@@ -1424,6 +1424,129 @@ mod credential_daemon_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn sts_client(
+        provider: super::ProfileFileCredentialsProvider,
+        http_client: aws_smithy_http_client::test_util::CaptureRequestHandler,
+    ) -> aws_sdk_sts::Client {
+        use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
+        let config = aws_sdk_sts::Config::builder()
+            .behavior_version(crate::BehaviorVersion::latest())
+            .region(aws_types::region::Region::new("us-east-1"))
+            .credentials_provider(provider)
+            .http_client(http_client)
+            .sleep_impl(SharedAsyncSleep::new(TokioSleep::new()))
+            .build();
+        aws_sdk_sts::Client::from_conf(config)
+    }
+
+    // Case `not-running` through a client call with no other provider: the call fails with the
+    // provider's error and no request is sent.
+    #[tokio::test]
+    async fn not_running_client_call_sends_no_request() {
+        use aws_smithy_http_client::test_util::capture_request;
+        use aws_smithy_types::error::display::DisplayErrorContext;
+        let dir = std::env::temp_dir().join(format!("cd-profile-nr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home/.aws")).unwrap();
+        // `$HOME/.aws/credential-daemon.sock` links to a socket nothing listens on
+        let stale = dir.join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        let link = dir.join("home/.aws/credential-daemon.sock");
+        std::os::unix::fs::symlink(&stale, &link).unwrap();
+
+        let provider_config = ProviderConfig::empty()
+            .with_env(Env::from_slice(&[(
+                "HOME",
+                dir.join("home").to_str().unwrap(),
+            )]))
+            .with_http_client(no_traffic_client());
+        #[allow(deprecated)]
+        let profile_files = EnvConfigFiles::builder()
+            .with_contents(
+                EnvConfigFileKind::Config,
+                "[profile dev]\ncredential_daemon = dev\n",
+            )
+            .build();
+        let provider = Builder::default()
+            .configure(&provider_config)
+            .profile_files(profile_files)
+            .profile_name("dev")
+            .build();
+        let (http_client, request) = capture_request(None);
+        let err = sts_client(provider, http_client)
+            .get_caller_identity()
+            .send()
+            .await
+            .expect_err("should fail");
+        let message = format!("{}", DisplayErrorContext(&err));
+        assert!(message.contains("NOT_RUNNING"), "{message}");
+        assert!(message.contains("Start the credential daemon"), "{message}");
+        assert!(
+            message.contains(&format!("`{}`", link.display())),
+            "{message}"
+        );
+        request.expect_no_request();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Case `feature-ids`: the signed request carries the credential daemon feature ID.
+    #[tokio::test]
+    async fn feature_id_on_signed_request() {
+        use aws_smithy_http_client::test_util::capture_request;
+        use aws_smithy_types::body::SdkBody;
+        let dir = std::env::temp_dir().join(format!("cd-profile-fid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("daemon.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let expires = DateTime::from(SystemTime::now() + Duration::from_secs(900))
+            .fmt(Format::DateTime)
+            .unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            let reply = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"credential\":\"dev\",\"expires_at\":\"{expires}\",\"material\":{{\"type\":\"session_credentials\",\"access_key_id\":\"ASIADAEMON\",\"secret_access_key\":\"secret\",\"session_token\":\"token\"}}}}}}\n"
+            );
+            write.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let provider = daemon_provider(
+            "[profile dev]\ncredential_daemon = dev\n",
+            socket.to_str().unwrap(),
+        );
+        let (http_client, request) = capture_request(Some(
+            http::Response::builder()
+                .status(200)
+                .body(SdkBody::from(
+                    r#"<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/x</Arn><UserId>X</UserId><Account>123456789012</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></GetCallerIdentityResponse>"#,
+                ))
+                .unwrap(),
+        ));
+        sts_client(provider, http_client)
+            .get_caller_identity()
+            .send()
+            .await
+            .expect("success");
+        let request = request.expect_request();
+        assert!(
+            request
+                .headers()
+                .get("authorization")
+                .unwrap()
+                .contains("ASIADAEMON"),
+            "signed with the daemon's credentials"
+        );
+        let user_agent = request.headers().get("x-amz-user-agent").unwrap();
+        let metrics = user_agent
+            .split(' ')
+            .find_map(|part| part.strip_prefix("m/"))
+            .unwrap_or_default();
+        assert!(metrics.split(',').any(|id| id == "Aq"), "{user_agent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(all(test, not(all(unix, feature = "credential-daemon"))))]

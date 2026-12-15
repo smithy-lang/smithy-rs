@@ -245,6 +245,9 @@ mod provider_impl {
     pub(super) const SOCKET_ENV_VAR: &str = "AWS_CREDENTIAL_DAEMON_SOCKET";
     /// Location 3, relative to `HOME`.
     const HOME_SOCKET: &str = ".aws/credential-daemon.sock";
+    /// What to do about a NOT_RUNNING error from the location that was found.
+    const START_HINT: &str =
+        "Start the credential daemon, or check that its socket is at that path.";
 
     /// Longest reply line, in bytes, not counting the newline.
     pub(super) const MAX_REPLY_BYTES: usize = 64_000;
@@ -471,6 +474,11 @@ mod provider_impl {
         CredentialDaemonError::new(Code::NotRunning, message)
     }
 
+    /// The NOT_RUNNING error for a failed connection or a timeout.
+    fn connection_error(message: String) -> CredentialDaemonError {
+        not_running(format!("{message} {START_HINT}"))
+    }
+
     fn protocol_error(reason: &str) -> CredentialDaemonError {
         CredentialDaemonError::new(
             Code::ProtocolError,
@@ -493,7 +501,7 @@ mod provider_impl {
         };
         match Timeout::new(inner, TokioSleep::new().sleep(call_timeout)).await {
             Ok(result) => result,
-            Err(_timed_out) => Err(not_running(format!(
+            Err(_timed_out) => Err(connection_error(format!(
                 "the credential daemon at `{}` did not reply within {call_timeout:?} (call timeout).",
                 path.display()
             ))),
@@ -507,12 +515,12 @@ mod provider_impl {
     ) -> Result<T, CredentialDaemonError> {
         match Timeout::new(connect, TokioSleep::new().sleep(connect_timeout)).await {
             Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(err)) => Err(not_running(format!(
+            Ok(Err(err)) => Err(connection_error(format!(
                 "could not connect to the credential daemon at `{}` ({}).",
                 path.display(),
                 err.kind()
             ))),
-            Err(_timed_out) => Err(not_running(format!(
+            Err(_timed_out) => Err(connection_error(format!(
                 "could not connect to the credential daemon at `{}` within {connect_timeout:?} (connect timeout).",
                 path.display()
             ))),
@@ -525,7 +533,7 @@ mod provider_impl {
         request: &[u8],
     ) -> Result<Vec<u8>, CredentialDaemonError> {
         let io_error = |err: io::Error| {
-            not_running(format!(
+            connection_error(format!(
                 "the connection to the credential daemon at `{}` failed ({}).",
                 path.display(),
                 err.kind()
@@ -818,8 +826,11 @@ mod provider_impl {
             Some("CREDENTIAL_NOT_FOUND") => Code::CredentialNotFound,
             _ => Code::RequestRejected,
         };
-        let mut message =
-            format!("the credential daemon could not provide credential `{credential}`");
+        let mut message = if code == Code::CredentialNotFound {
+            format!("the credential daemon has no credential `{credential}` for this user")
+        } else {
+            format!("the credential daemon could not provide credential `{credential}`")
+        };
         if code == Code::RequestRejected {
             if let Some(daemon_code) = error
                 .code
@@ -837,6 +848,9 @@ mod provider_impl {
             message.push_str(&sanitize(&daemon_message));
         }
         message.push('.');
+        if matches!(code, Code::ReauthRequired | Code::CredentialNotFound) {
+            message.push_str(" Sign in again.");
+        }
         CredentialDaemonError::new(code, message)
     }
 
@@ -846,6 +860,7 @@ mod provider_impl {
             .ok_or_else(|| protocol_error("missing `result.material`"))?;
         let kind = material
             .kind
+            .filter(|value| !value.is_empty())
             .ok_or_else(|| protocol_error("missing `result.material.type`"))?;
         if kind != SESSION_CREDENTIALS {
             return Err(CredentialDaemonError::new(
@@ -985,6 +1000,10 @@ mod provider_test {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
+
+    /// What every NOT_RUNNING error from a dial says
+    const START_HINT: &str =
+        "Start the credential daemon, or check that its socket is at that path.";
 
     /// A temporary directory, removed on drop
     struct TempDir(PathBuf);
@@ -1214,6 +1233,31 @@ mod provider_test {
         );
     }
 
+    // Case `reauth-required-sso`
+    #[tokio::test]
+    async fn reauth_required_sso() {
+        let daemon = FakeDaemon::start(vec![reply_line(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"daemon error","data":{"code":"REAUTH_REQUIRED"}}}"#,
+        )]);
+        let err = CredentialDaemonProvider::builder()
+            .configure(&ProviderConfig::empty().with_env(daemon.env()))
+            .credential("corp")
+            .sso_role("111111111111", "ReadOnly")
+            .build()
+            .provide_credentials()
+            .await
+            .unwrap_err();
+        assert!(err.is_non_recoverable(), "{err:?}");
+        let err = daemon_error(&err);
+        assert_eq!(Code::ReauthRequired, err.code());
+        assert!(err.to_string().contains("daemon error"), "{err}");
+        assert!(err.to_string().contains("Sign in again."), "{err}");
+        assert_eq!(
+            vec!["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"credential/get\",\"params\":{\"credential\":\"corp\",\"account_id\":\"111111111111\",\"role_name\":\"ReadOnly\"}}\n".to_string()],
+            daemon.requests()
+        );
+    }
+
     #[test]
     fn expires_at_formats() {
         let base = UNIX_EPOCH + Duration::from_secs(4_071_006_245);
@@ -1243,12 +1287,15 @@ mod provider_test {
             assert!(err.to_string().contains("`result.expires_at`"), "{err}");
         }
         let missing = success("x").replace(r#""expires_at":"x","#, "");
-        let err = parse_err(&missing);
-        assert_eq!(Code::ProtocolError, err.code());
-        assert!(
-            err.to_string().contains("missing `result.expires_at`"),
-            "{err}"
-        );
+        let null = success("x").replace(r#""expires_at":"x","#, r#""expires_at":null,"#);
+        for line in [missing, null] {
+            let err = parse_err(&line);
+            assert_eq!(Code::ProtocolError, err.code(), "{line}");
+            assert!(
+                err.to_string().contains("missing `result.expires_at`"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -1258,12 +1305,12 @@ mod provider_test {
             (
                 r#","data":{"code":"REAUTH_REQUIRED"}"#,
                 Code::ReauthRequired,
-                PLAIN,
+                "could not provide credential `dev`: daemon says no. Sign in again.",
             ),
             (
                 r#","data":{"code":"CREDENTIAL_NOT_FOUND","x":1}"#,
                 Code::CredentialNotFound,
-                PLAIN,
+                "has no credential `dev` for this user: daemon says no. Sign in again.",
             ),
             (
                 r#","data":{"code":"REQUEST_REJECTED"}"#,
@@ -1285,6 +1332,22 @@ mod provider_test {
             let err = parse_err(&error_reply(data));
             assert_eq!(code, err.code(), "{data}");
             assert!(err.to_string().contains(expected), "{err}");
+        }
+        // without a daemon message, the message still says what to do
+        for (code, expected) in [
+            (
+                "REAUTH_REQUIRED",
+                "REAUTH_REQUIRED: the credential daemon could not provide credential `dev`. Sign in again.",
+            ),
+            (
+                "CREDENTIAL_NOT_FOUND",
+                "CREDENTIAL_NOT_FOUND: the credential daemon has no credential `dev` for this user. Sign in again.",
+            ),
+        ] {
+            let err = parse_err(&format!(
+                r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32000,"data":{{"code":"{code}"}}}}}}"#
+            ));
+            assert!(err.to_string().starts_with(expected), "{err}");
         }
         // a standard JSON-RPC error without a message
         let err = parse_err(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}"#);
@@ -1340,7 +1403,7 @@ mod provider_test {
             r#"{"jsonrpc":"2.0","id":1,"result":null,"error":{"message":"m","data":{"code":"CREDENTIAL_NOT_FOUND"}}}"#,
         );
         assert_eq!(Code::CredentialNotFound, err.code(), "{err}");
-        assert!(err.to_string().contains("`dev`: m."), "{err}");
+        assert!(err.to_string().contains("`dev` for this user: m."), "{err}");
 
         let line = success(&in_15_minutes()).replace(r#""id":1,"#, r#""id":1,"error":null,"#);
         assert!(line.contains(r#""error":null"#));
@@ -1444,6 +1507,14 @@ mod provider_test {
             ),
             (
                 ok.replace(r#""type":"session_credentials","#, r#""PLANTED":1,"#),
+                "missing `result.material.type`",
+            ),
+            (
+                ok.replace(r#""type":"session_credentials","#, r#""type":"","#),
+                "missing `result.material.type`",
+            ),
+            (
+                ok.replace(r#""type":"session_credentials","#, r#""type":null,"#),
                 "missing `result.material.type`",
             ),
             (
@@ -1580,6 +1651,7 @@ mod provider_test {
                 .contains("did not reply within 200ms (call timeout)"),
             "{err}"
         );
+        assert!(err.to_string().contains(START_HINT), "{err}");
         assert_eq!(1, daemon.requests().len());
     }
 
@@ -1594,6 +1666,7 @@ mod provider_test {
         .unwrap_err();
         assert_eq!(Code::NotRunning, err.code());
         assert!(err.to_string().contains("(connect timeout)"), "{err}");
+        assert!(err.to_string().contains(START_HINT), "{err}");
     }
 
     #[tokio::test]
@@ -1742,6 +1815,7 @@ mod provider_test {
             )),
             "{message}"
         );
+        assert!(message.contains(START_HINT), "{message}");
         assert!(!message.contains(stale.to_str().unwrap()), "{message}");
     }
 
