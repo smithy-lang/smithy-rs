@@ -42,8 +42,8 @@
 
 use super::super::demand::{DemandAudit, DemandResidence, DemandState, PreparedCapacityDelivery};
 use super::super::h1::{
-    H1MatchAudit, H1MatchId, H1MatchKind, H1MatchPhase, H1SupplierAudit, H1SupplyAudit,
-    H1SupplyOutcome, H1SupplyStatus, PreparedH1Match,
+    resolve_candidate, H1MatchAudit, H1MatchId, H1MatchKind, H1MatchPhase, H1Resolution,
+    H1SupplierAudit, H1SupplyAudit, H1SupplyOutcome, H1SupplyStatus, PreparedH1Match,
 };
 use super::super::h2::{H2SupplyAudit, H2SupplyStatus, PreparedH2Reclaim, PreparedH2Route};
 use super::super::{
@@ -151,7 +151,10 @@ pub(in crate::client::pool::admission) fn run_sequence(
 }
 
 /// Measures only explicit operations, then performs the usual teardown.
-pub(in crate::client::pool::admission) fn run_before_quiesce(profile: Profile, operations: &[Operation]) -> SequenceReport {
+pub(in crate::client::pool::admission) fn run_before_quiesce(
+    profile: Profile,
+    operations: &[Operation],
+) -> SequenceReport {
     let mut harness = Harness::after(profile, operations);
     let report = std::mem::take(&mut harness.report);
     harness.drain();
@@ -178,6 +181,7 @@ impl Harness {
             profile.limit().get() <= PERMIT_SLOTS,
             "permit slots must hold every permit the profile can issue"
         );
+        assert!(usize::from(profile.partitions()) <= ASSIGNMENT_SLOTS);
         Self {
             profile,
             state: AdmissionState::new(profile.limit()),
@@ -659,55 +663,29 @@ impl Harness {
         self.state.h1_supply.settle_match_for_test(match_id, live);
     }
 
-    /// Mirrors `h1::resolve_match` for a match whose sender is available.
+    /// Holds or settles the resource named by the production admission decision.
     fn resolve_match(&mut self, match_id: H1MatchId, supplier: PartitionId) {
-        let Some(retained) = self.state.h1_supply.begin_resolution_for_test(match_id) else {
-            self.reject_candidate(match_id, supplier);
-            return;
-        };
-        if retained.cancelled
-            || !self
-                .state
-                .demand
-                .is_current_queued(&retained.requester, retained.demand)
-        {
-            self.reject_candidate(match_id, retained.supplier);
-            return;
-        }
-        match retained.kind {
-            H1MatchKind::BorrowSender => {
-                let Some(slot) = Self::free_slot(&self.assignments) else {
-                    self.reject_candidate(match_id, retained.supplier);
-                    return;
-                };
-                let assignment_id = self.state.take_assignment_id();
-                let old_group = self.state.demand.group_for(&retained.requester);
-                let Some(assignment) = self.state.demand.prepare_h1_assignment(
-                    &retained.requester,
-                    retained.demand,
-                    assignment_id,
-                ) else {
-                    self.reject_candidate(match_id, retained.supplier);
-                    return;
-                };
-                self.state
-                    .reconcile_demand_indexes(&assignment.requester, old_group);
+        match resolve_candidate(&mut self.state, match_id) {
+            H1Resolution::Reject => self.reject_candidate(match_id, supplier),
+            H1Resolution::Borrow {
+                assignment,
+                supplier,
+            } => {
+                let slot = Self::free_slot(&self.assignments)
+                    .expect("one slot per partition can hold every outstanding assignment");
                 self.report.h1_borrows += 1;
                 self.assignments[slot] = Some(HeldAssignment {
                     assignment,
-                    source: AssignmentSource::BorrowedH1 {
-                        match_id,
-                        supplier: retained.supplier,
-                    },
+                    source: AssignmentSource::BorrowedH1 { match_id, supplier },
                 });
             }
-            H1MatchKind::ReclaimCapacity => {
+            H1Resolution::Reclaim { .. } => {
                 // `H1CapacityReclaim`: the connection closes, its lease returns
                 // the permit, then the match settles with the supplier's
                 // post-close status.
                 let closed = self.return_one_held_permit();
                 self.report.h1_reclaims += 1;
-                let outcome = self.h1_live(retained.supplier, !closed);
+                let outcome = self.h1_live(supplier, !closed);
                 self.state
                     .h1_supply
                     .settle_match_for_test(match_id, outcome);

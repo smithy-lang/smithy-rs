@@ -1145,15 +1145,6 @@ impl H1Supply {
         self.settle_reservation(match_id, resolved).is_some()
     }
 
-    /// Begins resolving a returned sender against its retained match.
-    pub(super) fn begin_resolution_for_test(
-        &mut self,
-        match_id: H1MatchId,
-    ) -> Option<H1MatchAudit> {
-        self.begin_resolution(match_id)
-            .map(|retained| retained.audit())
-    }
-
     /// Removes one retained match and applies its terminal supplier outcome.
     pub(super) fn settle_match_for_test(
         &mut self,
@@ -1691,23 +1682,33 @@ pub(super) fn settle_reservation(
     }
 }
 
-pub(super) fn resolve_match(
-    admission: &Arc<OriginAdmission>,
+/// Action to take with the candidate after updating the retained match.
+#[derive(Debug)]
+pub(super) enum H1Resolution {
+    Reject,
+    Borrow {
+        assignment: super::DemandAssignment,
+        supplier: PartitionId,
+    },
+    Reclaim {
+        requester: PartitionId,
+    },
+}
+
+/// Applies the admission-side transition once a supplier has a candidate sender.
+pub(super) fn resolve_candidate(
+    state: &mut super::AdmissionState,
     match_id: H1MatchId,
-    candidate: H1Candidate,
-) -> Option<AdmissionAction> {
-    let mut state = admission.state.lock();
+) -> H1Resolution {
     let Some(retained) = state.h1_supply.begin_resolution(match_id) else {
-        drop(state);
-        return reject_candidate(admission, match_id, candidate);
+        return H1Resolution::Reject;
     };
     if retained.cancelled
         || !state
             .demand
             .is_current_queued(&retained.requester, retained.demand)
     {
-        drop(state);
-        return reject_candidate(admission, match_id, candidate);
+        return H1Resolution::Reject;
     }
     match retained.kind {
         H1MatchKind::BorrowSender => {
@@ -1718,22 +1719,45 @@ pub(super) fn resolve_match(
                 retained.demand,
                 assignment_id,
             ) else {
-                drop(state);
-                return reject_candidate(admission, match_id, candidate);
+                return H1Resolution::Reject;
             };
             state.reconcile_demand_indexes(&assignment.requester, old_group);
-            Some(AdmissionAction::Deliver(DeliveryGuard::borrowed_h1(
-                admission.clone(),
+            H1Resolution::Borrow {
                 assignment,
-                match_id,
-                retained.supplier,
-                candidate,
-            )))
+                supplier: retained.supplier,
+            }
         }
-        H1MatchKind::ReclaimCapacity => Some(AdmissionAction::ReclaimCapacity(
+        H1MatchKind::ReclaimCapacity => H1Resolution::Reclaim {
+            requester: retained.requester,
+        },
+    }
+}
+
+pub(super) fn resolve_match(
+    admission: &Arc<OriginAdmission>,
+    match_id: H1MatchId,
+    candidate: H1Candidate,
+) -> Option<AdmissionAction> {
+    let mut state = admission.state.lock();
+    match resolve_candidate(&mut state, match_id) {
+        H1Resolution::Reject => {
+            drop(state);
+            reject_candidate(admission, match_id, candidate)
+        }
+        H1Resolution::Borrow {
+            assignment,
+            supplier,
+        } => Some(AdmissionAction::Deliver(DeliveryGuard::borrowed_h1(
+            admission.clone(),
+            assignment,
+            match_id,
+            supplier,
+            candidate,
+        ))),
+        H1Resolution::Reclaim { requester } => Some(AdmissionAction::ReclaimCapacity(
             super::CapacityReclaim::FromH1(H1CapacityReclaim::new(
                 admission.clone(),
-                retained.requester,
+                requester,
                 match_id,
                 candidate,
             )),
