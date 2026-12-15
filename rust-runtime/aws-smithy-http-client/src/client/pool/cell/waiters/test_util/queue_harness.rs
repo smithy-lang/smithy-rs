@@ -490,15 +490,31 @@ pub(in crate::client::pool::cell::waiters) fn run_sequence(
     lane: Lane,
     operations: &[Operation],
 ) -> SequenceReport {
-    let mut harness = Harness::new(lane);
-    for operation in operations {
-        harness.apply(operation);
-    }
-    harness.quiesce();
-    harness.finish()
+    Harness::after(lane, operations).drain()
+}
+
+/// Measures only explicit operations, then performs the usual teardown.
+pub(in crate::client::pool::cell::waiters) fn run_before_quiesce(lane: Lane, operations: &[Operation]) -> SequenceReport {
+    let mut harness = Harness::after(lane, operations);
+    let report = std::mem::take(&mut harness.report);
+    harness.drain();
+    report
 }
 
 impl Harness {
+    fn after(lane: Lane, operations: &[Operation]) -> Self {
+        let mut harness = Self::new(lane);
+        for operation in operations {
+            harness.apply(operation);
+        }
+        harness
+    }
+
+    fn drain(mut self) -> SequenceReport {
+        self.quiesce();
+        self.finish()
+    }
+
     /// Creates a harness over an empty queue for `lane`.
     pub(in crate::client::pool::cell::waiters) fn new(lane: Lane) -> Self {
         Self {

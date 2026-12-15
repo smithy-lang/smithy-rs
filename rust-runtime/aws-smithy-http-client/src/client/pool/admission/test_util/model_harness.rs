@@ -147,15 +147,31 @@ pub(in crate::client::pool::admission) fn run_sequence(
     profile: Profile,
     operations: &[Operation],
 ) -> SequenceReport {
-    let mut harness = Harness::new(profile);
-    for operation in operations {
-        harness.apply(operation);
-    }
-    harness.quiesce();
-    harness.finish()
+    Harness::after(profile, operations).drain()
+}
+
+/// Measures only explicit operations, then performs the usual teardown.
+pub(in crate::client::pool::admission) fn run_before_quiesce(profile: Profile, operations: &[Operation]) -> SequenceReport {
+    let mut harness = Harness::after(profile, operations);
+    let report = std::mem::take(&mut harness.report);
+    harness.drain();
+    report
 }
 
 impl Harness {
+    fn after(profile: Profile, operations: &[Operation]) -> Self {
+        let mut harness = Self::new(profile);
+        for operation in operations {
+            harness.apply(operation);
+        }
+        harness
+    }
+
+    fn drain(mut self) -> SequenceReport {
+        self.quiesce();
+        self.finish()
+    }
+
     /// Creates a harness over fresh admission state for `profile`.
     pub(in crate::client::pool::admission) fn new(profile: Profile) -> Self {
         assert!(

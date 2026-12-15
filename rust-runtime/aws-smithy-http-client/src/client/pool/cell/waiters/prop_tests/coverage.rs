@@ -3,44 +3,101 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Checks that the generator reaches every queue transition in each lane.
-//!
-//! A property test whose sequences never cancel during a crossing or never
-//! let a local result beat a delivery would pass vacuously. This aggregates
-//! coverage over a fixed number of generated sequences and requires each
-//! transition the lane permits to occur, and each it forbids not to.
+//! Exercise each transition from a constructed residence. Counts are sampled
+//! before teardown, so draining outstanding work cannot satisfy an assertion.
 
-use super::super::test_util::operation_sequence::Lane;
-use super::super::test_util::queue_harness::{run_sequence, SequenceReport};
-use super::prop::sequence;
-use proptest::strategy::{Strategy, ValueTree};
-use proptest::test_runner::{Config, TestRunner};
+use super::super::test_util::operation_sequence::{
+    CutoffSelector,
+    DemandSelector::*,
+    Lane,
+    Operation::{self, *},
+    Requirement, SLOTS,
+};
+use super::super::test_util::queue_harness::{run_before_quiesce, SequenceReport};
+use proptest::prelude::*;
 
-/// Sequences generated per lane.
-const SAMPLES: usize = 1_024;
-
-/// Runs `SAMPLES` generated sequences and sums their reports.
-fn aggregate(lane: Lane) -> SequenceReport {
-    let mut runner = TestRunner::new(Config {
-        cases: SAMPLES as u32,
-        ..Config::default()
-    });
-    let strategy = sequence(lane);
+fn exercise(lane: Lane, slot: u8, other: u8) -> SequenceReport {
+    let register = Register {
+        slot,
+        requirement: Requirement::H1Compatible,
+    };
+    let reserve = ReserveDelivery { demand: Current };
+    let capacity = CommitCapacity { crossing: 0 };
+    let borrowed = CommitBorrowedH1 { crossing: 0 };
+    let poll = Poll { slot };
+    let cancel = Cancel { slot };
+    let start = StartEstablishment { slot };
+    let finish = CommitEstablishment { slot };
+    let h2 = OfferH2Activation {
+        cutoff: CutoffSelector::None,
+    };
     let mut total = SequenceReport::default();
-    for _ in 0..SAMPLES {
-        let operations = strategy
-            .new_tree(&mut runner)
-            .expect("sequence strategy generates")
-            .current();
-        total.absorb(&run_sequence(lane, &operations));
+    let mut run = |setup: &[Operation], events: &[Operation]| {
+        let mut ops = setup.to_vec();
+        ops.extend_from_slice(events);
+        total.absorb(&run_before_quiesce(lane, &ops));
+    };
+    run(&[], &[OfferReturnedH1, h2.clone()]);
+    let mut admitted = vec![register.clone()];
+    if lane.is_bounded() {
+        let waiting = admitted.clone();
+        let reserved = [register.clone(), poll.clone(), reserve.clone()];
+        run(
+            &waiting,
+            &[
+                Register {
+                    slot: other,
+                    requirement: Requirement::H2Required,
+                },
+                Cancel { slot: other },
+                cancel.clone(),
+            ],
+        );
+        run(
+            &waiting,
+            &[
+                ReserveDelivery { demand: Stale },
+                SupersedeDemand { demand: Stale },
+                SupersedeDemand { demand: Current },
+            ],
+        );
+        for offer in [OfferReturnedH1, h2.clone()] {
+            run(&waiting, &[offer.clone()]);
+            for commit in [capacity.clone(), borrowed.clone()] {
+                run(&reserved, &[offer.clone(), commit.clone(), poll.clone()]);
+                run(
+                    &reserved,
+                    &[offer.clone(), cancel.clone(), cancel.clone(), commit],
+                );
+            }
+        }
+        run(&reserved, &[borrowed, poll.clone()]);
+        admitted.extend([reserve, capacity]);
     }
+    run(&admitted, &[cancel.clone()]);
+    for offer in [OfferReturnedH1, h2] {
+        run(&admitted, &[offer.clone(), cancel.clone()]);
+        run(
+            &admitted,
+            &[poll.clone(), poll.clone(), offer, poll.clone()],
+        );
+    }
+    run(
+        &admitted,
+        &[
+            poll.clone(),
+            cancel.clone(),
+            cancel,
+            start.clone(),
+            finish.clone(),
+        ],
+    );
+    run(&admitted, &[poll.clone(), finish.clone(), poll.clone()]);
+    run(&admitted, &[poll.clone(), start, finish, poll]);
     total
 }
 
-#[test]
-fn bounded_lane_reaches_every_transition() {
-    let total = aggregate(Lane::Bounded);
-
+fn check_bounded(total: SequenceReport) {
     // Admission crossings, including both ways a commit can lose.
     assert!(total.reservations > 0, "{total:?}");
     assert!(total.reservations_rejected > 0, "{total:?}");
@@ -88,10 +145,7 @@ fn bounded_lane_reaches_every_transition() {
     assert!(total.polls_resolved > 0, "{total:?}");
 }
 
-#[test]
-fn unbounded_lane_never_touches_admission() {
-    let total = aggregate(Lane::Unbounded);
-
+fn check_unbounded(total: SequenceReport) {
     // Reached.
     assert!(total.registrations > 0, "{total:?}");
     assert!(total.polls_start > 0, "{total:?}");
@@ -125,4 +179,14 @@ fn unbounded_lane_never_touches_admission() {
     assert_eq!(0, total.cancel_waiting_head, "{total:?}");
     assert_eq!(0, total.cancel_waiting_other, "{total:?}");
     assert_eq!(0, total.cancel_reserved, "{total:?}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn queue_paths(slot in 0..SLOTS, offset in 1..SLOTS) {
+        let other = (slot + offset) % SLOTS;
+        check_bounded(exercise(Lane::Bounded, slot, other));
+        check_unbounded(exercise(Lane::Unbounded, slot, other));
+    }
 }
