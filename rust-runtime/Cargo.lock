@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-eventstream"
-version = "0.61.6"
+version = "0.61.7"
 dependencies = [
  "arbitrary",
  "aws-smithy-types",
@@ -453,7 +453,7 @@ version = "0.3.0"
 
 [[package]]
 name = "aws-smithy-http"
-version = "0.64.3"
+version = "0.64.4"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-client"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-protocol-test",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-legacy-http"
-version = "0.63.4"
+version = "0.63.5"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.17.1"
+version = "1.17.2"
 dependencies = [
  "approx",
  "aws-smithy-async",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",

@@ -180,6 +180,20 @@ class ServerProtocolTestGenerator(
                 FailingTest.ResponseTest(REST_JSON, "RestJsonHttpEmptyPrefixHeadersResponseServer"),
             )
 
+        /**
+         * Tests in [ExpectFail] that pass on the schema-driven path (`schemaSerde`), which fills modeled defaults
+         * through the builders in both requests and responses. On the legacy path they still fail for the reasons
+         * given in [ExpectFail].
+         */
+        private val PassingWithSchemaSerde =
+            setOf<FailingTest>(
+                FailingTest.ResponseTest(AWS_JSON_10, "AwsJson10ServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.ResponseTest(RPC_V2_CBOR, "RpcV2CborServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.ResponseTest(REST_JSON, "RestJsonServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.RequestTest(RPC_V2_CBOR, "RpcV2CborServerPopulatesDefaultsWhenMissingInRequestBody"),
+                FailingTest.RequestTest(REST_JSON, "RestJsonServerPopulatesDefaultsWhenMissingInRequestBody"),
+            )
+
         private val BrokenTests:
             Set<BrokenTest> =
             setOf(
@@ -266,6 +280,8 @@ class ServerProtocolTestGenerator(
                     LegacyRestXmlHeaderFailures.map {
                         FailingTest.ResponseTest(codegenContext.serviceShape.id.toString(), it)
                     }
+            } else if (schemaSerde) {
+                ExpectFail - PassingWithSchemaSerde
             } else {
                 ExpectFail
             }
