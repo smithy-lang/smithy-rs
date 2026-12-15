@@ -6,9 +6,9 @@
 //! Partition-owned idle connection maintenance.
 //!
 //! Idle insertion publishes only a deadline earlier than the task's current
-//! wakeup. One task per partition snapshots retained cells, closes expired
-//! records, drops the snapshot, and then waits for the nearest deadline,
-//! earlier work, or explicit pool shutdown.
+//! wakeup. One task per partition visits each registered cell in turn, holding
+//! only the cell it visits, closes expired records, and then waits for the
+//! nearest deadline, earlier work, or explicit pool shutdown.
 
 use super::cell::{CellId, OriginCell};
 use super::partition::DriverSpawner;
@@ -70,6 +70,27 @@ impl PartitionMaintenance {
             .lock()
             .cells
             .insert(cell.id().clone(), Weak::from_arc(cell));
+    }
+
+    /// Removes the registrations of released cells.
+    ///
+    /// Maintenance prunes a dead registration only when it scans, and it never
+    /// scans without an idle timeout. A registration already replaced by a
+    /// newer cell for the same identity is kept.
+    pub(super) fn unregister(&self, released: &[Arc<OriginCell>]) {
+        if released.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock();
+        for cell in released {
+            if state
+                .cells
+                .get(cell.id())
+                .is_some_and(|registered| registered.refers_to(cell))
+            {
+                state.cells.remove(cell.id());
+            }
+        }
     }
 
     /// Publishes newly idle work when it precedes the current wakeup.
@@ -141,16 +162,36 @@ impl PartitionMaintenance {
         Some(state.revision)
     }
 
-    /// Returns live registered cells and prunes expired weak entries.
-    fn cells(&self) -> Vec<Arc<OriginCell>> {
+    /// Closes expired idle work and returns the nearest remaining deadline.
+    ///
+    /// Each registered cell is held only while it is visited. Publication
+    /// releases only cells nothing else references, so holding every cell for
+    /// the whole scan, strongly or weakly, would keep a publication during the
+    /// scan from releasing any of them.
+    fn expire_idle_cells(&self, now: SystemTime) -> Option<SystemTime> {
+        self.registered_ids()
+            .iter()
+            .filter_map(|id| {
+                let cell = self.registered_cell(id)?;
+                OriginCell::expire_idle(&cell, now);
+                cell.nearest_idle_deadline()
+            })
+            .min()
+    }
+
+    /// Returns the identities of the registered cells.
+    fn registered_ids(&self) -> Vec<CellId> {
+        self.state.lock().cells.keys().cloned().collect()
+    }
+
+    /// Returns the live cell registered for `id`, pruning a dead registration.
+    fn registered_cell(&self, id: &CellId) -> Option<Arc<OriginCell>> {
         let mut state = self.state.lock();
-        let cells = state
-            .cells
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect::<Vec<_>>();
-        state.cells.retain(|_, cell| cell.upgrade().is_some());
-        cells
+        let cell = state.cells.get(id)?.upgrade();
+        if cell.is_none() {
+            state.cells.remove(id);
+        }
+        cell
     }
 
     /// Commits the scan result when no publication raced the scan.
@@ -194,6 +235,12 @@ impl PartitionMaintenance {
         };
         drop(waker);
         poll
+    }
+
+    /// Returns the number of cell registrations the scan set retains.
+    #[cfg(test)]
+    pub(super) fn registered_cell_count_for_test(&self) -> usize {
+        self.state.lock().cells.len()
     }
 
     #[cfg(all(test, smithy_http_client_loom))]
@@ -306,17 +353,8 @@ async fn run(scheduler: Weak<PartitionMaintenance>) {
             || current.time_source.now(),
             |floor| current.time_source.now().max(floor),
         );
-        let cells = current.cells();
+        let nearest = current.expire_idle_cells(now);
         drop(current);
-
-        for cell in &cells {
-            OriginCell::expire_idle(cell, now);
-        }
-        let nearest = cells
-            .iter()
-            .filter_map(|cell| cell.nearest_idle_deadline())
-            .min();
-        drop(cells);
 
         let Some(current) = scheduler.upgrade() else {
             return;
@@ -545,15 +583,7 @@ mod loom_tests {
                 let observed = scanning
                     .begin_scan()
                     .expect("maintenance shut down before its scan");
-                let cells = scanning.cells();
-                for cell in &cells {
-                    OriginCell::expire_idle(cell, UNIX_EPOCH);
-                }
-                let nearest = cells
-                    .iter()
-                    .filter_map(|cell| cell.nearest_idle_deadline())
-                    .min();
-                drop(cells);
+                let nearest = scanning.expire_idle_cells(UNIX_EPOCH);
                 scanning.schedule(observed, nearest)
             });
 
