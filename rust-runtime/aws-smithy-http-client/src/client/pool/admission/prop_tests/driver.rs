@@ -40,19 +40,21 @@
 //!   partitions for the bound to truncate a scan.
 //! - Permit identity. Conservation is checked by count.
 
-use super::super::demand::{DemandAudit, DemandResidence, DemandState, PreparedCapacityDelivery};
+use super::super::demand::{DemandAudit, DemandState, PreparedCapacityDelivery};
 use super::super::h1::{
     resolve_candidate, H1MatchAudit, H1MatchId, H1MatchKind, H1MatchPhase, H1Resolution,
-    H1SupplierAudit, H1SupplyAudit, H1SupplyOutcome, H1SupplyStatus, PreparedH1Match,
+    H1SupplyAudit, H1SupplyOutcome, H1SupplyStatus, PreparedH1Match,
 };
 use super::super::h2::{H2SupplyAudit, H2SupplyStatus, PreparedH2Reclaim, PreparedH2Route};
 use super::super::{
     AdmissionState, CapacityPermit, DemandAssignment, DemandAssignmentOutcome, DemandId,
     DemandSnapshot, ProtocolRequirement, SnapshotVersion, SupplyRevision,
 };
-use super::operation_sequence::{
-    Operation, Outcome, ProbeReply, Profile, Requirement, ReservationReply,
+use super::model::{
+    h1_selectable, has_accepting_h2_peer, has_idle_h2_generation, has_selectable_h1_peer,
+    queued_group_head, queued_head, PartitionCounters,
 };
+use super::operations::{Operation, Outcome, ProbeReply, Profile, Requirement, ReservationReply};
 use crate::client::pool::cell::h2::H2GenerationId;
 use crate::client::pool::partition::{EligibilityGroup, PartitionId};
 
@@ -88,42 +90,27 @@ struct HeldAssignment {
     source: AssignmentSource,
 }
 
-/// Per-partition monotonic identities the cell would allocate.
-#[derive(Debug, Default)]
-struct PartitionCounters {
-    /// Last demand identity published for this partition.
-    next_demand: u64,
-    /// Last HTTP/1 supply revision reported for this partition.
-    next_h1_revision: u64,
-    /// Last HTTP/2 supply revision reported for this partition.
-    next_h2_revision: u64,
-    /// Last HTTP/2 generation identity issued for this partition.
-    next_generation: u64,
-    /// Generation the partition currently reports as accepting, if any.
-    current_generation: Option<H2GenerationId>,
-}
-
 /// Counts of what one sequence exercised, for coverage reporting.
 #[derive(Debug, Default, Eq, PartialEq)]
-pub(in crate::client::pool::admission) struct SequenceReport {
+pub(super) struct SequenceReport {
     /// Operations applied, including those skipped for want of a slot.
-    pub(in crate::client::pool::admission) operations: usize,
+    pub(super) operations: usize,
     /// Capacity deliveries prepared, by operation or at quiesce.
-    pub(in crate::client::pool::admission) capacity_deliveries: usize,
+    pub(super) capacity_deliveries: usize,
     /// HTTP/1 matches that resolved into a borrowed-sender assignment.
-    pub(in crate::client::pool::admission) h1_borrows: usize,
+    pub(super) h1_borrows: usize,
     /// HTTP/1 matches that resolved into a capacity reclaim.
-    pub(in crate::client::pool::admission) h1_reclaims: usize,
+    pub(super) h1_reclaims: usize,
     /// HTTP/2 routes prepared, by operation or at quiesce.
-    pub(in crate::client::pool::admission) h2_routes: usize,
+    pub(super) h2_routes: usize,
     /// HTTP/2 reclaims settled, whether or not the connection closed.
-    pub(in crate::client::pool::admission) h2_reclaims: usize,
+    pub(super) h2_reclaims: usize,
     /// Iterations of the quiesce loop, including the terminating one.
-    pub(in crate::client::pool::admission) quiesce_steps: usize,
+    pub(super) quiesce_steps: usize,
 }
 
 /// Production admission state plus every handle a cell would be holding.
-pub(in crate::client::pool::admission) struct Harness {
+struct Harness {
     /// Partition layout and limit the sequence was generated for.
     profile: Profile,
     /// State under test.
@@ -143,18 +130,12 @@ pub(in crate::client::pool::admission) struct Harness {
 }
 
 /// Runs one sequence and returns what it exercised.
-pub(in crate::client::pool::admission) fn run_sequence(
-    profile: Profile,
-    operations: &[Operation],
-) -> SequenceReport {
+pub(super) fn run_sequence(profile: Profile, operations: &[Operation]) -> SequenceReport {
     Harness::after(profile, operations).drain()
 }
 
 /// Measures only explicit operations, then performs the usual teardown.
-pub(in crate::client::pool::admission) fn run_before_quiesce(
-    profile: Profile,
-    operations: &[Operation],
-) -> SequenceReport {
+pub(super) fn run_before_quiesce(profile: Profile, operations: &[Operation]) -> SequenceReport {
     let mut harness = Harness::after(profile, operations);
     let report = std::mem::take(&mut harness.report);
     harness.drain();
@@ -176,7 +157,7 @@ impl Harness {
     }
 
     /// Creates a harness over fresh admission state for `profile`.
-    pub(in crate::client::pool::admission) fn new(profile: Profile) -> Self {
+    fn new(profile: Profile) -> Self {
         assert!(
             profile.limit().get() <= PERMIT_SLOTS,
             "permit slots must hold every permit the profile can issue"
@@ -197,7 +178,7 @@ impl Harness {
     }
 
     /// Applies one operation and audits the result.
-    pub(in crate::client::pool::admission) fn apply(&mut self, operation: &Operation) {
+    fn apply(&mut self, operation: &Operation) {
         self.report.operations += 1;
         match operation.clone() {
             Operation::PublishDemand {
@@ -247,7 +228,7 @@ impl Harness {
     /// closes, so every permit goes back through `return_permit`; a permit
     /// dropped instead panics in test builds. The final audit then checks
     /// that admission holds its full limit.
-    pub(in crate::client::pool::admission) fn finish(mut self) -> SequenceReport {
+    fn finish(mut self) -> SequenceReport {
         self.audit();
         for slot in 0..ASSIGNMENT_SLOTS {
             let carries_permit = matches!(
@@ -782,7 +763,7 @@ impl Harness {
     /// idle sender, and reclaims close their connection. Every step removes a
     /// demand, a match, a generation, or a permit from play, so the loop
     /// terminates.
-    pub(in crate::client::pool::admission) fn quiesce(&mut self) {
+    fn quiesce(&mut self) {
         let mut steps = 0;
         loop {
             steps += 1;
@@ -1280,100 +1261,4 @@ impl Harness {
             "HTTP/2 route-ready groups do not follow demand and supply records"
         );
     }
-}
-
-// Readiness recomputed from raw records.
-//
-// These helpers read audit snapshots only. They must not call a production
-// selector; the point of each is to state the selection rule a second time,
-// in terms of record fields, so that the two statements check each other.
-
-/// Queued demand derived from audit records.
-struct AuditHead {
-    /// Cell whose demand is queued.
-    requester: PartitionId,
-    /// Protocol the queued demand accepts.
-    requirement: ProtocolRequirement,
-    /// Eligibility group named by the queued demand.
-    group: EligibilityGroup,
-}
-
-/// Returns `requester`'s demand if its record says it is queued.
-fn audit_head(demand: &DemandAudit, requester: PartitionId) -> Option<AuditHead> {
-    let partition = demand.partition(&requester)?;
-    if !matches!(partition.residence, DemandResidence::Queued { .. }) {
-        return None;
-    }
-    Some(AuditHead {
-        requester,
-        requirement: partition
-            .requirement
-            .expect("queued demand has an active requirement"),
-        group: partition
-            .active_group
-            .clone()
-            .expect("queued demand has an active eligibility group"),
-    })
-}
-
-/// Returns the origin-order head if it is queued.
-fn queued_head(demand: &DemandAudit) -> Option<AuditHead> {
-    audit_head(demand, *demand.origin_order.first()?)
-}
-
-/// Returns the group-order head of `group` if it is queued.
-fn queued_group_head(demand: &DemandAudit, group: &EligibilityGroup) -> Option<AuditHead> {
-    let (_, order) = demand
-        .group_orders
-        .iter()
-        .find(|(candidate, _)| candidate == group)?;
-    audit_head(demand, *order.first()?)
-}
-
-/// Whether one HTTP/1 record may be selected for borrow or reclaim.
-fn h1_selectable(record: &H1SupplierAudit) -> bool {
-    record.status.has_returnable_connection
-        && !record.status.peer_use_blocked
-        && record.reserved_by.is_none()
-}
-
-/// Whether a selectable HTTP/1 supplier other than `requester` exists.
-///
-/// `group` restricts the search to one eligibility group, as borrow does.
-/// `None` searches origin-wide, as reclaim does.
-///
-/// Production bounds its traversal at `MAX_H1_SUPPLIER_CHECKS` entries past
-/// the order head. Every profile has at most four partitions, so the bound
-/// never truncates and an unbounded scan states the same rule.
-fn has_selectable_h1_peer(
-    h1: &H1SupplyAudit,
-    group: Option<&EligibilityGroup>,
-    requester: PartitionId,
-) -> bool {
-    h1.suppliers.iter().any(|(supplier, record)| {
-        *supplier != requester
-            && group.is_none_or(|group| record.eligibility_group == *group)
-            && h1_selectable(record)
-    })
-}
-
-/// Whether an accepting HTTP/2 generation other than `requester`'s exists in `group`.
-fn has_accepting_h2_peer(
-    h2: &H2SupplyAudit,
-    group: &EligibilityGroup,
-    requester: PartitionId,
-) -> bool {
-    h2.suppliers.iter().any(|(supplier, record)| {
-        *supplier != requester
-            && record.eligibility_group == *group
-            && matches!(record.status, H2SupplyStatus::Accepting { .. })
-    })
-}
-
-/// Whether reclaim could select an idle HTTP/2 generation right now.
-fn has_idle_h2_generation(h2: &H2SupplyAudit) -> bool {
-    h2.reclaiming.is_none()
-        && h2.suppliers.iter().any(|(_, record)| {
-            matches!(record.status, H2SupplyStatus::Accepting { idle: true, .. })
-        })
 }

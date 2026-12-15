@@ -6,8 +6,8 @@
 //! Construct saturation and demand explicitly so every generated example
 //! must reach the named transition before the driver drains outstanding work.
 
-use super::super::test_util::model_harness::run_before_quiesce;
-use super::super::test_util::operation_sequence::{
+use super::driver::run_before_quiesce;
+use super::operations::{
     Operation::{self, *},
     Profile, Requirement, ReservationReply,
 };

@@ -7,12 +7,13 @@
 
 use crate::client::pool::admission::ProtocolRequirement;
 use crate::client::pool::partition::{EligibilityGroup, PartitionId};
+use proptest::prelude::*;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// Fixed partition layout and connection limit for one sequence lane.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::client::pool::admission) enum Profile {
+pub(super) enum Profile {
     /// One bounded partition with no peers.
     ///
     /// Peer borrow and route paths must stay inert. Reclaim may still close
@@ -35,7 +36,7 @@ pub(in crate::client::pool::admission) enum Profile {
 
 impl Profile {
     /// Every profile, in the order coverage tests report them.
-    pub(in crate::client::pool::admission) const ALL: [Self; 4] = [
+    pub(super) const ALL: [Self; 4] = [
         Self::Single,
         Self::SharedGroup,
         Self::TwoGroups,
@@ -43,7 +44,7 @@ impl Profile {
     ];
 
     /// Returns the number of partitions in this profile.
-    pub(in crate::client::pool::admission) const fn partitions(self) -> u8 {
+    pub(super) const fn partitions(self) -> u8 {
         match self {
             Self::Single => 1,
             Self::SharedGroup | Self::TwoGroups | Self::PartitionLocal => 4,
@@ -51,7 +52,7 @@ impl Profile {
     }
 
     /// Returns the bounded connection limit for the origin.
-    pub(in crate::client::pool::admission) fn limit(self) -> NonZeroUsize {
+    pub(super) fn limit(self) -> NonZeroUsize {
         NonZeroUsize::new(match self {
             Self::Single => 1,
             Self::SharedGroup | Self::TwoGroups | Self::PartitionLocal => 2,
@@ -60,7 +61,7 @@ impl Profile {
     }
 
     /// Maps a partition selector to its identity.
-    pub(in crate::client::pool::admission) fn partition(self, selector: u8) -> PartitionId {
+    pub(super) fn partition(self, selector: u8) -> PartitionId {
         match self {
             Self::Single => PartitionId::ANONYMOUS,
             _ => PartitionId::from_index((selector % self.partitions()) as usize),
@@ -68,17 +69,14 @@ impl Profile {
     }
 
     /// Returns every partition identity in this profile.
-    pub(in crate::client::pool::admission) fn all_partitions(self) -> Vec<PartitionId> {
+    pub(super) fn all_partitions(self) -> Vec<PartitionId> {
         (0..self.partitions())
             .map(|selector| self.partition(selector))
             .collect()
     }
 
     /// Returns the eligibility group for one partition.
-    pub(in crate::client::pool::admission) fn group_of(
-        self,
-        partition: PartitionId,
-    ) -> EligibilityGroup {
+    pub(super) fn group_of(self, partition: PartitionId) -> EligibilityGroup {
         match self {
             Self::Single | Self::PartitionLocal => EligibilityGroup::Partition(partition),
             Self::SharedGroup => EligibilityGroup::NetworkInterface(None),
@@ -99,7 +97,7 @@ impl Profile {
     }
 
     /// Returns every distinct eligibility group in this profile.
-    pub(in crate::client::pool::admission) fn groups(self) -> Vec<EligibilityGroup> {
+    pub(super) fn groups(self) -> Vec<EligibilityGroup> {
         let mut groups: Vec<_> = self
             .all_partitions()
             .into_iter()
@@ -113,7 +111,7 @@ impl Profile {
 
 /// Protocol requirement selector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::client::pool::admission) enum Requirement {
+pub(super) enum Requirement {
     /// Maps to [`ProtocolRequirement::H1Required`].
     H1Required,
     /// Maps to [`ProtocolRequirement::H1Compatible`].
@@ -134,7 +132,7 @@ impl From<Requirement> for ProtocolRequirement {
 
 /// Requesting-cell verdict on a delivered assignment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::client::pool::admission) enum Outcome {
+pub(super) enum Outcome {
     /// The cell committed the delivery to its waiter.
     Accepted,
     /// The cell's waiter no longer accepted the delivery.
@@ -146,7 +144,7 @@ pub(in crate::client::pool::admission) enum Outcome {
 
 /// Supplier-cell reply to an HTTP/1 idle probe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::client::pool::admission) enum ProbeReply {
+pub(super) enum ProbeReply {
     /// The supplier had an idle sender; the match resolves now.
     IdleFound,
     /// The supplier was busy and remains live.
@@ -157,7 +155,7 @@ pub(in crate::client::pool::admission) enum ProbeReply {
 
 /// Supplier-cell reply to an HTTP/1 exact reservation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::client::pool::admission) enum ReservationReply {
+pub(super) enum ReservationReply {
     /// An idle sender was taken; the match resolves now.
     Candidate,
     /// The reservation was installed to intercept the next return.
@@ -174,7 +172,7 @@ pub(in crate::client::pool::admission) enum ReservationReply {
 /// present when the operation executes. An inapplicable selector leaves the
 /// state unchanged, which keeps every shrunk sequence valid.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::client::pool::admission) enum Operation {
+pub(super) enum Operation {
     // Demand.
     /// Publishes a fresh demand generation for one partition.
     PublishDemand {
@@ -272,4 +270,103 @@ pub(in crate::client::pool::admission) enum Operation {
     // Liveness.
     /// Drains admission the way production would and checks for stalls.
     Quiesce,
+}
+
+/// Longest generated sequence before shrinking.
+const MAX_OPERATIONS: usize = 64;
+
+/// Weighted toward `H1Compatible`, the default for most requests.
+fn requirement() -> impl Strategy<Value = Requirement> {
+    prop_oneof![
+        2 => Just(Requirement::H1Required),
+        4 => Just(Requirement::H1Compatible),
+        2 => Just(Requirement::H2Required),
+    ]
+}
+
+/// Weighted toward `Accepted` so most deliveries complete.
+fn outcome() -> impl Strategy<Value = Outcome> {
+    prop_oneof![
+        5 => Just(Outcome::Accepted),
+        2 => Just(Outcome::Refused),
+        2 => Just(Outcome::Retry),
+    ]
+}
+
+/// Weighted toward replies that keep the supplier live.
+fn probe_reply() -> impl Strategy<Value = ProbeReply> {
+    prop_oneof![
+        4 => Just(ProbeReply::IdleFound),
+        3 => Just(ProbeReply::Busy),
+        1 => Just(ProbeReply::Expired),
+    ]
+}
+
+/// Weighted toward replies that keep the supplier live.
+fn reservation_reply() -> impl Strategy<Value = ReservationReply> {
+    prop_oneof![
+        3 => Just(ReservationReply::Candidate),
+        3 => Just(ReservationReply::Installed),
+        2 => Just(ReservationReply::Rejected),
+        1 => Just(ReservationReply::Expired),
+    ]
+}
+
+/// Generates operations weighted toward the ones that create work.
+///
+/// Prepare and settle operations are no-ops until demand and supply exist,
+/// so publication is weighted highest. Cancellation and version bumps are
+/// weighted low so most sequences reach saturation.
+fn operation(profile: Profile) -> impl Strategy<Value = Operation> {
+    let partition = 0u8..profile.partitions();
+    let slot = 0u8..4;
+    prop_oneof![
+        8 => (partition.clone(), requirement())
+            .prop_map(|(partition, requirement)| Operation::PublishDemand { partition, requirement }),
+        1 => partition.clone().prop_map(|partition| Operation::BumpDemandVersion { partition }),
+        2 => partition.clone().prop_map(|partition| Operation::CancelDemand { partition }),
+        3 => Just(Operation::TakePermit),
+        3 => slot.clone().prop_map(|slot| Operation::ReturnPermit { slot }),
+        6 => Just(Operation::PrepareCapacityDelivery),
+        6 => (slot.clone(), outcome(), any::<bool>(), any::<bool>()).prop_map(
+            |(slot, outcome, successor, stale_route)| Operation::SettleAssignment {
+                slot,
+                outcome,
+                successor,
+                stale_route,
+            },
+        ),
+        6 => (partition.clone(), any::<bool>(), any::<bool>()).prop_map(
+            |(partition, returnable, blocked)| Operation::PublishH1Supply {
+                partition,
+                returnable,
+                blocked,
+            },
+        ),
+        5 => Just(Operation::PrepareH1Match),
+        4 => (slot.clone(), probe_reply())
+            .prop_map(|(slot, reply)| Operation::H1ProbeReply { slot, reply }),
+        4 => (slot.clone(), reservation_reply())
+            .prop_map(|(slot, reply)| Operation::H1ReservationReply { slot, reply }),
+        3 => (slot.clone(), any::<bool>())
+            .prop_map(|(slot, accepted)| Operation::H1SenderReturned { slot, accepted }),
+        2 => Just(Operation::H1CancelStep),
+        6 => (partition.clone(), any::<bool>(), any::<bool>()).prop_map(
+            |(partition, fresh_generation, idle)| Operation::PublishH2Supply {
+                partition,
+                fresh_generation,
+                idle,
+            },
+        ),
+        2 => partition.prop_map(|partition| Operation::PublishH2Unavailable { partition }),
+        5 => Just(Operation::PrepareH2Route),
+        3 => Just(Operation::PrepareH2Reclaim),
+        3 => any::<bool>().prop_map(|closed| Operation::SettleH2Reclaim { closed }),
+        1 => Just(Operation::Quiesce),
+    ]
+}
+
+/// Generates one sequence of up to `MAX_OPERATIONS` operations for `profile`.
+pub(super) fn sequence(profile: Profile) -> impl Strategy<Value = Vec<Operation>> {
+    prop::collection::vec(operation(profile), 1..=MAX_OPERATIONS)
 }

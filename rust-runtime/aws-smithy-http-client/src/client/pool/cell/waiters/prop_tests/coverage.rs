@@ -6,14 +6,14 @@
 //! Exercise each transition from a constructed residence. Counts are sampled
 //! before teardown, so draining outstanding work cannot satisfy an assertion.
 
-use super::super::test_util::operation_sequence::{
+use super::driver::{run_before_quiesce, SequenceReport};
+use super::operations::{
     CutoffSelector,
     DemandSelector::*,
     Lane,
     Operation::{self, *},
     Requirement, SLOTS,
 };
-use super::super::test_util::queue_harness::{run_before_quiesce, SequenceReport};
 use proptest::prelude::*;
 
 fn exercise(lane: Lane, slot: u8, other: u8) -> SequenceReport {

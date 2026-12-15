@@ -54,8 +54,6 @@ use std::task::{Poll, Waker};
 
 #[cfg(all(test, not(smithy_http_client_loom)))]
 mod prop_tests;
-#[cfg(all(test, not(smithy_http_client_loom)))]
-mod test_util;
 
 /// Local waiter identity within one cell.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

@@ -40,342 +40,18 @@ use super::super::{
     AcquisitionQueue, CellCommitOutcome, DeliveryReservation, EstablishmentPhase, WaiterId,
     WaiterResolution, WaiterState, WaitingQueueState,
 };
-use super::operation_sequence::{
+use super::model::{tagged_outcome, token_of, DemandLedger, Launch, Phase, Slot, TokenLedger};
+use super::operations::{
     CutoffSelector, DemandSelector, Lane, Operation, Requirement, CROSSINGS, SLOTS,
 };
-use crate::client::pool::admission::{
-    DemandId, DemandSnapshot, ProtocolRequirement, SnapshotVersion,
-};
-use crate::client::pool::cell::{AcquisitionOutcome, AcquisitionStep, EstablishmentPermit};
+use crate::client::pool::admission::{DemandSnapshot, ProtocolRequirement};
+use crate::client::pool::cell::{AcquisitionStep, EstablishmentPermit};
 use crate::client::pool::partition::EligibilityGroup;
-use aws_smithy_runtime_api::client::result::ConnectorError;
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::task::{Poll, Wake, Waker};
+use std::task::{Poll, Waker};
 
 /// Upper bound on quiesce steps before the harness reports a livelock.
 const QUIESCE_STEP_LIMIT: usize = 1_024;
-
-/// Identity carried through the queue inside an otherwise opaque outcome.
-///
-/// The queue never inspects an outcome, so a failed outcome stands in for
-/// every variant. The token rides in the connector error's source.
-#[derive(Debug)]
-struct Token(u64);
-
-impl fmt::Display for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "harness token {}", self.0)
-    }
-}
-
-impl Error for Token {}
-
-/// Wraps `token` in an outcome the queue will carry without inspecting.
-fn tagged_outcome(token: u64) -> AcquisitionOutcome {
-    AcquisitionOutcome::Failed(ConnectorError::other(Box::new(Token(token)), None))
-}
-
-/// Recovers the token from an outcome built by [`tagged_outcome`].
-fn token_of(outcome: &AcquisitionOutcome) -> u64 {
-    let AcquisitionOutcome::Failed(error) = outcome else {
-        panic!("harness only injects failed outcomes, saw {outcome:?}");
-    };
-    error
-        .source()
-        .and_then(|source| source.downcast_ref::<Token>())
-        .expect("outcome did not carry a harness token")
-        .0
-}
-
-/// Counts wakes so the harness can prove a returned waker was this slot's.
-#[derive(Debug, Default)]
-struct SlotWaker {
-    /// Times any waker built from this one has been woken.
-    wakes: AtomicUsize,
-}
-
-impl Wake for SlotWaker {
-    fn wake(self: Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-/// What the harness believes one attempt's queue residence is.
-///
-/// Derived only from what the queue returned to the harness.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase {
-    /// Linked in the FIFO.
-    Waiting,
-    /// Reserved by a delivery that has not committed.
-    Reserved,
-    /// Reserved, and a local result arrived while the delivery was crossing.
-    ReservedWithPending,
-    /// Cancelled while reserved; the delivery must still commit.
-    CancelledReserved,
-    /// Holds a permit; the next poll starts establishment.
-    Admitted,
-    /// Poll handed out the permit; the task has not started.
-    LaunchSubmitted,
-    /// The establishment task started.
-    LaunchStarted,
-    /// Holds a terminal outcome; the next poll delivers it.
-    HasResult,
-    /// The record is gone but an establishment task is still outstanding.
-    Detached,
-}
-
-/// Whether an establishment task exists for a slot and what it has reported.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Launch {
-    /// No permit has been handed out for this slot.
-    None,
-    /// Poll handed out a permit; the task has not reported start.
-    Submitted,
-    /// The task reported start and has not reported its result.
-    Started,
-    /// The task reported its result.
-    Finished,
-}
-
-/// The harness's model of one live acquisition attempt.
-#[derive(Debug)]
-struct Slot {
-    /// Identity the queue assigned at registration.
-    waiter: WaiterId,
-    /// Protocol the attempt accepts.
-    requirement: ProtocolRequirement,
-    /// Queue residence the harness expects.
-    phase: Phase,
-    /// Establishment task progress, which outlives the record.
-    launch: Launch,
-    /// Waker this slot polls with.
-    waker: Arc<SlotWaker>,
-    /// Polled `Pending` and the queue still holds this slot's waker. The
-    /// transition that makes the next poll ready, or cancellation, must
-    /// return that waker; nothing else may.
-    awaiting_wake: bool,
-    /// Local result installed while a delivery was crossing.
-    pending_token: Option<u64>,
-}
-
-impl Slot {
-    /// Creates a slot for a newly registered attempt.
-    fn new(waiter: WaiterId, requirement: ProtocolRequirement, phase: Phase) -> Self {
-        Self {
-            waiter,
-            requirement,
-            phase,
-            launch: Launch::None,
-            waker: Arc::default(),
-            awaiting_wake: false,
-            pending_token: None,
-        }
-    }
-
-    /// Asserts that `waker` was built from this slot's waker.
-    ///
-    /// Proves identity by waking it once and observing this slot's count.
-    fn assert_owns_waker(&self, index: usize, waker: &Waker) {
-        let before = self.waker.wakes.load(Ordering::SeqCst);
-        waker.wake_by_ref();
-        let after = self.waker.wakes.load(Ordering::SeqCst);
-        assert_eq!(before + 1, after, "waker did not belong to slot {index}");
-    }
-
-    /// Whether the record is in the queue.
-    fn has_record(&self) -> bool {
-        self.phase != Phase::Detached
-    }
-
-    /// Whether an establishment task will still call back.
-    fn task_outstanding(&self) -> bool {
-        matches!(self.launch, Launch::Submitted | Launch::Started)
-    }
-
-    /// Whether the queue's compatible-protocol indexes should hold this slot.
-    fn is_indexed(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Reserved | Phase::Admitted | Phase::LaunchSubmitted | Phase::LaunchStarted
-        )
-    }
-
-    /// Whether `pending_count` should include this slot.
-    fn is_pending(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Waiting
-                | Phase::Reserved
-                | Phase::ReservedWithPending
-                | Phase::Admitted
-                | Phase::LaunchSubmitted
-                | Phase::LaunchStarted
-        )
-    }
-}
-
-/// Where each injected outcome is right now.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TokenPlace {
-    /// Handed to the queue during the current operation; residence unknown.
-    Injected,
-    /// Held in a record.
-    StateOwned,
-    /// Returned to the harness as a detached step.
-    Returned,
-    /// Delivered to the attempt through poll.
-    Delivered,
-}
-
-/// Tracks every injected outcome by token from injection to delivery.
-#[derive(Debug, Default)]
-struct TokenLedger {
-    /// Next token to allocate.
-    next: u64,
-    /// Current place of every token ever injected.
-    places: BTreeMap<u64, TokenPlace>,
-}
-
-impl TokenLedger {
-    /// Returns a fresh token.
-    fn allocate(&mut self) -> u64 {
-        let token = self.next;
-        self.next += 1;
-        token
-    }
-
-    /// Records that `token` is being handed to the queue.
-    fn inject(&mut self, token: u64) {
-        let replaced = self.places.insert(token, TokenPlace::Injected);
-        assert_eq!(None, replaced, "token {token} injected twice");
-    }
-
-    /// Records that the queue returned `token` as a detached step.
-    fn returned(&mut self, token: u64) {
-        let place = self.places.get_mut(&token).expect("returned unknown token");
-        assert!(
-            matches!(*place, TokenPlace::Injected | TokenPlace::StateOwned),
-            "token {token} returned from {place:?}"
-        );
-        *place = TokenPlace::Returned;
-    }
-
-    /// Records that poll delivered `token` to its attempt.
-    fn delivered(&mut self, token: u64) {
-        let place = self
-            .places
-            .get_mut(&token)
-            .expect("delivered unknown token");
-        assert_eq!(
-            TokenPlace::StateOwned,
-            *place,
-            "token {token} delivered from {place:?}"
-        );
-        *place = TokenPlace::Delivered;
-    }
-
-    /// Everything injected this operation and not returned is state-owned.
-    fn settle(&mut self) {
-        for place in self.places.values_mut() {
-            if *place == TokenPlace::Injected {
-                *place = TokenPlace::StateOwned;
-            }
-        }
-    }
-
-    /// Returns every token the queue currently holds.
-    fn state_owned(&self) -> BTreeSet<u64> {
-        self.places
-            .iter()
-            .filter(|(_, place)| **place == TokenPlace::StateOwned)
-            .map(|(token, _)| *token)
-            .collect()
-    }
-
-    /// Whether a token was handed to the queue and not yet settled.
-    fn any_injected(&self) -> bool {
-        self.places
-            .values()
-            .any(|place| *place == TokenPlace::Injected)
-    }
-}
-
-/// The demand generation the queue should currently be publishing.
-#[derive(Debug)]
-struct ActiveDemand {
-    /// Generation identity.
-    id: DemandId,
-    /// Latest version published for the generation.
-    version: SnapshotVersion,
-    /// Slot the queue should describe as the FIFO head.
-    head: usize,
-    /// Protocol the FIFO head accepts.
-    requirement: ProtocolRequirement,
-}
-
-/// The harness's copy of the demand generation sequence.
-#[derive(Debug, Default)]
-struct DemandLedger {
-    /// Generation for the current FIFO head, if the FIFO is non-empty.
-    active: Option<ActiveDemand>,
-    /// Every retired generation, oldest first.
-    retired: Vec<DemandId>,
-    /// Next generation identity to issue.
-    next_id: u64,
-}
-
-impl DemandLedger {
-    /// Starts the generation for a new FIFO head and returns its snapshot.
-    fn begin(
-        &mut self,
-        head: usize,
-        requirement: ProtocolRequirement,
-        group: &EligibilityGroup,
-    ) -> DemandSnapshot {
-        assert!(self.active.is_none(), "began a demand while one was active");
-        let id = DemandId::from_u64(self.next_id);
-        self.next_id += 1;
-        self.active = Some(ActiveDemand {
-            id,
-            version: SnapshotVersion::INITIAL,
-            head,
-            requirement,
-        });
-        DemandSnapshot::active(id, SnapshotVersion::INITIAL, requirement, group.clone())
-    }
-
-    /// Ends the active generation and returns the snapshot that retires it.
-    fn retire(&mut self) -> DemandSnapshot {
-        let active = self.active.take().expect("retired without active demand");
-        self.retired.push(active.id);
-        DemandSnapshot::inactive(active.id, active.version.next())
-    }
-
-    /// Returns the snapshot of the active generation at its latest version.
-    fn current_snapshot(&self, group: &EligibilityGroup) -> Option<DemandSnapshot> {
-        self.active.as_ref().map(|active| {
-            DemandSnapshot::active(active.id, active.version, active.requirement, group.clone())
-        })
-    }
-
-    /// A generation the queue must refuse: the most recently retired one, or
-    /// one that was never issued.
-    fn stale_id(&self) -> DemandId {
-        self.retired
-            .last()
-            .copied()
-            .unwrap_or(DemandId::from_u64(u64::MAX))
-    }
-}
 
 /// One reserved delivery that has not yet committed.
 #[derive(Debug)]
@@ -398,13 +74,13 @@ macro_rules! report_fields {
     ($($field:ident),* $(,)?) => {
         /// Counts of what one sequence exercised, for coverage reporting.
         #[derive(Debug, Default, Eq, PartialEq)]
-        pub(in crate::client::pool::cell::waiters) struct SequenceReport {
-            $(pub(in crate::client::pool::cell::waiters) $field: usize,)*
+        pub(super) struct SequenceReport {
+            $(pub(super) $field: usize,)*
         }
 
         impl SequenceReport {
             /// Adds every counter in `other` to this report.
-            pub(in crate::client::pool::cell::waiters) fn absorb(&mut self, other: &Self) {
+            pub(super) fn absorb(&mut self, other: &Self) {
                 $(self.$field += other.$field;)*
             }
         }
@@ -462,7 +138,7 @@ report_fields! {
 }
 
 /// Production queue plus the harness's model of every caller.
-pub(in crate::client::pool::cell::waiters) struct Harness {
+struct Harness {
     /// Whether the cell is bounded by admission.
     lane: Lane,
     /// Eligibility group every registration and snapshot names.
@@ -486,15 +162,12 @@ pub(in crate::client::pool::cell::waiters) struct Harness {
 }
 
 /// Runs one sequence and returns what it exercised.
-pub(in crate::client::pool::cell::waiters) fn run_sequence(
-    lane: Lane,
-    operations: &[Operation],
-) -> SequenceReport {
+pub(super) fn run_sequence(lane: Lane, operations: &[Operation]) -> SequenceReport {
     Harness::after(lane, operations).drain()
 }
 
 /// Measures only explicit operations, then performs the usual teardown.
-pub(in crate::client::pool::cell::waiters) fn run_before_quiesce(lane: Lane, operations: &[Operation]) -> SequenceReport {
+pub(super) fn run_before_quiesce(lane: Lane, operations: &[Operation]) -> SequenceReport {
     let mut harness = Harness::after(lane, operations);
     let report = std::mem::take(&mut harness.report);
     harness.drain();
@@ -516,7 +189,7 @@ impl Harness {
     }
 
     /// Creates a harness over an empty queue for `lane`.
-    pub(in crate::client::pool::cell::waiters) fn new(lane: Lane) -> Self {
+    fn new(lane: Lane) -> Self {
         Self {
             lane,
             group: EligibilityGroup::Pool,
@@ -532,12 +205,12 @@ impl Harness {
     }
 
     /// Returns the coverage report.
-    pub(in crate::client::pool::cell::waiters) fn finish(self) -> SequenceReport {
+    fn finish(self) -> SequenceReport {
         self.report
     }
 
     /// Applies one operation, skipping it if its target cannot take it.
-    pub(in crate::client::pool::cell::waiters) fn apply(&mut self, operation: &Operation) {
+    fn apply(&mut self, operation: &Operation) {
         self.report.operations += 1;
         let applied = match operation.clone() {
             Operation::Register { slot, requirement } => self.register(slot, requirement),
@@ -1452,7 +1125,7 @@ impl Harness {
     /// Order follows production: open crossings commit, the FIFO drains
     /// through deliveries, outstanding establishment tasks report, and each
     /// remaining attempt is polled to completion.
-    pub(in crate::client::pool::cell::waiters) fn quiesce(&mut self) {
+    fn quiesce(&mut self) {
         /// Counts one quiesce step and fails past `QUIESCE_STEP_LIMIT`.
         fn count_step(steps: &mut usize) {
             *steps += 1;
