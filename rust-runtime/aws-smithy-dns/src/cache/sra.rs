@@ -203,6 +203,13 @@ struct HostEntry {
     config: Arc<ResolverConfig>,
 }
 
+fn should_cache_address(address: &IpAddr, address_types: NameResolutionAddressTypes) -> bool {
+    match &address {
+        IpAddr::V4(_) => address_types != NameResolutionAddressTypes::IpV6,
+        IpAddr::V6(_) => address_types != NameResolutionAddressTypes::IpV4,
+    }
+}
+
 impl HostEntry {
     /// Create a new HostEntry instance
     fn new(name: &str, config: Arc<ResolverConfig>) -> HostEntry {
@@ -235,20 +242,8 @@ impl HostEntry {
         }
     }
 
-    fn should_cache_address(&self, address: &IpAddr) -> bool {
-        match &address {
-            IpAddr::V4(_) => self.config.address_types() != NameResolutionAddressTypes::IpV6,
-            IpAddr::V6(_) => self.config.address_types() != NameResolutionAddressTypes::IpV4,
-        }
-    }
-
     /// Updates the entry with a newly-resolved address
     fn on_address_resolved(&mut self, address: IpAddr, ttl: Duration) {
-        // filter if configured
-        if !self.should_cache_address(&address) {
-            return;
-        }
-
         let expiration_time_option = (self.config.clock())().checked_add(ttl);
         if self.addresses_by_ttl.contains(&address) {
             if let Some(expiration_time) = expiration_time_option {
@@ -423,14 +418,24 @@ impl HostEntry {
 
         match result.result() {
             Ok(addresses) => {
-                // lazily purge expired addresses only after a successful resolve.
-                self.purge_expired();
+                let address_types = self.config.address_types();
+                let usable_addresses: Vec<IpAddr> = addresses
+                    .iter()
+                    .filter(|addr| should_cache_address(addr, address_types))
+                    .cloned()
+                    .collect();
+
+                // lazily purge expired addresses only after a successful, non-empty resolve.
+                if !usable_addresses.is_empty() {
+                    self.purge_expired();
+                }
+
                 let ttl = result
                     .request()
                     .ttl()
                     .unwrap_or(self.config.resolution_ttl());
-                for address in addresses {
-                    self.on_address_resolved(*address, ttl);
+                for address in usable_addresses {
+                    self.on_address_resolved(address, ttl);
                 }
             }
             Err(err) => {
