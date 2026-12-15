@@ -300,6 +300,52 @@ class InstantiatorTest {
     }
 
     @Test
+    fun `blob default values are base64-decoded`() {
+        // "blob: can be set to any valid base64-encoded string"
+        // https://smithy.io/2.0/spec/type-refinement-traits.html#default-value-constraints
+        val sut = PrimitiveInstantiator(runtimeConfig, symbolProvider)
+        val blobShape = BlobShape.builder().id(ShapeId.from("com.example#Blob")).build()
+
+        val project = TestWorkspace.testProject(model)
+        project.testModule {
+            unitTest("blob_default_values_are_base64_decoded") {
+                for ((encoded, expected) in listOf(
+                    // base64("abc")
+                    "YWJj" to "b\"abc\"",
+                    // Bytes that must be escaped in a Rust byte string literal, or in a `RustWriter` template.
+                    "AP8iXCNB" to "&[0x00, 0xff, 0x22, 0x5c, 0x23, 0x41]",
+                    // base64("foob"), with padding.
+                    "Zm9vYg==" to "b\"foob\"",
+                )) {
+                    withBlock("let blob = ", ";") {
+                        sut.blobFromBase64Default(blobShape, encoded)(this)
+                    }
+                    rust("assert_eq!(blob.as_ref(), $expected);")
+                }
+            }
+        }
+        project.compileAndTest()
+    }
+
+    @Test
+    fun `invalid base64 blob default value uses the bytes of the string`() {
+        // Smithy only warns about an invalid base64 blob default, so codegen keeps the bytes of the string as is.
+        val sut = PrimitiveInstantiator(runtimeConfig, symbolProvider)
+        val blobShape = BlobShape.builder().id(ShapeId.from("com.example#Blob")).build()
+
+        val project = TestWorkspace.testProject(model)
+        project.testModule {
+            unitTest("invalid_base64_blob_default_value_uses_the_bytes_of_the_string") {
+                withBlock("let blob = ", ";") {
+                    sut.blobFromBase64Default(blobShape, "not base64!")(this)
+                }
+                rust("assert_eq!(blob.as_ref(), b\"not base64!\");")
+            }
+        }
+        project.compileAndTest()
+    }
+
+    @Test
     fun `integer and fractional timestamps`() {
         // "Parameter values that contain binary data MUST be defined using values
         // that can be represented in plain text (for example, use "foo" and not "Zm9vCg==")."
