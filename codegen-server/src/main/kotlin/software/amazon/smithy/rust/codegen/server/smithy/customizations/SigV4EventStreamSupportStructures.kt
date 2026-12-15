@@ -294,6 +294,19 @@ object SigV4EventStreamSupportStructures {
                         }
                     }
 
+                    /// Like `new`, but also rejects, without buffering it, a message that declares more than
+                    /// 128 KiB of headers or 24 MiB of payload, as the event stream specification requires of services.
+                    pub fn new_with_size_limits(
+                        unmarshaller: impl #{UnmarshallMessage}<Output = T, Error = E> + #{Send} + #{Sync} + 'static,
+                        body: #{SdkBody},
+                    ) -> Self {
+                        let sigv4_unmarshaller = #{SigV4Unmarshaller}::new(unmarshaller);
+                        Self {
+                            inner: #{Receiver}::new_with_size_limits(sigv4_unmarshaller, body),
+                            initial_signature: #{None},
+                        }
+                    }
+
                     /// Get the signature from the initial message, if it was signed
                     pub fn initial_signature(&self) -> #{Option}<&#{SignatureInfo}> {
                         self.initial_signature.as_ref()
