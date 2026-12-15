@@ -221,8 +221,27 @@ impl Harness {
         self.audit();
     }
 
-    /// Returns the coverage report after the final audit.
-    pub(in crate::client::pool::admission) fn finish(self) -> SequenceReport {
+    /// Returns every permit to admission and then returns the coverage report.
+    ///
+    /// Each capacity crossing is refused and each established connection
+    /// closes, so every permit goes back through `return_permit`; a permit
+    /// dropped instead panics in test builds. The final audit then checks
+    /// that admission holds its full limit.
+    pub(in crate::client::pool::admission) fn finish(mut self) -> SequenceReport {
+        self.audit();
+        for slot in 0..ASSIGNMENT_SLOTS {
+            let carries_permit = matches!(
+                &self.assignments[slot],
+                Some(HeldAssignment {
+                    source: AssignmentSource::Capacity(_),
+                    ..
+                })
+            );
+            if carries_permit {
+                self.settle_assignment(slot as u8, Outcome::Refused, false, false);
+            }
+        }
+        while self.return_one_held_permit() {}
         self.audit();
         self.report
     }
