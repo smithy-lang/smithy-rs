@@ -119,6 +119,7 @@ uuid = { version = "1.18.1", optional = true }
 rand = { version = "0.10.3", default-features = false, features = ["std", "std_rng", "sys_rng"], optional = true }
 
 [dev-dependencies]
+aws-runtime = { path = "../../sdk/build/aws-sdk/sdk/aws-runtime", features = ["test-util"] }
 aws-smithy-async = { path = "../../sdk/build/aws-sdk/sdk/aws-smithy-async", features = ["rt-tokio", "test-util"] }
 aws-smithy-http-client = { path = "../../sdk/build/aws-sdk/sdk/aws-smithy-http-client", features = ["default-client", "test-util"] }
 aws-smithy-runtime = { path = "../../sdk/build/aws-sdk/sdk/aws-smithy-runtime", features = ["client", "test-util"] }

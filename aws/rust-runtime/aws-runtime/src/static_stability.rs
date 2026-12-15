@@ -146,8 +146,20 @@ impl StaticStabilityCache {
         }
     }
 
+    /// Test-only: a cache with a fixed refresh backoff and advisory window, which production
+    /// derives from the credentials' remaining lifetime. Lets other crates run the modeled
+    /// credential-refresh test suite with their own credential sources.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn for_tests(
+        backoff_override: Option<Duration>,
+        advisory_window_override: Option<Duration>,
+    ) -> Self {
+        Self::new(None).with_overrides(backoff_override, advisory_window_override)
+    }
+
     // Test-only overrides for the otherwise non-configurable refresh backoff and advisory window.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     fn with_overrides(
         mut self,
         backoff_override: Option<Duration>,
@@ -734,10 +746,12 @@ impl StaticStabilityCacheBuilder {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 impl StaticStabilityCache {
-    // Advisory window (expiration - advisory_at) of the sole partition, for suite assertions.
-    fn advisory_window(&self) -> Option<Duration> {
+    /// Test-only: the advisory window (expiration - advisory_at) of the sole partition, for suite
+    /// assertions.
+    #[doc(hidden)]
+    pub fn advisory_window(&self) -> Option<Duration> {
         let parts = self.partitions.read().unwrap();
         let part = parts.values().next()?;
         let st = part.state.lock().unwrap();
@@ -747,9 +761,10 @@ impl StaticStabilityCache {
         }
     }
 
-    // Whether the refresh backoff of the sole partition is still active, the same gate classify()
-    // reads to return Decision::RateLimited.
-    fn rate_limited(&self, now: SystemTime) -> bool {
+    /// Test-only: whether the refresh backoff of the sole partition is still active, the same
+    /// gate classify() reads to return Decision::RateLimited.
+    #[doc(hidden)]
+    pub fn rate_limited(&self, now: SystemTime) -> bool {
         let parts = self.partitions.read().unwrap();
         let Some(part) = parts.values().next() else {
             return false;

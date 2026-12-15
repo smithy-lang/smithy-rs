@@ -143,19 +143,18 @@ pub(crate) mod repr;
 ///
 /// ### Credentials from a credential daemon
 ///
-/// A profile in the shared config file can get its credentials from a local credential daemon,
-/// over a Unix domain socket. See [`credential_daemon`](crate::credential_daemon) for how the
-/// socket is found.
+/// A profile can get its credentials from a local credential daemon, over a Unix domain socket.
+/// See [`credential_daemon`](crate::credential_daemon) for how the socket is found.
 ///
 /// ```ini
 /// [profile dev]
 /// credential_daemon = dev
 /// ```
 ///
-/// `credential_daemon` is only read from the config file, not from the credentials file. A
-/// profile that sets it gets its credentials only from the credential daemon, ahead of every
-/// other setting of the profile, and never falls back to another source. It can not also set
-/// `role_arn` or `web_identity_token_file`: to assume a role, use a separate profile with
+/// `credential_daemon` is read like the other profile keys, from the config file or the
+/// credentials file. A profile that sets it gets its credentials only from the credential daemon,
+/// ahead of every other setting of the profile, and never falls back to another source. It can not
+/// also set `role_arn` or `web_identity_token_file`: to assume a role, use a separate profile with
 /// `source_profile` set to the credential daemon profile. When the profile also sets
 /// `sso_session` (or `sso_start_url`) with `sso_account_id` and `sso_role_name`, the account ID
 /// and role name are sent to the credential daemon. The provider needs the `credential-daemon`
@@ -1162,11 +1161,46 @@ mod credential_daemon_tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
-    // The reproducer scenario: a config file profile with `credential_daemon`, and
+    // The reproducer scenario: a profile with `credential_daemon`, and
     // `AWS_CREDENTIAL_DAEMON_SOCKET` pointing at a fake credential daemon.
     #[tokio::test]
     async fn credential_daemon_profile_loads_from_credential_daemon() {
-        let dir = std::env::temp_dir().join(format!("cd-profile-{}", std::process::id()));
+        load_from_credential_daemon(
+            "config",
+            Some("[profile dev]\ncredential_daemon = dev\n"),
+            None,
+        )
+        .await;
+    }
+
+    // daemon-credential-in-credentials-file
+    #[tokio::test]
+    async fn credential_daemon_is_read_from_the_credentials_file() {
+        load_from_credential_daemon(
+            "credentials",
+            Some("[profile dev]\nregion = us-east-1\n"),
+            Some("[dev]\ncredential_daemon = dev\n"),
+        )
+        .await;
+    }
+
+    // daemon-credential-in-both-files
+    #[tokio::test]
+    async fn credential_daemon_in_both_files() {
+        load_from_credential_daemon(
+            "both",
+            Some("[profile dev]\ncredential_daemon = dev\n"),
+            Some("[dev]\ncredential_daemon = dev\n"),
+        )
+        .await;
+    }
+
+    async fn load_from_credential_daemon(
+        name: &str,
+        config: Option<&str>,
+        credentials: Option<&str>,
+    ) {
+        let dir = std::env::temp_dir().join(format!("cd-profile-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("daemon.sock");
@@ -1193,15 +1227,17 @@ mod credential_daemon_tests {
             )]))
             .with_http_client(no_traffic_client());
         #[allow(deprecated)]
-        let profile_files = EnvConfigFiles::builder()
-            .with_contents(
-                EnvConfigFileKind::Config,
-                "[profile dev]\ncredential_daemon = dev\n",
-            )
-            .build();
+        let mut profile_files = EnvConfigFiles::builder();
+        if let Some(config) = config {
+            profile_files = profile_files.with_contents(EnvConfigFileKind::Config, config);
+        }
+        if let Some(credentials) = credentials {
+            profile_files =
+                profile_files.with_contents(EnvConfigFileKind::Credentials, credentials);
+        }
         let provider = Builder::default()
             .configure(&provider_config)
-            .profile_files(profile_files)
+            .profile_files(profile_files.build())
             .profile_name("dev")
             .build();
         let creds = tokio::time::timeout(Duration::from_secs(10), provider.provide_credentials())
@@ -1233,7 +1269,8 @@ mod credential_daemon_tests {
             .build()
     }
 
-    /// Every call gives a `ProviderError` with a credential daemon error of `code` in its source chain
+    /// Every call gives a non-recoverable error with a credential daemon error of `code` in its
+    /// source chain
     async fn assert_fails_closed(
         provider: &super::ProfileFileCredentialsProvider,
         code: crate::credential_daemon::CredentialDaemonErrorCode,
@@ -1246,16 +1283,21 @@ mod credential_daemon_tests {
                 .provide_credentials()
                 .await
                 .expect_err("should fail");
-            assert!(matches!(err, CredentialsError::ProviderError(_)), "{err:?}");
             let mut source: Option<&(dyn Error + 'static)> = Some(&err);
             let mut found = None;
+            let mut non_recoverable = false;
             while let Some(e) = source {
+                // the profile provider wraps the error of its base provider
+                non_recoverable |= e
+                    .downcast_ref::<CredentialsError>()
+                    .is_some_and(CredentialsError::is_non_recoverable);
                 if let Some(daemon_error) = e.downcast_ref::<CredentialDaemonError>() {
                     found = Some(daemon_error.code());
                     break;
                 }
                 source = e.source();
             }
+            assert!(non_recoverable, "{err:?}");
             assert_eq!(Some(code), found, "{err:?}");
         }
     }
@@ -1390,6 +1432,7 @@ mod credential_daemon_unsupported_tests {
     use crate::profile::credentials::Builder;
     use crate::provider_config::ProviderConfig;
     use crate::test_case::no_traffic_client;
+    use aws_credential_types::provider::error::CredentialsError;
     use aws_credential_types::provider::ProvideCredentials;
     #[allow(deprecated)]
     use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
@@ -1421,13 +1464,19 @@ mod credential_daemon_unsupported_tests {
                 .expect_err("should fail");
             let mut source: Option<&(dyn Error + 'static)> = Some(&err);
             let mut found = None;
+            let mut non_recoverable = false;
             while let Some(e) = source {
+                // the profile provider wraps the error of its base provider
+                non_recoverable |= e
+                    .downcast_ref::<CredentialsError>()
+                    .is_some_and(CredentialsError::is_non_recoverable);
                 if let Some(daemon_error) = e.downcast_ref::<CredentialDaemonError>() {
                     found = Some(daemon_error.code());
                     break;
                 }
                 source = e.source();
             }
+            assert!(non_recoverable, "{err:?}");
             assert_eq!(
                 Some(CredentialDaemonErrorCode::UnsupportedPlatform),
                 found,
