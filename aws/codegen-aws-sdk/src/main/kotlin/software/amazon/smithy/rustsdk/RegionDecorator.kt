@@ -8,7 +8,6 @@ package software.amazon.smithy.rustsdk
 import software.amazon.smithy.aws.traits.auth.SigV4Trait
 import software.amazon.smithy.model.knowledge.ServiceIndex
 import software.amazon.smithy.model.node.Node
-import software.amazon.smithy.model.shapes.ShapeId
 import software.amazon.smithy.rulesengine.aws.language.functions.AwsBuiltIns
 import software.amazon.smithy.rulesengine.language.syntax.parameters.Parameter
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
@@ -152,10 +151,6 @@ class RegionDecorator : ClientCodegenDecorator {
                     codegenContext: ClientCodegenContext,
                     parameter: Parameter,
                 ): Writable? {
-                    if (skipsRegionHostLabelValidation(codegenContext)) {
-                        return null
-                    }
-
                     return when (parameter.builtIn) {
                         AwsBuiltIns.REGION.builtIn ->
                             writable {
@@ -271,14 +266,3 @@ fun usesRegion(codegenContext: ClientCodegenContext) =
     codegenContext.getBuiltIn(AwsBuiltIns.REGION) != null ||
         ServiceIndex.of(codegenContext.model)
             .getEffectiveAuthSchemes(codegenContext.serviceShape).containsKey(SigV4Trait.ID)
-
-/**
- * S3 and S3 Control don't get the Region host-label check in `ParamsBuilder::build()`. Adding it would change how
- * their requests handle an invalid Region.
- */
-private fun skipsRegionHostLabelValidation(codegenContext: ClientCodegenContext): Boolean =
-    codegenContext.serviceShape.id in
-        setOf(
-            ShapeId.from("com.amazonaws.s3#AmazonS3"),
-            ShapeId.from("com.amazonaws.s3control#AWSS3ControlServiceV20180820"),
-        )

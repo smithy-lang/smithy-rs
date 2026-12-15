@@ -148,7 +148,8 @@ mod tests {
 
     fn req_content_type_smithy(content_type: &'static str) -> SmithyHeaders {
         let mut headers = SmithyHeaders::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap());
+        // `from_bytes`, because `http` 1.6.0's string conversions reject non-ASCII.
+        headers.insert(CONTENT_TYPE, HeaderValue::from_bytes(content_type.as_bytes()).unwrap());
         headers
     }
 

@@ -34,7 +34,7 @@ import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Compani
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.TracingTest
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.smithyHttpClient
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.smithyMocks
-import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.smithyProtocolTestHelpers
+import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.smithyProtocolTestHelpersForHttpVersion
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.smithyRuntime
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency.Companion.smithyRuntimeApiTestUtil
 import software.amazon.smithy.rust.codegen.core.rustlang.DependencyScope
@@ -109,7 +109,7 @@ class IntegrationTestDependencies(
                         addDependency(FuturesUtil.toDevDependency())
                         addDependency(SerdeJson)
                         addDependency(smithyAsync)
-                        addDependency(smithyProtocolTestHelpers(runtimeConfig))
+                        addDependency(smithyProtocolTestHelpersForHttpVersion(runtimeConfig))
                         addDependency(
                             smithyRuntime(runtimeConfig).copy(
                                 features = setOf("test-util"),
@@ -122,13 +122,8 @@ class IntegrationTestDependencies(
                         addDependency(Tracing.toDevDependency())
                         addDependency(TracingSubscriber)
                         addDependency(
-                            // `legacy-test-util` is needed by integration tests that call
-                            // `dvr::ReplayingClient::take_requests`, which returns
-                            // `http_02x::Request` and is therefore gated behind the pre-1.x test
-                            // utilities. This is a dev-dependency, so it does not put http 0.2.x
-                            // into a consumer's dependency tree.
                             smithyHttpClient(runtimeConfig).copy(
-                                features = setOf("test-util", "wire-mock", "legacy-test-util"),
+                                features = setOf("test-util", "wire-mock"),
                                 scope = DependencyScope.Dev,
                             ),
                         )

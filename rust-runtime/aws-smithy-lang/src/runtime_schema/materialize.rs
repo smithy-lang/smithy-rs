@@ -228,16 +228,18 @@ impl<'p, 'b> Batch<'p, 'b> {
         // Target traits that a member inherits, as in `memberTraitChain` in
         // `SchemaGenerator.kt`.
         let target_facts = self.root_facts(target_index);
-        let (format, media_type, streaming) = (
+        let (format, media_type, streaming, sensitive) = (
             target_facts.timestamp_format,
             target_facts.media_type,
             target_facts.streaming,
+            target_facts.sensitive,
         );
         let facts = self.member_facts(member);
         let inherit_format =
             target.shape_type() == ShapeType::Timestamp && facts.timestamp_format.is_none();
         let inherit_media_type = facts.media_type.is_none();
         let inherit_streaming = !facts.streaming && streaming;
+        let inherit_sensitive = !facts.sensitive && sensitive;
         let mut schema = facts.apply(Schema::new_member(
             member_id(view.id()),
             shape_type,
@@ -252,6 +254,9 @@ impl<'p, 'b> Batch<'p, 'b> {
         }
         if inherit_streaming {
             schema = schema.with_streaming();
+        }
+        if inherit_sensitive {
+            schema = schema.with_sensitive();
         }
         let (dependencies, count) = self.dependencies(member);
         let built = |batch: &Self, i: usize| {

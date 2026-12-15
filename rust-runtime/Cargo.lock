@@ -367,36 +367,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "aws-smithy-async"
-version = "1.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de681a9df7ff79823b759ee17061076ec049cd61a8fa28ece4293d89c9f6964e"
-dependencies = [
- "futures-util",
- "pin-project-lite",
- "tokio",
-]
-
-[[package]]
 name = "aws-smithy-cbor"
-version = "0.61.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a615d37cd9b566efa38233b081038602e92f5b54c87f270b7f5922f6e33c6b4d"
+version = "0.64.3"
 dependencies = [
- "aws-smithy-runtime-api 1.19.2",
- "aws-smithy-schema 0.1.0",
- "aws-smithy-types 1.9.1",
- "minicbor",
- "num-bigint",
-]
-
-[[package]]
-name = "aws-smithy-cbor"
-version = "0.64.2"
-dependencies = [
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
  "bigdecimal",
  "criterion 0.8.2",
  "minicbor",
@@ -407,13 +383,14 @@ dependencies = [
 name = "aws-smithy-checksums"
 version = "0.65.2"
 dependencies = [
- "aws-smithy-http 0.64.3",
- "aws-smithy-types 1.9.4",
+ "aws-lc-rs",
+ "aws-smithy-http",
+ "aws-smithy-types",
  "bytes",
  "bytes-utils",
  "crc-fast",
  "hex",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "md-5 0.11.0",
@@ -430,13 +407,13 @@ dependencies = [
 name = "aws-smithy-compression"
 version = "0.2.0"
 dependencies = [
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "bytes",
  "bytes-utils",
  "flate2",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "pin-project-lite",
@@ -449,7 +426,7 @@ dependencies = [
 name = "aws-smithy-dns"
 version = "0.2.4"
 dependencies = [
- "aws-smithy-runtime-api 1.22.0",
+ "aws-smithy-runtime-api",
  "criterion 0.8.2",
  "hickory-resolver",
  "tokio",
@@ -457,10 +434,10 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-eventstream"
-version = "0.61.6"
+version = "0.61.7"
 dependencies = [
  "arbitrary",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-types",
  "bytes",
  "bytes-utils",
  "crc32fast",
@@ -476,38 +453,17 @@ version = "0.3.0"
 
 [[package]]
 name = "aws-smithy-http"
-version = "0.62.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "826141069295752372f8203c17f28e30c464d22899a43a0c9fd9c458d469c88b"
-dependencies = [
- "aws-smithy-runtime-api 1.19.2",
- "aws-smithy-types 1.9.1",
- "bytes",
- "bytes-utils",
- "futures-core",
- "futures-util",
- "http 0.2.12",
- "http 1.5.0",
- "http-body 0.4.6",
- "percent-encoding",
- "pin-project-lite",
- "pin-utils",
- "tracing",
-]
-
-[[package]]
-name = "aws-smithy-http"
-version = "0.64.3"
+version = "0.64.4"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "bytes",
  "bytes-utils",
  "futures-core",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -520,18 +476,18 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-client"
-version = "1.5.3"
+version = "1.6.2"
 dependencies = [
- "aws-smithy-async 1.3.1",
+ "aws-smithy-async",
  "aws-smithy-protocol-test",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
  "h2 0.3.27",
  "h2 0.4.20",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -565,51 +521,22 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-server"
-version = "0.65.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b9af5ea8c9237159cc5ef0da15f77ed37321f94e121d6c9e9eb6f4f25b583de"
+version = "0.70.0"
 dependencies = [
- "aws-smithy-cbor 0.61.10",
- "aws-smithy-http 0.62.6",
- "aws-smithy-json 0.61.9",
- "aws-smithy-runtime-api 1.19.2",
- "aws-smithy-types 1.9.1",
- "aws-smithy-xml 0.60.15",
- "bytes",
- "futures-util",
- "http 0.2.12",
- "http-body 0.4.6",
- "hyper 0.14.32",
- "mime",
- "nom",
- "pin-project-lite",
- "regex",
- "serde_urlencoded",
- "thiserror 2.0.21",
- "tokio",
- "tower 0.4.13",
- "tower-http 0.3.5",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "aws-smithy-http-server"
-version = "0.69.1"
-dependencies = [
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-async",
+ "aws-smithy-cbor",
  "aws-smithy-eventstream",
- "aws-smithy-http 0.64.3",
- "aws-smithy-json 0.65.1",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
- "aws-smithy-xml 0.64.1",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
  "bytes",
  "criterion 0.8.2",
  "form_urlencoded",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -623,6 +550,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "serde_urlencoded",
+ "sync_wrapper",
  "thiserror 2.0.21",
  "tokio",
  "tower 0.4.13",
@@ -635,21 +563,15 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-server-metrics"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
- "aws-smithy-http-server 0.65.10",
- "aws-smithy-http-server 0.69.1",
- "aws-smithy-http-server-metrics-macro",
- "aws-smithy-legacy-http-server",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-http-server",
+ "aws-smithy-schema",
  "bytes",
  "futures",
- "http 0.2.12",
- "http 1.5.0",
- "http-body 0.4.6",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
- "hyper 0.14.32",
  "hyper 1.12.0",
  "hyper-util",
  "metrique",
@@ -666,23 +588,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "aws-smithy-http-server-metrics-macro"
-version = "0.4.1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "aws-smithy-http-server-python"
 version = "0.70.0"
 dependencies = [
- "aws-smithy-http 0.64.3",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-http",
+ "aws-smithy-json",
  "aws-smithy-legacy-http-server",
- "aws-smithy-types 1.9.4",
- "aws-smithy-xml 0.64.1",
+ "aws-smithy-types",
+ "aws-smithy-xml",
  "bytes",
  "futures",
  "futures-util",
@@ -715,20 +628,11 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-json"
-version = "0.61.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49fa1213db31ac95288d981476f78d05d9cbb0353d22cdf3472cc05bb02f6551"
+version = "0.65.2"
 dependencies = [
- "aws-smithy-types 1.9.1",
-]
-
-[[package]]
-name = "aws-smithy-json"
-version = "0.65.1"
-dependencies = [
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
  "criterion 0.8.2",
  "proptest",
  "serde_json",
@@ -738,12 +642,13 @@ dependencies = [
 name = "aws-smithy-lang"
 version = "0.1.0"
 dependencies = [
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
  "base64-simd",
  "criterion 0.8.2",
  "indexmap 2.14.2",
+ "jmespath",
  "proptest",
  "rustc-hash",
  "serde",
@@ -753,19 +658,19 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-legacy-http"
-version = "0.63.3"
+version = "0.63.5"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
- "aws-smithy-http 0.64.3",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-http",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "bytes",
  "bytes-utils",
  "futures-core",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "hyper 0.14.32",
  "percent-encoding",
@@ -779,13 +684,13 @@ dependencies = [
 name = "aws-smithy-legacy-http-server"
 version = "0.68.1"
 dependencies = [
- "aws-smithy-cbor 0.64.2",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-cbor",
+ "aws-smithy-json",
  "aws-smithy-legacy-http",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
- "aws-smithy-xml 0.64.1",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
  "bytes",
  "futures-util",
  "http 0.2.12",
@@ -810,12 +715,12 @@ dependencies = [
 name = "aws-smithy-mocks"
 version = "0.3.0"
 dependencies = [
- "aws-smithy-async 1.3.1",
+ "aws-smithy-async",
  "aws-smithy-http-client",
  "aws-smithy-runtime",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
- "http 1.5.0",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "http 1.6.0",
  "tokio",
 ]
 
@@ -824,8 +729,8 @@ name = "aws-smithy-observability"
 version = "0.3.1"
 dependencies = [
  "aws-smithy-checksums",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "serial_test",
  "tracing",
 ]
@@ -850,12 +755,12 @@ name = "aws-smithy-protocol-test"
 version = "0.64.0"
 dependencies = [
  "assert-json-diff",
- "aws-smithy-runtime-api 1.22.0",
+ "aws-smithy-runtime-api",
  "base64-simd",
  "cbor-diag",
  "ciborium",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "pretty_assertions",
  "regex-lite",
  "roxmltree",
@@ -865,33 +770,33 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-query"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
- "aws-smithy-xml 0.64.1",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
  "criterion 0.5.1",
  "urlencoding",
 ]
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.16.4"
+version = "1.17.2"
 dependencies = [
  "approx",
- "aws-smithy-async 1.3.1",
- "aws-smithy-http 0.64.3",
+ "aws-smithy-async",
+ "aws-smithy-http",
  "aws-smithy-http-client",
  "aws-smithy-observability",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
  "bytes",
  "fastrand 2.5.0",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -906,31 +811,14 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c4e85cffe9944b10d576b075432bd8f98dbc081e8681cb37d5b2d87dc27bc84"
+version = "1.23.1"
 dependencies = [
- "aws-smithy-async 1.3.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "aws-smithy-runtime-api-macros 1.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "aws-smithy-types 1.9.1",
+ "aws-smithy-async",
+ "aws-smithy-runtime-api-macros",
+ "aws-smithy-types",
  "bytes",
  "http 0.2.12",
- "http 1.5.0",
- "pin-project-lite",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "aws-smithy-runtime-api"
-version = "1.22.0"
-dependencies = [
- "aws-smithy-async 1.3.1",
- "aws-smithy-runtime-api-macros 1.2.0",
- "aws-smithy-types 1.9.4",
- "bytes",
- "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "pin-project-lite",
  "proptest",
  "tokio",
@@ -948,65 +836,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "aws-smithy-runtime-api-macros"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce237f890a2283c9b328955c3b0918d2d5bf66a1cb6ceccd36a0047246fbc6e6"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "aws-smithy-schema"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7442cb268338f0eb8278140a107c046756aa01093d8ef5e99628d34ae09c94f5"
+version = "1.3.1"
 dependencies = [
- "aws-smithy-runtime-api 1.19.2",
- "aws-smithy-types 1.9.1",
- "http 1.5.0",
-]
-
-[[package]]
-name = "aws-smithy-schema"
-version = "1.2.0"
-dependencies = [
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
- "http 1.5.0",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "http 1.6.0",
 ]
 
 [[package]]
 name = "aws-smithy-types"
-version = "1.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf183d70774ea2cfcc101ca74a8884e4c76be8b9df65cd303f6a1175c88e8f80"
-dependencies = [
- "base64-simd",
- "bytes",
- "bytes-utils",
- "futures-core",
- "http 0.2.12",
- "http 1.5.0",
- "http-body 0.4.6",
- "http-body 1.1.0",
- "http-body-util",
- "hyper 0.14.32",
- "itoa",
- "num-integer",
- "pin-project-lite",
- "ryu",
- "serde",
- "time",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "aws-smithy-types"
-version = "1.9.4"
+version = "1.10.0"
 dependencies = [
  "base64 0.13.1",
  "base64-simd",
@@ -1016,11 +856,12 @@ dependencies = [
  "criterion 0.8.2",
  "futures-core",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 0.14.32",
+ "indexmap 2.14.2",
  "itoa",
  "lazy_static",
  "pin-project-lite",
@@ -1040,8 +881,8 @@ dependencies = [
 name = "aws-smithy-types-convert"
 version = "0.62.0"
 dependencies = [
- "aws-smithy-async 1.3.1",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-async",
+ "aws-smithy-types",
  "chrono",
  "futures-core",
  "jiff",
@@ -1052,9 +893,9 @@ dependencies = [
 name = "aws-smithy-wasm"
 version = "0.2.0"
 dependencies = [
- "aws-smithy-async 1.3.1",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-async",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "http-body-util",
  "sync_wrapper",
  "wstd",
@@ -1062,21 +903,12 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-xml"
-version = "0.60.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce02add1aa3677d022f8adf81dcbe3046a95f17a1b1e8979c145cd21d3d22b3"
-dependencies = [
- "xmlparser",
-]
-
-[[package]]
-name = "aws-smithy-xml"
-version = "0.64.1"
+version = "0.64.3"
 dependencies = [
  "aws-smithy-protocol-test",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
  "base64 0.13.1",
  "criterion 0.8.2",
  "proptest",
@@ -1107,7 +939,7 @@ checksum = "4e330109825f18d3456c636be055b59f737ef880820918a78d4ca08df1f7d027"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-serde 2.1.1",
  "query_map",
@@ -1913,6 +1745,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "deunicode"
+version = "1.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abd57806937c9cc163efc8ea3910e00a62e2aeb0b8119f1793a978088f8f6b04"
+
+[[package]]
 name = "diff"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2330,7 +2168,7 @@ dependencies = [
  "fnv",
  "futures-core",
  "futures-sink",
- "http 1.5.0",
+ "http 1.6.0",
  "indexmap 2.14.2",
  "slab",
  "tokio",
@@ -2491,9 +2329,9 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -2517,7 +2355,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
 dependencies = [
  "bytes",
- "http 1.5.0",
+ "http 1.6.0",
 ]
 
 [[package]]
@@ -2528,7 +2366,7 @@ checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
 dependencies = [
  "bytes",
  "futures-core",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "pin-project-lite",
 ]
@@ -2555,7 +2393,7 @@ version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0f056c8559e3757392c8d091e796416e4649d8e49e88b8d76df6c002f05027fd"
 dependencies = [
- "http 1.5.0",
+ "http 1.6.0",
  "serde",
 ]
 
@@ -2615,7 +2453,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "h2 0.4.20",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "httparse",
  "httpdate",
@@ -2648,7 +2486,7 @@ version = "0.27.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
 dependencies = [
- "http 1.5.0",
+ "http 1.6.0",
  "hyper 1.12.0",
  "hyper-util",
  "rustls 0.23.46",
@@ -2668,7 +2506,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "httparse",
  "hyper 1.12.0",
@@ -2836,20 +2674,20 @@ dependencies = [
 name = "inlineable"
 version = "0.1.0"
 dependencies = [
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor",
  "aws-smithy-compression",
- "aws-smithy-http 0.64.3",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-http",
+ "aws-smithy-json",
  "aws-smithy-runtime",
- "aws-smithy-runtime-api 1.22.0",
- "aws-smithy-schema 1.2.0",
- "aws-smithy-types 1.9.4",
- "aws-smithy-xml 0.64.1",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
  "bytes",
  "fastrand 2.5.0",
  "futures-util",
  "http 0.2.12",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
@@ -3003,6 +2841,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmespath"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "094f2a852a5b9d2fa1a37e9295b3e65ce181b3abf1b16445467b101ca1c4c6e2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "slug",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3115,7 +2964,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -3164,7 +3013,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body-util",
  "http-serde 2.1.1",
  "hyper 1.12.0",
@@ -3200,7 +3049,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "hyper 1.12.0",
@@ -4630,7 +4479,7 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f48b9922eed6521a7f9d5b444bcc36a5df988161b67579112cc5377ca021ed78"
 dependencies = [
- "http 1.5.0",
+ "http 1.6.0",
  "hyper 1.12.0",
  "hyper-util",
  "s2n-tls",
@@ -4938,6 +4787,16 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slug"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "882a80f72ee45de3cc9a5afeb2da0331d58df69e4e7d8eeb5d3c7784ae67e724"
+dependencies = [
+ "deunicode",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "smallvec"
@@ -5431,7 +5290,7 @@ checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "pin-project-lite",
  "tokio",
@@ -6028,7 +5887,7 @@ dependencies = [
  "async-task",
  "bytes",
  "futures-lite 1.13.0",
- "http 1.5.0",
+ "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
  "itoa",

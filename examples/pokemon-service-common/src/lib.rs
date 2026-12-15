@@ -29,7 +29,12 @@ use pokemon_service_server_sdk::{
 use rand::{seq::SliceRandom, Rng};
 use tracing_subscriber::{prelude::*, EnvFilter};
 
-use crate::metrics::PokemonOperationMetrics;
+use crate::metrics::CapturePokemonMetrics;
+use crate::metrics::CheckHealthMetrics;
+use crate::metrics::GetPokemonSpeciesMetrics;
+use crate::metrics::GetServerStatisticsMetrics;
+use crate::metrics::GetStorageMetrics;
+use crate::metrics::StreamPokemonRadioMetrics;
 
 pub mod metrics;
 
@@ -159,7 +164,7 @@ impl Default for State {
 pub async fn get_pokemon_species(
     input: input::GetPokemonSpeciesInput,
     state: Extension<Arc<State>>,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<GetPokemonSpeciesMetrics>,
 ) -> Result<output::GetPokemonSpeciesOutput, error::GetPokemonSpeciesError> {
     state
         .0
@@ -168,8 +173,8 @@ pub async fn get_pokemon_species(
 
     let pokemon = state.0.pokemons_translations.get(&input.name);
 
-    metrics.get_pokemon_species_metrics.requested_pokemon_name = Some(input.name.clone());
-    metrics.get_pokemon_species_metrics.found = Some(pokemon.is_some());
+    metrics.requested_pokemon_name = Some(input.name.clone());
+    metrics.found = Some(pokemon.is_some());
 
     match pokemon.as_ref() {
         Some(pokemon) => {
@@ -213,15 +218,15 @@ pub async fn get_pokemon_species(
 pub async fn get_storage(
     input: input::GetStorageInput,
     _state: Extension<Arc<State>>,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<GetStorageMetrics>,
 ) -> Result<output::GetStorageOutput, error::GetStorageError> {
     tracing::debug!("attempting to authenticate storage user");
 
     // We currently only support Ash and he has nothing stored
     let authenticated = input.user == "ash" && input.passcode == "pikachu123";
 
-    metrics.get_storage_metrics.user = Some(input.user.clone());
-    metrics.get_storage_metrics.authenticated = Some(authenticated);
+    metrics.user = Some(input.user.clone());
+    metrics.authenticated = Some(authenticated);
 
     if !authenticated {
         tracing::debug!("authentication failed");
@@ -236,7 +241,7 @@ pub async fn get_storage(
 pub async fn get_server_statistics(
     _input: input::GetServerStatisticsInput,
     state: Extension<Arc<State>>,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<GetServerStatisticsMetrics>,
 ) -> output::GetServerStatisticsOutput {
     // Read the current calls count.
     let counter = state.0.call_count.load(std::sync::atomic::Ordering::SeqCst);
@@ -247,7 +252,7 @@ pub async fn get_server_statistics(
         })
         .unwrap_or(0);
 
-    metrics.get_server_statistics_metrics.total_calls = Some(calls_count.to_string());
+    metrics.total_calls = Some(calls_count.to_string());
 
     tracing::debug!("This instance served {} requests", counter);
     output::GetServerStatisticsOutput { calls_count }
@@ -256,12 +261,12 @@ pub async fn get_server_statistics(
 /// Attempts to capture a Pokémon.
 pub async fn capture_pokemon(
     mut input: input::CapturePokemonInput,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<CapturePokemonMetrics>,
 ) -> Result<output::CapturePokemonOutput, error::CapturePokemonError> {
     let is_supported_region = input.region == "Kanto";
 
-    metrics.capture_pokemon_metrics.requested_region = Some(input.region.clone());
-    metrics.capture_pokemon_metrics.supported_region = Some(is_supported_region);
+    metrics.requested_region = Some(input.region.clone());
+    metrics.supported_region = Some(is_supported_region);
 
     if !is_supported_region {
         return Err(error::CapturePokemonError::UnsupportedRegionError(
@@ -339,9 +344,9 @@ pub async fn do_nothing(_input: input::DoNothingInput) -> output::DoNothingOutpu
 /// Operation used to show the service is running.
 pub async fn check_health(
     _input: input::CheckHealthInput,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<CheckHealthMetrics>,
 ) -> output::CheckHealthOutput {
-    metrics.check_health_metrics.health_check_count = Some(1);
+    metrics.health_check_count = Some(1);
 
     output::CheckHealthOutput {}
 }
@@ -354,7 +359,7 @@ const RADIO_STREAMS: [&str; 2] = [
 /// Streams a random Pokémon song.
 pub async fn stream_pokemon_radio(
     _input: input::StreamPokemonRadioInput,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<StreamPokemonRadioMetrics>,
 ) -> output::StreamPokemonRadioOutput {
     let radio_stream_url = RADIO_STREAMS
         .choose(&mut rand::thread_rng())
@@ -362,7 +367,7 @@ pub async fn stream_pokemon_radio(
         .parse::<Uri>()
         .expect("Invalid url in `RADIO_STREAMS`");
 
-    metrics.stream_pokemon_radio_metrics.stream_url = Some(radio_stream_url.to_string());
+    metrics.stream_url = Some(radio_stream_url.to_string());
 
     let connector = Connector::builder()
         .tls_provider(tls::Provider::Rustls(

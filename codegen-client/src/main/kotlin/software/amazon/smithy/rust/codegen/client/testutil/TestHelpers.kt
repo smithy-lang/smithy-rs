@@ -61,6 +61,29 @@ val TestClientRustSymbolProviderConfig =
         moduleProvider = ClientModuleProvider,
     )
 
+/**
+ * A decorator that answers [requiresSchemaSerde] and [requiresLegacySerde] to the hooks of the same names and
+ * retains [traits] in the generated schemas, for tests of how those answers are combined and applied.
+ */
+fun testSchemaSerdeDecorator(
+    name: String,
+    requiresSchemaSerde: Boolean = false,
+    requiresLegacySerde: Boolean = false,
+    traits: Set<ShapeId> = emptySet(),
+): ClientCodegenDecorator =
+    object : ClientCodegenDecorator {
+        override val name: String = name
+        override val order: Byte = 0
+
+        override fun classpathDiscoverable(): Boolean = false
+
+        override fun requiresSchemaSerde(codegenContext: ClientCodegenContext): Boolean = requiresSchemaSerde
+
+        override fun requiresLegacySerde(codegenContext: ClientCodegenContext): Boolean = requiresLegacySerde
+
+        override fun schemaTraits(codegenContext: ClientCodegenContext): Set<ShapeId> = traits
+    }
+
 private class ClientTestCodegenDecorator : ClientCodegenDecorator {
     override val name = "test"
     override val order: Byte = 0

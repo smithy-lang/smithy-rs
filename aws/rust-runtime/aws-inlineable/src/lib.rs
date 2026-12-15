@@ -43,6 +43,12 @@ pub mod apigateway_interceptors;
 /// Support types required for adding presigning to an operation in a generated service.
 pub mod presigning;
 
+/// Marks a request as presigned, so other interceptors can recognize one.
+///
+/// Separate from `presigning` so that the checksum interceptors, which only need the marker, do
+/// not pull in that module's optional `http` 0.2.x dependency.
+pub mod presigning_marker;
+
 /// Presigning interceptors
 pub mod presigning_interceptors;
 
