@@ -333,7 +333,8 @@ class HttpBindingGenerator(
             "receiver" to
                 writable {
                     if (codegenTarget == CodegenTarget.SERVER) {
-                        rust("${outputT.rustType().qualifiedName()}::new(unmarshaller, body)")
+                        // Services must enforce the event stream message size limits, and clients must not.
+                        rust("${outputT.rustType().qualifiedName()}::new_with_size_limits(unmarshaller, body)")
                     } else {
                         rustTemplate(
                             "#{EventReceiver}::new(#{Receiver}::new(unmarshaller, body))",
