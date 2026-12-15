@@ -40,6 +40,7 @@ internal fun RuntimeConfig.awsInlineableHttpRequestChecksum() =
     RuntimeType.forInlineDependency(
         InlineAwsDependency.forRustFile(
             "http_request_checksum", visibility = Visibility.PUBCRATE,
+            AwsRuntimeType.presigningMarkerDependency,
             CargoDependency.Bytes,
             CargoDependency.Http1x,
             CargoDependency.HttpBody1x,
@@ -269,7 +270,7 @@ class HttpRequestChecksumCustomization(
                                             codegenContext.model,
                                         ),
                                     ),
-                                "PresigningMarker" to AwsRuntimeType.presigning().resolve("PresigningMarker"),
+                                "PresigningMarker" to AwsRuntimeType.presigningMarker().resolve("PresigningMarker"),
                             )
                         }
                     }

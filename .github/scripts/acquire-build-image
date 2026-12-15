@@ -95,6 +95,35 @@ def output_contains_any(stdout, stderr, messages):
             return True
     return False
 
+# Returns whether `stderr` reports that an image to pull was not found, in the form used by the
+# Docker on ubuntu-26.04 GitHub Actions runners:
+#   Error response from daemon: failed to resolve reference "<image>": <image>: not found
+def is_unresolved_reference(stderr):
+    return any(
+        "failed to resolve reference" in line and line.rstrip().endswith(": not found")
+        for line in stderr.splitlines()
+    )
+
+
+# Classifies the result of `docker pull` from its exit status and output.
+def classify_docker_pull(status, stdout, stderr):
+    not_found_messages = ["not found: manifest unknown"]
+    throttle_messages = ["toomanyrequests:"]
+    retryable_messages = ["net/http: TLS handshake timeout"]
+    unauthenticated_messages = ["no basic auth credentials"]
+    if status == 0:
+        return DockerPullResult.SUCCESS
+    if output_contains_any(stdout, stderr, throttle_messages):
+        return DockerPullResult.ERROR_THROTTLED
+    elif output_contains_any(stdout, stderr, not_found_messages) or is_unresolved_reference(stderr):
+        return DockerPullResult.NOT_FOUND
+    elif output_contains_any(stdout, stderr, retryable_messages):
+        return DockerPullResult.RETRYABLE_ERROR
+    elif output_contains_any(stdout, stderr, unauthenticated_messages):
+        return DockerPullResult.UNAUTHENTICATED
+    return DockerPullResult.UNKNOWN_ERROR
+
+
 # Mockable shell commands
 class Shell:
     # Returns the platform that this script is running on
@@ -122,23 +151,9 @@ class Shell:
         print(stderr)
         print("-------------------")
 
-        not_found_messages = ["not found: manifest unknown"]
-        throttle_messages = ["toomanyrequests:"]
-        retryable_messages = ["net/http: TLS handshake timeout"]
-        unauthenticated_messages = ["no basic auth credentials"]
-        if status == 0:
-            return DockerPullResult.SUCCESS
-
-        print(f"{oci_exe()} pull status: {status}")
-        if output_contains_any(stdout, stderr, throttle_messages):
-            return DockerPullResult.ERROR_THROTTLED
-        elif output_contains_any(stdout, stderr, not_found_messages):
-            return DockerPullResult.NOT_FOUND
-        elif output_contains_any(stdout, stderr, retryable_messages):
-            return DockerPullResult.RETRYABLE_ERROR
-        elif output_contains_any(stdout, stderr, unauthenticated_messages):
-            return DockerPullResult.UNAUTHENTICATED
-        return DockerPullResult.UNKNOWN_ERROR
+        if status != 0:
+            print(f"{oci_exe()} pull status: {status}")
+        return classify_docker_pull(status, stdout, stderr)
 
     # Builds the base image with the Dockerfile in `path` and tags with with `image_tag`
     def docker_build_base_image(self, image_tag, path):
@@ -577,6 +592,29 @@ class SelfTest(unittest.TestCase):
             call(LOCAL_BASE_IMAGE_NAME, "someimagetag", LOCAL_BASE_IMAGE_NAME, LOCAL_TAG)
         ])
         shell.docker_build_build_image.assert_called_with("123", "/tmp/test/tools-path/ci-build")
+
+    def test_classify_docker_pull(self):
+        image = f"{REMOTE_BASE_IMAGE_NAME}:ci-someimagetag"
+        cases = [
+            ((0, "", ""), DockerPullResult.SUCCESS),
+            # The message this script has always recognized
+            ((1, "", f"Error response from daemon: manifest for {image} not found: manifest unknown: "
+                     "Requested image not found"), DockerPullResult.NOT_FOUND),
+            # Docker on ubuntu-26.04 GitHub Actions runners
+            ((1, "", f"Error response from daemon: failed to resolve reference \"{image}\": {image}: not found"),
+             DockerPullResult.NOT_FOUND),
+            ((1, "", "toomanyrequests: Rate exceeded"), DockerPullResult.ERROR_THROTTLED),
+            ((1, "", "Get \"https://example\": net/http: TLS handshake timeout"), DockerPullResult.RETRYABLE_ERROR),
+            ((1, "", "no basic auth credentials"), DockerPullResult.UNAUTHENTICATED),
+            # A reference that fails to resolve for another reason is not a missing image
+            ((1, "", f"Error response from daemon: failed to resolve reference \"{image}\": "
+                     "unexpected status from HEAD request: 500 Internal Server Error"),
+             DockerPullResult.UNKNOWN_ERROR),
+            ((1, "", "something else went wrong"), DockerPullResult.UNKNOWN_ERROR),
+        ]
+        for (args, expected) in cases:
+            with self.subTest(stderr=args[2]):
+                self.assertEqual(expected, classify_docker_pull(*args))
 
 
 def main():

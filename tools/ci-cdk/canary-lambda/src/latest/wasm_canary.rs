@@ -55,7 +55,7 @@ pub async fn wasm_canary() -> anyhow::Result<()> {
 
     // wasmtime-wasi-http builds its TLS config from rustls's process-default crypto provider,
     // and the canary enables both `ring` and `aws-lc-rs`, so rustls can't pick one on its own.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Create a Wasmtime Engine configured to run Components
     let engine = Engine::new(wasmtime::Config::new().wasm_component_model(true))?;

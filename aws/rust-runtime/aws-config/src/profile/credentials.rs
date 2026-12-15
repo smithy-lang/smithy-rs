@@ -143,19 +143,18 @@ pub(crate) mod repr;
 ///
 /// ### Credentials from a credential daemon
 ///
-/// A profile in the shared config file can get its credentials from a local credential daemon,
-/// over a Unix domain socket. See [`credential_daemon`](crate::credential_daemon) for how the
-/// socket is found.
+/// A profile can get its credentials from a local credential daemon, over a Unix domain socket.
+/// See [`credential_daemon`](crate::credential_daemon) for how the socket is found.
 ///
 /// ```ini
 /// [profile dev]
 /// credential_daemon = dev
 /// ```
 ///
-/// `credential_daemon` is only read from the config file, not from the credentials file. A
-/// profile that sets it gets its credentials only from the credential daemon, ahead of every
-/// other setting of the profile, and never falls back to another source. It can not also set
-/// `role_arn` or `web_identity_token_file`: to assume a role, use a separate profile with
+/// `credential_daemon` is read like the other profile keys, from the config file or the
+/// credentials file. A profile that sets it gets its credentials only from the credential daemon,
+/// ahead of every other setting of the profile, and never falls back to another source. It can not
+/// also set `role_arn` or `web_identity_token_file`: to assume a role, use a separate profile with
 /// `source_profile` set to the credential daemon profile. When the profile also sets
 /// `sso_session` (or `sso_start_url`) with `sso_account_id` and `sso_role_name`, the account ID
 /// and role name are sent to the credential daemon. The provider needs the `credential-daemon`
@@ -676,6 +675,11 @@ mod test {
     make_test!(assume_role_override_service_env_url);
     make_test!(assume_role_override_global_profile_url);
     make_test!(assume_role_override_service_profile_url);
+    // Regression tests for https://github.com/awslabs/aws-sdk-rust/issues/1482
+    make_test!(assume_role_empty_global_env_url);
+    make_test!(assume_role_empty_service_env_url);
+    make_test!(assume_role_empty_global_profile_url);
+    make_test!(assume_role_empty_service_profile_url);
 
     /// Regression test for https://github.com/smithy-lang/smithy-rs/issues/4614:
     /// when building `ProfileFileCredentialsProvider` directly via its builder (bypassing
@@ -1157,11 +1161,46 @@ mod credential_daemon_tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
-    // The reproducer scenario: a config file profile with `credential_daemon`, and
+    // The reproducer scenario: a profile with `credential_daemon`, and
     // `AWS_CREDENTIAL_DAEMON_SOCKET` pointing at a fake credential daemon.
     #[tokio::test]
     async fn credential_daemon_profile_loads_from_credential_daemon() {
-        let dir = std::env::temp_dir().join(format!("cd-profile-{}", std::process::id()));
+        load_from_credential_daemon(
+            "config",
+            Some("[profile dev]\ncredential_daemon = dev\n"),
+            None,
+        )
+        .await;
+    }
+
+    // daemon-credential-in-credentials-file
+    #[tokio::test]
+    async fn credential_daemon_is_read_from_the_credentials_file() {
+        load_from_credential_daemon(
+            "credentials",
+            Some("[profile dev]\nregion = us-east-1\n"),
+            Some("[dev]\ncredential_daemon = dev\n"),
+        )
+        .await;
+    }
+
+    // daemon-credential-in-both-files
+    #[tokio::test]
+    async fn credential_daemon_in_both_files() {
+        load_from_credential_daemon(
+            "both",
+            Some("[profile dev]\ncredential_daemon = dev\n"),
+            Some("[dev]\ncredential_daemon = dev\n"),
+        )
+        .await;
+    }
+
+    async fn load_from_credential_daemon(
+        name: &str,
+        config: Option<&str>,
+        credentials: Option<&str>,
+    ) {
+        let dir = std::env::temp_dir().join(format!("cd-profile-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("daemon.sock");
@@ -1188,15 +1227,17 @@ mod credential_daemon_tests {
             )]))
             .with_http_client(no_traffic_client());
         #[allow(deprecated)]
-        let profile_files = EnvConfigFiles::builder()
-            .with_contents(
-                EnvConfigFileKind::Config,
-                "[profile dev]\ncredential_daemon = dev\n",
-            )
-            .build();
+        let mut profile_files = EnvConfigFiles::builder();
+        if let Some(config) = config {
+            profile_files = profile_files.with_contents(EnvConfigFileKind::Config, config);
+        }
+        if let Some(credentials) = credentials {
+            profile_files =
+                profile_files.with_contents(EnvConfigFileKind::Credentials, credentials);
+        }
         let provider = Builder::default()
             .configure(&provider_config)
-            .profile_files(profile_files)
+            .profile_files(profile_files.build())
             .profile_name("dev")
             .build();
         let creds = tokio::time::timeout(Duration::from_secs(10), provider.provide_credentials())
@@ -1228,7 +1269,8 @@ mod credential_daemon_tests {
             .build()
     }
 
-    /// Every call gives a `ProviderError` with a credential daemon error of `code` in its source chain
+    /// Every call gives a non-recoverable error with a credential daemon error of `code` in its
+    /// source chain
     async fn assert_fails_closed(
         provider: &super::ProfileFileCredentialsProvider,
         code: crate::credential_daemon::CredentialDaemonErrorCode,
@@ -1241,16 +1283,21 @@ mod credential_daemon_tests {
                 .provide_credentials()
                 .await
                 .expect_err("should fail");
-            assert!(matches!(err, CredentialsError::ProviderError(_)), "{err:?}");
             let mut source: Option<&(dyn Error + 'static)> = Some(&err);
             let mut found = None;
+            let mut non_recoverable = false;
             while let Some(e) = source {
+                // the profile provider wraps the error of its base provider
+                non_recoverable |= e
+                    .downcast_ref::<CredentialsError>()
+                    .is_some_and(CredentialsError::is_non_recoverable);
                 if let Some(daemon_error) = e.downcast_ref::<CredentialDaemonError>() {
                     found = Some(daemon_error.code());
                     break;
                 }
                 source = e.source();
             }
+            assert!(non_recoverable, "{err:?}");
             assert_eq!(Some(code), found, "{err:?}");
         }
     }
@@ -1377,6 +1424,129 @@ mod credential_daemon_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn sts_client(
+        provider: super::ProfileFileCredentialsProvider,
+        http_client: aws_smithy_http_client::test_util::CaptureRequestHandler,
+    ) -> aws_sdk_sts::Client {
+        use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
+        let config = aws_sdk_sts::Config::builder()
+            .behavior_version(crate::BehaviorVersion::latest())
+            .region(aws_types::region::Region::new("us-east-1"))
+            .credentials_provider(provider)
+            .http_client(http_client)
+            .sleep_impl(SharedAsyncSleep::new(TokioSleep::new()))
+            .build();
+        aws_sdk_sts::Client::from_conf(config)
+    }
+
+    // Case `not-running` through a client call with no other provider: the call fails with the
+    // provider's error and no request is sent.
+    #[tokio::test]
+    async fn not_running_client_call_sends_no_request() {
+        use aws_smithy_http_client::test_util::capture_request;
+        use aws_smithy_types::error::display::DisplayErrorContext;
+        let dir = std::env::temp_dir().join(format!("cd-profile-nr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home/.aws")).unwrap();
+        // `$HOME/.aws/credential-daemon.sock` links to a socket nothing listens on
+        let stale = dir.join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        let link = dir.join("home/.aws/credential-daemon.sock");
+        std::os::unix::fs::symlink(&stale, &link).unwrap();
+
+        let provider_config = ProviderConfig::empty()
+            .with_env(Env::from_slice(&[(
+                "HOME",
+                dir.join("home").to_str().unwrap(),
+            )]))
+            .with_http_client(no_traffic_client());
+        #[allow(deprecated)]
+        let profile_files = EnvConfigFiles::builder()
+            .with_contents(
+                EnvConfigFileKind::Config,
+                "[profile dev]\ncredential_daemon = dev\n",
+            )
+            .build();
+        let provider = Builder::default()
+            .configure(&provider_config)
+            .profile_files(profile_files)
+            .profile_name("dev")
+            .build();
+        let (http_client, request) = capture_request(None);
+        let err = sts_client(provider, http_client)
+            .get_caller_identity()
+            .send()
+            .await
+            .expect_err("should fail");
+        let message = format!("{}", DisplayErrorContext(&err));
+        assert!(message.contains("NOT_RUNNING"), "{message}");
+        assert!(message.contains("Start the credential daemon"), "{message}");
+        assert!(
+            message.contains(&format!("`{}`", link.display())),
+            "{message}"
+        );
+        request.expect_no_request();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Case `feature-ids`: the signed request carries the credential daemon feature ID.
+    #[tokio::test]
+    async fn feature_id_on_signed_request() {
+        use aws_smithy_http_client::test_util::capture_request;
+        use aws_smithy_types::body::SdkBody;
+        let dir = std::env::temp_dir().join(format!("cd-profile-fid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("daemon.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let expires = DateTime::from(SystemTime::now() + Duration::from_secs(900))
+            .fmt(Format::DateTime)
+            .unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            let reply = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"credential\":\"dev\",\"expires_at\":\"{expires}\",\"material\":{{\"type\":\"session_credentials\",\"access_key_id\":\"ASIADAEMON\",\"secret_access_key\":\"secret\",\"session_token\":\"token\"}}}}}}\n"
+            );
+            write.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let provider = daemon_provider(
+            "[profile dev]\ncredential_daemon = dev\n",
+            socket.to_str().unwrap(),
+        );
+        let (http_client, request) = capture_request(Some(
+            http::Response::builder()
+                .status(200)
+                .body(SdkBody::from(
+                    r#"<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/x</Arn><UserId>X</UserId><Account>123456789012</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></GetCallerIdentityResponse>"#,
+                ))
+                .unwrap(),
+        ));
+        sts_client(provider, http_client)
+            .get_caller_identity()
+            .send()
+            .await
+            .expect("success");
+        let request = request.expect_request();
+        assert!(
+            request
+                .headers()
+                .get("authorization")
+                .unwrap()
+                .contains("ASIADAEMON"),
+            "signed with the daemon's credentials"
+        );
+        let user_agent = request.headers().get("x-amz-user-agent").unwrap();
+        let metrics = user_agent
+            .split(' ')
+            .find_map(|part| part.strip_prefix("m/"))
+            .unwrap_or_default();
+        assert!(metrics.split(',').any(|id| id == "Aq"), "{user_agent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(all(test, not(all(unix, feature = "credential-daemon"))))]
@@ -1385,6 +1555,7 @@ mod credential_daemon_unsupported_tests {
     use crate::profile::credentials::Builder;
     use crate::provider_config::ProviderConfig;
     use crate::test_case::no_traffic_client;
+    use aws_credential_types::provider::error::CredentialsError;
     use aws_credential_types::provider::ProvideCredentials;
     #[allow(deprecated)]
     use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
@@ -1416,13 +1587,19 @@ mod credential_daemon_unsupported_tests {
                 .expect_err("should fail");
             let mut source: Option<&(dyn Error + 'static)> = Some(&err);
             let mut found = None;
+            let mut non_recoverable = false;
             while let Some(e) = source {
+                // the profile provider wraps the error of its base provider
+                non_recoverable |= e
+                    .downcast_ref::<CredentialsError>()
+                    .is_some_and(CredentialsError::is_non_recoverable);
                 if let Some(daemon_error) = e.downcast_ref::<CredentialDaemonError>() {
                     found = Some(daemon_error.code());
                     break;
                 }
                 source = e.source();
             }
+            assert!(non_recoverable, "{err:?}");
             assert_eq!(
                 Some(CredentialDaemonErrorCode::UnsupportedPlatform),
                 found,

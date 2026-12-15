@@ -250,6 +250,10 @@ mod test {
     make_test!(profile_name);
 
     async fn token_error(config: &str) -> String {
+        token_error_with_credentials(config, None).await
+    }
+
+    async fn token_error_with_credentials(config: &str, credentials: Option<&str>) -> String {
         use crate::provider_config::ProviderConfig;
         #[allow(deprecated)]
         use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
@@ -257,9 +261,13 @@ mod test {
         use aws_types::os_shim_internal::Env;
 
         #[allow(deprecated)]
-        let profile_files = EnvConfigFiles::builder()
-            .with_contents(EnvConfigFileKind::Config, config)
-            .build();
+        let mut profile_files =
+            EnvConfigFiles::builder().with_contents(EnvConfigFileKind::Config, config);
+        if let Some(credentials) = credentials {
+            profile_files =
+                profile_files.with_contents(EnvConfigFileKind::Credentials, credentials);
+        }
+        let profile_files = profile_files.build();
         let provider = super::ProfileFileTokenProvider::builder()
             .configure(&ProviderConfig::empty().with_env(Env::from_slice(&[])))
             .profile_files(profile_files)
@@ -274,6 +282,21 @@ mod test {
         let err = token_error(
             "[profile dev]\ncredential_daemon = dev\nsso_session = s\nsso_account_id = 0123\nsso_role_name = role\n\
              [sso-session s]\nsso_region = us-east-1\nsso_start_url = https://example.com/start\n",
+        )
+        .await;
+        assert!(
+            err.contains("profile `dev` uses `credential_daemon`, so its SSO session lives in the credential daemon"),
+            "{err}"
+        );
+    }
+
+    // `credential_daemon` in the credentials file counts too
+    #[tokio::test]
+    async fn credential_daemon_in_credentials_file_hides_the_sso_session() {
+        let err = token_error_with_credentials(
+            "[profile dev]\nsso_session = s\nsso_account_id = 0123\nsso_role_name = role\n\
+             [sso-session s]\nsso_region = us-east-1\nsso_start_url = https://example.com/start\n",
+            Some("[dev]\ncredential_daemon = dev\n"),
         )
         .await;
         assert!(

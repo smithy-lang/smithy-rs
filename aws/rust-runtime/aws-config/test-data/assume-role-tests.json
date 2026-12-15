@@ -1154,5 +1154,90 @@
         }
       ]
     }
+  },
+  {
+    "docs": "credential daemon: source_profile without role_arn is ignored",
+    "input": {
+      "profiles": {
+        "A": {
+          "credential_daemon": "dev",
+          "source_profile": "B"
+        },
+        "B": {
+          "aws_access_key_id": "abc123",
+          "aws_secret_access_key": "def456"
+        }
+      },
+      "selected_profile": "A"
+    },
+    "output": {
+      "ProfileChain": [
+        {
+          "CredentialDaemon": {
+            "credential": "dev"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "docs": "credential daemon: credential_source without role_arn is ignored",
+    "input": {
+      "profiles": {
+        "A": {
+          "credential_daemon": "dev",
+          "credential_source": "Ec2InstanceMetadata"
+        }
+      },
+      "selected_profile": "A"
+    },
+    "output": {
+      "ProfileChain": [
+        {
+          "CredentialDaemon": {
+            "credential": "dev"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "docs": "credential daemon: SSO session without account and role, with role_arn, resolves as if credential_daemon were absent",
+    "input": {
+      "profiles": {
+        "A": {
+          "credential_daemon": "dev",
+          "sso_session": "foo",
+          "role_arn": "arn:aws:iam::123456789:role/RoleA",
+          "source_profile": "B"
+        },
+        "B": {
+          "aws_access_key_id": "abc123",
+          "aws_secret_access_key": "def456"
+        }
+      },
+      "selected_profile": "A",
+      "sso_sessions": {
+        "foo": {
+          "sso_region": "us-east-7",
+          "sso_start_url": "https://foo.bar"
+        }
+      }
+    },
+    "output": {
+      "ProfileChain": [
+        {
+          "AccessKey": {
+            "access_key_id": "abc123",
+            "secret_access_key": "def456"
+          }
+        },
+        {
+          "AssumeRole": {
+            "role_arn": "arn:aws:iam::123456789:role/RoleA"
+          }
+        }
+      ]
+    }
   }
 ]

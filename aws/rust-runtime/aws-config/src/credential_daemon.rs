@@ -9,8 +9,8 @@
 //! Unix domain socket. The SDK sends one JSON-RPC 2.0 `credential/get` request per fetch, on a
 //! connection of its own, and reads one newline-terminated reply.
 //!
-//! This provider is part of the profile credentials provider. A profile in the shared config
-//! file selects it with the `credential_daemon` key:
+//! This provider is part of the profile credentials provider. A profile selects it with the
+//! `credential_daemon` key, in the shared config file or the shared credentials file:
 //!
 //! ```ini
 //! [profile dev]
@@ -35,6 +35,12 @@
 //! The provider needs the `credential-daemon` cargo feature and a Unix platform. Without them,
 //! a profile that sets `credential_daemon` fails with
 //! [`CredentialDaemonErrorCode::UnsupportedPlatform`].
+//!
+//! From behavior version `v2026_12_14`, the default identity cache refreshes these credentials as
+//! it refreshes those of the other built-in providers. `REAUTH_REQUIRED`, `CREDENTIAL_NOT_FOUND`, `UNSUPPORTED_MATERIAL`,
+//! `INVALID_CONFIG` and `UNSUPPORTED_PLATFORM` are non-recoverable errors: the cache returns them
+//! at once. Every other error is recoverable: the cache keeps serving the credentials it holds,
+//! and tries again after a backoff.
 
 use aws_credential_types::provider::{self, error::CredentialsError, future, ProvideCredentials};
 use std::error::Error;
@@ -86,12 +92,16 @@ impl CredentialDaemonErrorCode {
         }
     }
 
-    /// True if retrying a fetch that failed with this code may succeed.
-    #[allow(dead_code)] // unused without the `credential-daemon` feature
-    pub(crate) fn is_recoverable(&self) -> bool {
+    /// True if retrying a fetch that failed with this code can't succeed until the user acts,
+    /// for example by signing in again or updating the SDK.
+    pub(crate) fn is_non_recoverable(&self) -> bool {
         matches!(
             self,
-            Self::NotRunning | Self::RequestRejected | Self::ProtocolError
+            Self::ReauthRequired
+                | Self::CredentialNotFound
+                | Self::UnsupportedMaterial
+                | Self::InvalidConfig
+                | Self::UnsupportedPlatform
         )
     }
 }
@@ -154,6 +164,18 @@ impl fmt::Display for CredentialDaemonError {
 
 impl Error for CredentialDaemonError {}
 
+impl CredentialDaemonError {
+    /// A non-recoverable code becomes [`CredentialsError::NonRecoverable`], so the identity cache
+    /// returns it at once. Every other code becomes [`CredentialsError::ProviderError`].
+    pub(crate) fn into_credentials_error(self) -> CredentialsError {
+        if self.code.is_non_recoverable() {
+            CredentialsError::non_recoverable(self)
+        } else {
+            CredentialsError::provider_error(self)
+        }
+    }
+}
+
 /// True if `name` is a valid credential daemon credential name.
 ///
 /// A name is 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and does not start
@@ -190,7 +212,7 @@ impl ProvideCredentials for FailClosedProvider {
     where
         Self: 'a,
     {
-        let result: provider::Result = Err(CredentialsError::provider_error(self.0.clone()));
+        let result: provider::Result = Err(self.0.clone().into_credentials_error());
         future::ProvideCredentials::ready(result)
     }
 }
@@ -204,10 +226,8 @@ mod provider_impl {
     use crate::provider_config::ProviderConfig;
     use aws_credential_types::attributes::AccountId;
     use aws_credential_types::credential_feature::AwsCredentialFeature;
-    use aws_credential_types::provider::{
-        self, error::CredentialsError, future, ProvideCredentials,
-    };
-    use aws_credential_types::Credentials;
+    use aws_credential_types::provider::{self, future, ProvideCredentials};
+    use aws_credential_types::{Credentials, StaticStabilityEligible};
     use aws_smithy_async::future::timeout::Timeout;
     use aws_smithy_async::rt::sleep::{AsyncSleep, TokioSleep};
     use aws_smithy_json::deserialize::token::{skip_to_end, skip_value};
@@ -225,6 +245,9 @@ mod provider_impl {
     pub(super) const SOCKET_ENV_VAR: &str = "AWS_CREDENTIAL_DAEMON_SOCKET";
     /// Location 3, relative to `HOME`.
     const HOME_SOCKET: &str = ".aws/credential-daemon.sock";
+    /// What to do about a NOT_RUNNING error from the location that was found.
+    const START_HINT: &str =
+        "Start the credential daemon, or check that its socket is at that path.";
 
     /// Longest reply line, in bytes, not counting the newline.
     pub(super) const MAX_REPLY_BYTES: usize = 64_000;
@@ -255,7 +278,9 @@ mod provider_impl {
         }
 
         async fn credentials(&self) -> provider::Result {
-            self.fetch().await.map_err(CredentialsError::provider_error)
+            self.fetch()
+                .await
+                .map_err(CredentialDaemonError::into_credentials_error)
         }
 
         async fn fetch(&self) -> Result<Credentials, CredentialDaemonError> {
@@ -449,6 +474,11 @@ mod provider_impl {
         CredentialDaemonError::new(Code::NotRunning, message)
     }
 
+    /// The NOT_RUNNING error for a failed connection or a timeout.
+    fn connection_error(message: String) -> CredentialDaemonError {
+        not_running(format!("{message} {START_HINT}"))
+    }
+
     fn protocol_error(reason: &str) -> CredentialDaemonError {
         CredentialDaemonError::new(
             Code::ProtocolError,
@@ -471,7 +501,7 @@ mod provider_impl {
         };
         match Timeout::new(inner, TokioSleep::new().sleep(call_timeout)).await {
             Ok(result) => result,
-            Err(_timed_out) => Err(not_running(format!(
+            Err(_timed_out) => Err(connection_error(format!(
                 "the credential daemon at `{}` did not reply within {call_timeout:?} (call timeout).",
                 path.display()
             ))),
@@ -485,12 +515,12 @@ mod provider_impl {
     ) -> Result<T, CredentialDaemonError> {
         match Timeout::new(connect, TokioSleep::new().sleep(connect_timeout)).await {
             Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(err)) => Err(not_running(format!(
+            Ok(Err(err)) => Err(connection_error(format!(
                 "could not connect to the credential daemon at `{}` ({}).",
                 path.display(),
                 err.kind()
             ))),
-            Err(_timed_out) => Err(not_running(format!(
+            Err(_timed_out) => Err(connection_error(format!(
                 "could not connect to the credential daemon at `{}` within {connect_timeout:?} (connect timeout).",
                 path.display()
             ))),
@@ -503,7 +533,7 @@ mod provider_impl {
         request: &[u8],
     ) -> Result<Vec<u8>, CredentialDaemonError> {
         let io_error = |err: io::Error| {
-            not_running(format!(
+            connection_error(format!(
                 "the connection to the credential daemon at `{}` failed ({}).",
                 path.display(),
                 err.kind()
@@ -796,8 +826,11 @@ mod provider_impl {
             Some("CREDENTIAL_NOT_FOUND") => Code::CredentialNotFound,
             _ => Code::RequestRejected,
         };
-        let mut message =
-            format!("the credential daemon could not provide credential `{credential}`");
+        let mut message = if code == Code::CredentialNotFound {
+            format!("the credential daemon has no credential `{credential}` for this user")
+        } else {
+            format!("the credential daemon could not provide credential `{credential}`")
+        };
         if code == Code::RequestRejected {
             if let Some(daemon_code) = error
                 .code
@@ -815,6 +848,9 @@ mod provider_impl {
             message.push_str(&sanitize(&daemon_message));
         }
         message.push('.');
+        if matches!(code, Code::ReauthRequired | Code::CredentialNotFound) {
+            message.push_str(" Sign in again.");
+        }
         CredentialDaemonError::new(code, message)
     }
 
@@ -824,6 +860,7 @@ mod provider_impl {
             .ok_or_else(|| protocol_error("missing `result.material`"))?;
         let kind = material
             .kind
+            .filter(|value| !value.is_empty())
             .ok_or_else(|| protocol_error("missing `result.material.type`"))?;
         if kind != SESSION_CREDENTIALS {
             return Err(CredentialDaemonError::new(
@@ -866,6 +903,11 @@ mod provider_impl {
         credentials
             .get_property_mut_or_default::<Vec<AwsCredentialFeature>>()
             .push(AwsCredentialFeature::CredentialDaemon);
+        // The identity cache gives these credentials static stability, as it does for the other
+        // built-in providers. The provider keeps no copy of its own, so after a service rejects
+        // them the next refresh calls the credential daemon, and the cache needs no invalidation
+        // hook.
+        credentials.set_property(StaticStabilityEligible::default());
         Ok(credentials)
     }
 }
@@ -891,10 +933,12 @@ mod test {
     }
 
     #[test]
-    fn recoverable_codes() {
+    fn non_recoverable_codes() {
         use CredentialDaemonErrorCode::*;
         for code in [NotRunning, RequestRejected, ProtocolError] {
-            assert!(code.is_recoverable(), "{code}");
+            assert!(!code.is_non_recoverable(), "{code}");
+            let err = super::CredentialDaemonError::new(code, "m").into_credentials_error();
+            assert!(!err.is_non_recoverable(), "{code}");
         }
         for code in [
             ReauthRequired,
@@ -903,7 +947,9 @@ mod test {
             InvalidConfig,
             UnsupportedPlatform,
         ] {
-            assert!(!code.is_recoverable(), "{code}");
+            assert!(code.is_non_recoverable(), "{code}");
+            let err = super::CredentialDaemonError::new(code, "m").into_credentials_error();
+            assert!(err.is_non_recoverable(), "{code}");
         }
     }
 
@@ -932,13 +978,13 @@ mod provider_test {
     use aws_credential_types::provider::error::CredentialsError;
     use aws_credential_types::provider::ProvideCredentials;
     use aws_credential_types::provider::SharedCredentialsProvider;
-    use aws_credential_types::Credentials;
+    use aws_credential_types::{Credentials, StaticStabilityEligible};
+    use aws_runtime::static_stability::StaticStabilityCache;
     use aws_smithy_async::rt::sleep::TokioSleep;
     use aws_smithy_async::test_util::ManualTimeSource;
-    use aws_smithy_runtime::client::identity::IdentityCache;
     use aws_smithy_runtime_api::box_error::BoxError;
     use aws_smithy_runtime_api::client::identity::{
-        ResolveCachedIdentity, SharedIdentityCache, SharedIdentityResolver,
+        Identity, ResolveCachedIdentity, SharedIdentityCache, SharedIdentityResolver,
     };
     use aws_smithy_runtime_api::client::runtime_components::{
         RuntimeComponents, RuntimeComponentsBuilder,
@@ -954,6 +1000,10 @@ mod provider_test {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
+
+    /// What every NOT_RUNNING error from a dial says
+    const START_HINT: &str =
+        "Start the credential daemon, or check that its socket is at that path.";
 
     /// A temporary directory, removed on drop
     struct TempDir(PathBuf);
@@ -1183,6 +1233,31 @@ mod provider_test {
         );
     }
 
+    // Case `reauth-required-sso`
+    #[tokio::test]
+    async fn reauth_required_sso() {
+        let daemon = FakeDaemon::start(vec![reply_line(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"daemon error","data":{"code":"REAUTH_REQUIRED"}}}"#,
+        )]);
+        let err = CredentialDaemonProvider::builder()
+            .configure(&ProviderConfig::empty().with_env(daemon.env()))
+            .credential("corp")
+            .sso_role("111111111111", "ReadOnly")
+            .build()
+            .provide_credentials()
+            .await
+            .unwrap_err();
+        assert!(err.is_non_recoverable(), "{err:?}");
+        let err = daemon_error(&err);
+        assert_eq!(Code::ReauthRequired, err.code());
+        assert!(err.to_string().contains("daemon error"), "{err}");
+        assert!(err.to_string().contains("Sign in again."), "{err}");
+        assert_eq!(
+            vec!["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"credential/get\",\"params\":{\"credential\":\"corp\",\"account_id\":\"111111111111\",\"role_name\":\"ReadOnly\"}}\n".to_string()],
+            daemon.requests()
+        );
+    }
+
     #[test]
     fn expires_at_formats() {
         let base = UNIX_EPOCH + Duration::from_secs(4_071_006_245);
@@ -1212,12 +1287,15 @@ mod provider_test {
             assert!(err.to_string().contains("`result.expires_at`"), "{err}");
         }
         let missing = success("x").replace(r#""expires_at":"x","#, "");
-        let err = parse_err(&missing);
-        assert_eq!(Code::ProtocolError, err.code());
-        assert!(
-            err.to_string().contains("missing `result.expires_at`"),
-            "{err}"
-        );
+        let null = success("x").replace(r#""expires_at":"x","#, r#""expires_at":null,"#);
+        for line in [missing, null] {
+            let err = parse_err(&line);
+            assert_eq!(Code::ProtocolError, err.code(), "{line}");
+            assert!(
+                err.to_string().contains("missing `result.expires_at`"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -1227,12 +1305,12 @@ mod provider_test {
             (
                 r#","data":{"code":"REAUTH_REQUIRED"}"#,
                 Code::ReauthRequired,
-                PLAIN,
+                "could not provide credential `dev`: daemon says no. Sign in again.",
             ),
             (
                 r#","data":{"code":"CREDENTIAL_NOT_FOUND","x":1}"#,
                 Code::CredentialNotFound,
-                PLAIN,
+                "has no credential `dev` for this user: daemon says no. Sign in again.",
             ),
             (
                 r#","data":{"code":"REQUEST_REJECTED"}"#,
@@ -1254,6 +1332,22 @@ mod provider_test {
             let err = parse_err(&error_reply(data));
             assert_eq!(code, err.code(), "{data}");
             assert!(err.to_string().contains(expected), "{err}");
+        }
+        // without a daemon message, the message still says what to do
+        for (code, expected) in [
+            (
+                "REAUTH_REQUIRED",
+                "REAUTH_REQUIRED: the credential daemon could not provide credential `dev`. Sign in again.",
+            ),
+            (
+                "CREDENTIAL_NOT_FOUND",
+                "CREDENTIAL_NOT_FOUND: the credential daemon has no credential `dev` for this user. Sign in again.",
+            ),
+        ] {
+            let err = parse_err(&format!(
+                r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32000,"data":{{"code":"{code}"}}}}}}"#
+            ));
+            assert!(err.to_string().starts_with(expected), "{err}");
         }
         // a standard JSON-RPC error without a message
         let err = parse_err(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}"#);
@@ -1309,7 +1403,7 @@ mod provider_test {
             r#"{"jsonrpc":"2.0","id":1,"result":null,"error":{"message":"m","data":{"code":"CREDENTIAL_NOT_FOUND"}}}"#,
         );
         assert_eq!(Code::CredentialNotFound, err.code(), "{err}");
-        assert!(err.to_string().contains("`dev`: m."), "{err}");
+        assert!(err.to_string().contains("`dev` for this user: m."), "{err}");
 
         let line = success(&in_15_minutes()).replace(r#""id":1,"#, r#""id":1,"error":null,"#);
         assert!(line.contains(r#""error":null"#));
@@ -1413,6 +1507,14 @@ mod provider_test {
             ),
             (
                 ok.replace(r#""type":"session_credentials","#, r#""PLANTED":1,"#),
+                "missing `result.material.type`",
+            ),
+            (
+                ok.replace(r#""type":"session_credentials","#, r#""type":"","#),
+                "missing `result.material.type`",
+            ),
+            (
+                ok.replace(r#""type":"session_credentials","#, r#""type":null,"#),
                 "missing `result.material.type`",
             ),
             (
@@ -1549,6 +1651,7 @@ mod provider_test {
                 .contains("did not reply within 200ms (call timeout)"),
             "{err}"
         );
+        assert!(err.to_string().contains(START_HINT), "{err}");
         assert_eq!(1, daemon.requests().len());
     }
 
@@ -1563,6 +1666,7 @@ mod provider_test {
         .unwrap_err();
         assert_eq!(Code::NotRunning, err.code());
         assert!(err.to_string().contains("(connect timeout)"), "{err}");
+        assert!(err.to_string().contains(START_HINT), "{err}");
     }
 
     #[tokio::test]
@@ -1711,6 +1815,7 @@ mod provider_test {
             )),
             "{message}"
         );
+        assert!(message.contains(START_HINT), "{message}");
         assert!(!message.contains(stale.to_str().unwrap()), "{message}");
     }
 
@@ -1930,79 +2035,181 @@ mod provider_test {
         assert_eq!(1, second.requests().len());
     }
 
-    fn refresh_provider(
-        daemon: &FakeDaemon,
-        time_source: &ManualTimeSource,
-    ) -> CredentialDaemonProvider {
-        CredentialDaemonProvider::builder()
-            .configure(
-                &ProviderConfig::empty()
-                    .with_env(daemon.env())
-                    .with_time_source(time_source.clone()),
-            )
-            .credential("dev")
-            .build()
+    /// A credential daemon provider behind the SDK's default identity cache for AWS clients
+    /// (`StaticStabilityCache`), with a manual clock.
+    struct Cached {
+        cache: SharedIdentityCache,
+        resolver: SharedIdentityResolver,
+        components: RuntimeComponents,
+        time_source: ManualTimeSource,
     }
 
-    /// Expected failures: the provider has no static stability of its own, and the identity
-    /// cache gets it with the Credential Refresh SEP.
-    const NEEDS_REFRESH_SEP: &str = "needs the Credential Refresh SEP";
+    impl Cached {
+        fn new(daemon: &FakeDaemon) -> Self {
+            let time_source = ManualTimeSource::new(SystemTime::now());
+            let provider = CredentialDaemonProvider::builder()
+                .configure(&ProviderConfig::empty().with_env(daemon.env()))
+                .credential("dev")
+                .build();
+            let components = RuntimeComponentsBuilder::for_tests()
+                .with_time_source(Some(time_source.clone()))
+                .with_sleep_impl(Some(TokioSleep::new()))
+                .build()
+                .unwrap();
+            Self {
+                cache: StaticStabilityCache::builder().build(),
+                resolver: SharedIdentityResolver::new(SharedCredentialsProvider::new(provider)),
+                components,
+                time_source,
+            }
+        }
+
+        async fn resolve_identity(&self) -> Result<Identity, BoxError> {
+            self.cache
+                .resolve_cached_identity(
+                    self.resolver.clone(),
+                    &self.components,
+                    &ConfigBag::base(),
+                )
+                .await
+        }
+
+        async fn resolve(&self) -> Result<Credentials, BoxError> {
+            let identity = self.resolve_identity().await?;
+            Ok(identity.data::<Credentials>().unwrap().clone())
+        }
+
+        /// A service rejected `identity`.
+        fn invalidate(&self, identity: &Identity) {
+            self.cache
+                .invalidate(identity, &self.components, &ConfigBag::base());
+        }
+    }
+
+    fn success_with_key(access_key_id: &str, expires_at: &str) -> String {
+        success(expires_at).replace("ASIADAEMON", access_key_id)
+    }
+
+    /// True if a `CredentialsError::NonRecoverable` is anywhere in the source chain of `err`
+    fn non_recoverable(err: &(dyn Error + 'static)) -> bool {
+        let mut source = Some(err);
+        while let Some(err) = source {
+            if err
+                .downcast_ref::<CredentialsError>()
+                .is_some_and(CredentialsError::is_non_recoverable)
+            {
+                return true;
+            }
+            source = err.source();
+        }
+        false
+    }
+
+    /// The credential daemon code in the source chain of `err`
+    fn daemon_code(err: &(dyn Error + 'static)) -> Option<Code> {
+        let mut source = Some(err);
+        while let Some(err) = source {
+            if let Some(daemon_error) = err.downcast_ref::<CredentialDaemonError>() {
+                return Some(daemon_error.code());
+            }
+            source = err.source();
+        }
+        None
+    }
 
     #[tokio::test]
-    #[should_panic(expected = "needs the Credential Refresh SEP")]
-    async fn recoverable_refresh_error_returns_unexpired_credentials() {
-        let now = SystemTime::now();
-        let time_source = ManualTimeSource::new(now);
+    async fn credentials_are_eligible_for_static_stability() {
+        let daemon = FakeDaemon::start(vec![reply_line(success(&in_15_minutes()))]);
+        let creds = provider(daemon.env()).provide_credentials().await.unwrap();
+        assert!(creds.get_property::<StaticStabilityEligible>().is_some());
+    }
+
+    #[tokio::test]
+    async fn non_recoverable_errors() {
+        let replies = [
+            (
+                error_reply(r#","data":{"code":"REAUTH_REQUIRED"}"#),
+                Code::ReauthRequired,
+            ),
+            (
+                error_reply(r#","data":{"code":"CREDENTIAL_NOT_FOUND"}"#),
+                Code::CredentialNotFound,
+            ),
+            (
+                success(&in_15_minutes()).replace("session_credentials", "bearer"),
+                Code::UnsupportedMaterial,
+            ),
+        ];
+        for (reply, code) in replies {
+            let daemon = FakeDaemon::start(vec![reply_line(reply)]);
+            let err = provider(daemon.env())
+                .provide_credentials()
+                .await
+                .unwrap_err();
+            assert!(err.is_non_recoverable(), "{code}: {err:?}");
+            assert_eq!(code, daemon_error(&err).code());
+        }
+        let err = CredentialDaemonProvider::builder()
+            .credential(".bad")
+            .build()
+            .provide_credentials()
+            .await
+            .unwrap_err();
+        assert!(err.is_non_recoverable(), "{err:?}");
+        assert_eq!(Code::InvalidConfig, daemon_error(&err).code());
+    }
+
+    #[tokio::test]
+    async fn recoverable_errors() {
         let daemon = FakeDaemon::start(vec![
-            reply_line(success(&rfc3339(now + Duration::from_secs(900)))),
+            reply_line("not json"),
+            reply_line(error_reply(r#","data":{"code":"FOO"}"#)),
+        ]);
+        let provider = provider(daemon.env());
+        for code in [Code::ProtocolError, Code::RequestRejected] {
+            let err = provider.provide_credentials().await.unwrap_err();
+            assert!(!err.is_non_recoverable(), "{code}: {err:?}");
+            assert_eq!(code, daemon_error(&err).code());
+        }
+        std::fs::remove_file(&daemon.socket).unwrap();
+        let err = provider.provide_credentials().await.unwrap_err();
+        assert!(!err.is_non_recoverable(), "{err:?}");
+        assert_eq!(Code::NotRunning, daemon_error(&err).code());
+    }
+
+    #[tokio::test]
+    async fn recoverable_refresh_error_keeps_cached_credentials() {
+        // expires within the mandatory window, so the next call refreshes
+        let expires_at = SystemTime::now() + Duration::from_secs(30);
+        let daemon = FakeDaemon::start(vec![
+            reply_line(success(&rfc3339(expires_at))),
             reply_line("not json"),
         ]);
-        let provider = refresh_provider(&daemon, &time_source);
-        let first: Credentials = provider.provide_credentials().await.unwrap();
-        let next = provider
-            .provide_credentials()
-            .await
-            .expect(NEEDS_REFRESH_SEP);
-        assert_eq!(first, next);
-    }
-
-    #[tokio::test]
-    #[should_panic(expected = "needs the Credential Refresh SEP")]
-    async fn not_running_refresh_error_returns_unexpired_credentials() {
-        let now = SystemTime::now();
-        let time_source = ManualTimeSource::new(now);
-        let daemon = FakeDaemon::start(vec![reply_line(success(&rfc3339(
-            now + Duration::from_secs(900),
-        )))]);
-        let provider = refresh_provider(&daemon, &time_source);
-        let first = provider.provide_credentials().await.unwrap();
-        std::fs::remove_file(&daemon.socket).unwrap();
-        let next = provider
-            .provide_credentials()
-            .await
-            .expect(NEEDS_REFRESH_SEP);
+        let cached = Cached::new(&daemon);
+        let first = cached.resolve().await.unwrap();
+        let next = cached.resolve().await.unwrap();
+        assert_eq!(2, daemon.requests().len());
         assert_eq!(first, next);
     }
 
     #[tokio::test]
     async fn non_recoverable_refresh_error_is_returned() {
-        let now = SystemTime::now();
-        let time_source = ManualTimeSource::new(now);
+        let expires_at = SystemTime::now() + Duration::from_secs(30);
         let daemon = FakeDaemon::start(vec![
-            reply_line(success(&rfc3339(now + Duration::from_secs(900)))),
+            reply_line(success(&rfc3339(expires_at))),
             reply_line(error_reply(r#","data":{"code":"REAUTH_REQUIRED"}"#)),
-            reply_line("not json"),
         ]);
-        let provider = refresh_provider(&daemon, &time_source);
-        provider.provide_credentials().await.unwrap();
-        let err = provider.provide_credentials().await.unwrap_err();
-        assert_eq!(Code::ReauthRequired, daemon_error(&err).code());
-        // the next error is returned too
-        let err = provider.provide_credentials().await.unwrap_err();
-        assert_eq!(Code::ProtocolError, daemon_error(&err).code());
+        let cached = Cached::new(&daemon);
+        cached.resolve().await.unwrap();
+        let err = cached.resolve().await.unwrap_err();
+        assert!(non_recoverable(err.as_ref()), "{err:?}");
+        assert_eq!(Some(Code::ReauthRequired), daemon_code(err.as_ref()));
+        // the error is cached for a short time, without another call to the daemon
+        cached.resolve().await.unwrap_err();
+        assert_eq!(2, daemon.requests().len());
     }
 
-    // expiry-past: a requiresCredentialRefresh case that passes on the existing refresh code
+    // expiry-past
     #[tokio::test]
     async fn expiry_past_is_returned_as_received() {
         let expires_at = SystemTime::now() - Duration::from_secs(3600);
@@ -2015,86 +2222,393 @@ mod provider_test {
         );
     }
 
-    /// A credential daemon provider behind the SDK's default identity cache
-    /// (`IdentityCache::lazy()`), with a manual clock.
-    struct Cached {
-        cache: SharedIdentityCache,
-        resolver: SharedIdentityResolver,
-        components: RuntimeComponents,
-    }
-
-    impl Cached {
-        fn new(daemon: &FakeDaemon) -> Self {
-            let time_source = ManualTimeSource::new(SystemTime::now());
-            let provider = CredentialDaemonProvider::builder()
-                .configure(
-                    &ProviderConfig::empty()
-                        .with_env(daemon.env())
-                        .with_time_source(time_source.clone()),
-                )
-                .credential("dev")
-                .build();
-            let components = RuntimeComponentsBuilder::for_tests()
-                .with_time_source(Some(time_source))
-                .with_sleep_impl(Some(TokioSleep::new()))
-                .build()
-                .unwrap();
-            Self {
-                cache: IdentityCache::lazy().build(),
-                resolver: SharedIdentityResolver::new(SharedCredentialsProvider::new(provider)),
-                components,
-            }
-        }
-
-        async fn resolve(&self) -> Result<Credentials, BoxError> {
-            let config_bag = ConfigBag::base();
-            let identity = self
-                .cache
-                .resolve_cached_identity(self.resolver.clone(), &self.components, &config_bag)
-                .await?;
-            Ok(identity.data::<Credentials>().unwrap().clone())
-        }
-    }
-
-    fn success_with_key(access_key_id: &str, expires_at: &str) -> String {
-        success(expires_at).replace("ASIADAEMON", access_key_id)
-    }
-
     // invalidated-refreshes
     #[tokio::test]
-    #[should_panic(expected = "needs the Credential Refresh SEP")]
     async fn invalidated_refreshes() {
         let daemon = FakeDaemon::start(vec![
             reply_line(success_with_key("ASIAREJECTED", &in_15_minutes())),
             reply_line(success(&in_15_minutes())),
         ]);
         let cached = Cached::new(&daemon);
-        assert_eq!(
-            "ASIAREJECTED",
-            cached.resolve().await.unwrap().access_key_id()
-        );
-        // smithy-rs has no `Invalidate()`, so the cache returns the rejected credentials again
+        let rejected = cached.resolve_identity().await.unwrap();
+        cached.invalidate(&rejected);
         let next = cached.resolve().await.unwrap();
-        assert_eq!(2, daemon.requests().len(), "{NEEDS_REFRESH_SEP}");
-        assert_eq!("ASIADAEMON", next.access_key_id(), "{NEEDS_REFRESH_SEP}");
+        assert_eq!(2, daemon.requests().len());
+        assert_eq!("ASIADAEMON", next.access_key_id());
     }
 
     // invalidated-same-key
     #[tokio::test]
-    #[should_panic(expected = "needs the Credential Refresh SEP")]
     async fn invalidated_same_key() {
-        let daemon = FakeDaemon::start(vec![reply_line(success_with_key(
-            "ASIAREJECTED",
-            &in_15_minutes(),
-        ))]);
+        let daemon = FakeDaemon::start(vec![
+            reply_line(success_with_key("ASIAREJECTED", &in_15_minutes())),
+            reply_line(success_with_key("ASIAREJECTED", &in_15_minutes())),
+            reply_line(success(&in_15_minutes())),
+        ]);
         let cached = Cached::new(&daemon);
-        assert_eq!(
-            "ASIAREJECTED",
-            cached.resolve().await.unwrap().access_key_id()
-        );
-        // smithy-rs has no `Invalidate()`, so the cache returns the rejected credentials again
-        let next = cached.resolve().await;
-        assert_eq!(2, daemon.requests().len(), "{NEEDS_REFRESH_SEP}");
-        assert!(next.is_err(), "{NEEDS_REFRESH_SEP}");
+        let rejected = cached.resolve_identity().await.unwrap();
+        cached.invalidate(&rejected);
+        // the daemon returns the rejected key again: a recoverable refresh failure, so the cache
+        // returns the credentials it holds, and backs off
+        let next = cached.resolve().await.unwrap();
+        assert_eq!(2, daemon.requests().len());
+        assert_eq!("ASIAREJECTED", next.access_key_id());
+        cached.time_source.advance(Duration::from_secs(30));
+        cached.resolve().await.unwrap();
+        assert_eq!(2, daemon.requests().len(), "backed off");
+        // after the backoff, the cache calls the daemon again
+        cached.time_source.advance(Duration::from_secs(600));
+        let next = cached.resolve().await.unwrap();
+        assert_eq!(3, daemon.requests().len());
+        assert_eq!("ASIADAEMON", next.access_key_id());
+    }
+
+    /// The modeled credential refresh test suite, run with the credential daemon as the source.
+    ///
+    /// The suite's responses map to the daemon as follows: credentials are a reply with that
+    /// access key ID and expiry, `staleCredentials` is a reply whose `expires_at` is in the past, `error`
+    /// is NOT_RUNNING (nothing listens at the socket path), and `nonRecoverableError` is each
+    /// non-recoverable error a daemon reply can cause: REAUTH_REQUIRED, CREDENTIAL_NOT_FOUND and
+    /// UNSUPPORTED_MATERIAL.
+    mod refresh_suite {
+        use super::*;
+        use aws_credential_types::provider::future;
+        use aws_smithy_async::test_util::tick_advance_sleep::tick_advance_time_and_sleep;
+        use aws_smithy_async::time::TimeSource;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Scenario {
+            id: String,
+            documentation: String,
+            given: Given,
+            steps: Vec<Step>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Given {
+            cached_credentials: String,
+            access_key_id: Option<String>,
+            configured_advisory_window_seconds: Option<u64>,
+            refresh_backoff_seconds: Option<u64>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+        enum Step {
+            #[serde(rename_all = "camelCase")]
+            GetCredentials {
+                response: Option<String>,
+                lifetime_seconds: Option<u64>,
+                documentation: Option<String>,
+                expected: Expected,
+            },
+            #[serde(rename_all = "camelCase")]
+            Invalidate {
+                rejected_access_key_id: String,
+            },
+            AdvanceTime {
+                seconds: u64,
+            },
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Expected {
+            result: String,
+            source_contacted: bool,
+            rate_limited: bool,
+            advisory_window_seconds: Option<u64>,
+        }
+
+        const SUITE: &str =
+            include_str!("../../aws-runtime/test-data/credential-refresh-tests.json");
+        // Seed lifetime 60 minutes: advisory at 2700, mandatory at 3540, expiry at 3600.
+        const SEED_LIFE: u64 = 3600;
+
+        /// The non-recoverable errors a daemon reply can cause
+        #[derive(Clone, Copy, Debug)]
+        enum NonRecoverable {
+            ReauthRequired,
+            CredentialNotFound,
+            UnsupportedMaterial,
+        }
+
+        impl NonRecoverable {
+            fn reply(self) -> String {
+                match self {
+                    Self::ReauthRequired => error_reply(r#","data":{"code":"REAUTH_REQUIRED"}"#),
+                    Self::CredentialNotFound => {
+                        error_reply(r#","data":{"code":"CREDENTIAL_NOT_FOUND"}"#)
+                    }
+                    Self::UnsupportedMaterial => {
+                        reply_with(1, epoch(SEED_LIFE)).replace("session_credentials", "bearer")
+                    }
+                }
+            }
+
+            fn code(self) -> Code {
+                match self {
+                    Self::ReauthRequired => Code::ReauthRequired,
+                    Self::CredentialNotFound => Code::CredentialNotFound,
+                    Self::UnsupportedMaterial => Code::UnsupportedMaterial,
+                }
+            }
+        }
+
+        fn epoch(secs: u64) -> SystemTime {
+            UNIX_EPOCH + Duration::from_secs(secs)
+        }
+
+        /// A reply with access key ID `AKID-<id>`, so two replies with the same id share a key
+        fn reply_with(id: u32, expires_at: SystemTime) -> String {
+            success_with_key(&format!("AKID-{id}"), &rfc3339(expires_at))
+        }
+
+        fn id_of(identity: &Identity) -> u32 {
+            identity
+                .data::<Credentials>()
+                .and_then(|creds| creds.access_key_id().strip_prefix("AKID-"))
+                .and_then(|id| id.parse().ok())
+                .expect("a test identity")
+        }
+
+        /// Counts the calls to the provider, including those that fail without reaching the daemon
+        #[derive(Debug)]
+        struct Counting {
+            provider: CredentialDaemonProvider,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl ProvideCredentials for Counting {
+            fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+            where
+                Self: 'a,
+            {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.provider.provide_credentials()
+            }
+        }
+
+        async fn run_scenario(s: &Scenario, non_recoverable_kind: NonRecoverable) {
+            let doc = format!("{} ({}) [{non_recoverable_kind:?}]", s.id, s.documentation);
+            let doc = doc.as_str();
+            let seeded = s.given.cached_credentials != "none";
+            let start = match s.given.cached_credentials.as_str() {
+                "valid" => 1000,
+                "advisory" => 3000,
+                "mandatory" => 3550,
+                "expired" => 3700,
+                "none" => 0,
+                other => panic!("{doc}: unknown cachedCredentials {other:?}"),
+            };
+
+            // Script the daemon's replies in order. `step_ids` holds the id of the credentials
+            // each step's reply returns, and `unreachable` the steps where the daemon is not
+            // running.
+            let mut replies = Vec::new();
+            if seeded {
+                replies.push(reply_line(reply_with(1, epoch(SEED_LIFE))));
+            }
+            let mut next_id = 1u32;
+            let mut last_fresh_id = 1u32;
+            let mut step_ids = Vec::new();
+            let mut unreachable = Vec::new();
+            let mut clk = start;
+            for step in &s.steps {
+                let mut step_id = None;
+                let mut down = false;
+                match step {
+                    Step::AdvanceTime { seconds } => clk += seconds,
+                    Step::GetCredentials {
+                        response,
+                        lifetime_seconds,
+                        ..
+                    } => match response.as_deref() {
+                        Some("freshCredentials") => {
+                            next_id += 1;
+                            step_id = Some(next_id);
+                            last_fresh_id = next_id;
+                            let life = lifetime_seconds.unwrap_or(SEED_LIFE);
+                            replies.push(reply_line(reply_with(next_id, epoch(clk + life))));
+                        }
+                        Some("sameCredentials") => {
+                            let life = lifetime_seconds.unwrap_or(SEED_LIFE);
+                            replies.push(reply_line(reply_with(last_fresh_id, epoch(clk + life))));
+                        }
+                        Some("staleCredentials") => {
+                            next_id += 1;
+                            step_id = Some(next_id);
+                            replies.push(reply_line(reply_with(
+                                next_id,
+                                epoch(clk.saturating_sub(1)),
+                            )));
+                        }
+                        Some("error") => down = true,
+                        Some("nonRecoverableError") => {
+                            replies.push(reply_line(non_recoverable_kind.reply()))
+                        }
+                        Some(other) => panic!("{doc}: unknown response {other:?}"),
+                        None => {}
+                    },
+                    Step::Invalidate { .. } => {}
+                }
+                step_ids.push(step_id);
+                unreachable.push(down);
+            }
+            // a reply for any unexpected extra call, which then fails the scenario
+            replies.push(reply_line(reply_with(9999, epoch(clk + SEED_LIFE))));
+            let daemon = FakeDaemon::start(replies);
+            let away = daemon.socket.with_extension("away");
+
+            let (time, sleep) = tick_advance_time_and_sleep();
+            let components = RuntimeComponentsBuilder::for_tests()
+                .with_time_source(Some(time.clone()))
+                .with_sleep_impl(Some(sleep))
+                .build()
+                .unwrap();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let resolver = SharedIdentityResolver::new(SharedCredentialsProvider::new(Counting {
+                provider: provider(daemon.env()),
+                calls: calls.clone(),
+            }));
+            let cache = StaticStabilityCache::for_tests(
+                s.given.refresh_backoff_seconds.map(Duration::from_secs),
+                s.given
+                    .configured_advisory_window_seconds
+                    .map(Duration::from_secs),
+            );
+            let cfg = ConfigBag::base();
+            let get = || cache.resolve_cached_identity(resolver.clone(), &components, &cfg);
+
+            let mut cached_id = 1u32;
+            let mut served: Option<Identity> = None;
+            if seeded {
+                served = Some(get().await.expect("seed fetch"));
+                time.tick(Duration::from_secs(start)).await;
+            }
+
+            for ((step, step_id), down) in s.steps.iter().zip(&step_ids).zip(&unreachable) {
+                match step {
+                    Step::AdvanceTime { seconds } => {
+                        time.tick(Duration::from_secs(*seconds)).await;
+                    }
+                    Step::Invalidate {
+                        rejected_access_key_id,
+                    } => {
+                        // The cache holds AKID-1 for any given key. A rejection of the given key
+                        // invalidates the served identity; a rejection of any other key uses
+                        // AKID-999, which the cache doesn't hold.
+                        if s.given.access_key_id.as_deref() == Some(rejected_access_key_id.as_str())
+                        {
+                            cache.invalidate(served.as_ref().expect("served"), &components, &cfg);
+                        } else {
+                            let other = Credentials::new("AKID-999", "s", None, None, "test");
+                            cache.invalidate(&Identity::from(other), &components, &cfg);
+                        }
+                    }
+                    Step::GetCredentials {
+                        expected,
+                        documentation,
+                        ..
+                    } => {
+                        let doc = match documentation {
+                            Some(d) => format!("{doc} / {d}"),
+                            None => doc.to_string(),
+                        };
+                        let doc = doc.as_str();
+                        let limited = cache.rate_limited(time.now());
+                        if *down {
+                            std::fs::rename(&daemon.socket, &away).unwrap();
+                        }
+                        let before = calls.load(Ordering::SeqCst);
+                        let r = get().await;
+                        let contacted = calls.load(Ordering::SeqCst) > before;
+                        if *down {
+                            std::fs::rename(&away, &daemon.socket).unwrap();
+                        }
+                        assert_eq!(
+                            contacted, expected.source_contacted,
+                            "{doc}: sourceContacted"
+                        );
+                        assert_eq!(limited, expected.rate_limited, "{doc}: rateLimited");
+                        match expected.result.as_str() {
+                            "cachedCredentials" => {
+                                let got = r.expect("cachedCredentials");
+                                assert_eq!(id_of(&got), cached_id, "{doc}: cached id");
+                                served = Some(got);
+                            }
+                            "newCredentials" => {
+                                let got = r.expect("newCredentials");
+                                cached_id = step_id.unwrap_or_else(|| {
+                                    panic!("{doc}: newCredentials needs a response")
+                                });
+                                assert_eq!(id_of(&got), cached_id, "{doc}: new id");
+                                served = Some(got);
+                            }
+                            "noCredentialsError" => {
+                                let err = r.expect_err("noCredentialsError");
+                                assert!(!non_recoverable(err.as_ref()), "{doc}: {err:?}");
+                                assert_eq!(
+                                    Some(Code::NotRunning),
+                                    daemon_code(err.as_ref()),
+                                    "{doc}"
+                                );
+                            }
+                            "nonRecoverableError" => {
+                                let err = r.expect_err("nonRecoverableError");
+                                assert!(non_recoverable(err.as_ref()), "{doc}: {err:?}");
+                                assert_eq!(
+                                    Some(non_recoverable_kind.code()),
+                                    daemon_code(err.as_ref()),
+                                    "{doc}"
+                                );
+                            }
+                            other => panic!("{doc}: unknown result {other:?}"),
+                        }
+                        if let Some(w) = expected.advisory_window_seconds {
+                            assert_eq!(
+                                cache.advisory_window(),
+                                Some(Duration::from_secs(w)),
+                                "{doc}: advisoryWindowSeconds"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn credential_refresh_suite() {
+            let mut runs = 0;
+            let mut failed = Vec::new();
+            for kind in [
+                NonRecoverable::ReauthRequired,
+                NonRecoverable::CredentialNotFound,
+                NonRecoverable::UnsupportedMaterial,
+            ] {
+                let scenarios: Vec<Scenario> =
+                    serde_json::from_str(SUITE).expect("valid suite json");
+                assert_eq!(scenarios.len(), 26, "expected the full modeled suite");
+                for s in scenarios {
+                    let id = format!("{} [{kind:?}]", s.id);
+                    runs += 1;
+                    // a task of its own, so that one failing scenario doesn't hide the others
+                    if tokio::spawn(async move { run_scenario(&s, kind).await })
+                        .await
+                        .is_err()
+                    {
+                        failed.push(id);
+                    }
+                }
+            }
+            assert!(
+                failed.is_empty(),
+                "{} of {runs} scenario runs failed: {failed:#?}",
+                failed.len()
+            );
+        }
     }
 }

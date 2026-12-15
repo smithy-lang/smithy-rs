@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::net::SocketAddr;
 
 use aws_smithy_http_server_metrics::operation::Metrics;
-use pokemon_service_common::metrics::PokemonOperationMetrics;
+use pokemon_service_common::metrics::GetStorageMetrics;
 use pokemon_service_server_sdk::error::GetStorageError;
 use pokemon_service_server_sdk::error::StorageAccessNotAuthorized;
 use pokemon_service_server_sdk::input::DoNothingInput;
@@ -34,13 +34,13 @@ pub async fn do_nothing_but_log_request_ids(
 pub async fn get_storage_with_local_approved(
     input: GetStorageInput,
     connect_info: ConnectInfo<SocketAddr>,
-    mut metrics: Metrics<PokemonOperationMetrics>,
+    mut metrics: Metrics<GetStorageMetrics>,
 ) -> Result<GetStorageOutput, GetStorageError> {
     tracing::debug!("attempting to authenticate storage user");
 
     let authenticated = input.user == "ash" && input.passcode == "pikachu123";
-    metrics.get_storage_metrics.user = Some(input.user.clone());
-    metrics.get_storage_metrics.authenticated = Some(authenticated);
+    metrics.user = Some(input.user.clone());
+    metrics.authenticated = Some(authenticated);
 
     if !authenticated {
         tracing::debug!("authentication failed");

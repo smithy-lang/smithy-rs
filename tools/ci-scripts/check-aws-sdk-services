@@ -10,8 +10,18 @@ C_RESET='\033[0m'
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib-doctest-helper.sh"
 
+CI_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 set -eux
 cd aws-sdk
+
+# GitHub Actions dispatches the sibling `check-only-aws-sdk-services`, which runs the same check
+# against the full SDK. This action also runs against SDKs generated with only a subset of
+# services, such as a preview build of one service, which can contain none of the crates the check
+# samples, so `--allow-partial-sdk` makes that case a skip. First because it takes seconds and no
+# test can replace it.
+echo "${C_YELLOW}## Checking FIPS crypto isolation...${C_RESET}"
+"${CI_SCRIPTS_DIR}/check-fips-crypto-isolation" --allow-partial-sdk
 
 ENABLE_SMOKETESTS="${ENABLE_SMOKETESTS:-false}"
 

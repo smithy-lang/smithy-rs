@@ -1,6 +1,6 @@
 [package]
 name = "aws-runtime"
-version = "1.10.5"
+version = "1.12.1"
 authors = ["AWS Rust SDK Team <aws-sdk-rust@amazon.com>"]
 description = "Runtime support code for the AWS SDK. This crate isn't intended to be used directly."
 edition = "2021"
@@ -16,6 +16,14 @@ http-02x = ["dep:http-02x", "dep:http-body-04x", "aws-smithy-types/http-body-0-4
 http-1x = []
 test-util = ["dep:regex-lite"]
 sigv4a = ["aws-sigv4/sigv4a"]
+# Route SigV4/SigV4a signing through the FIPS 140-3 validated build of AWS-LC.
+#
+# This is the signing arm of the top-level `aws-lc-fips` feature on generated SDK crates and on
+# `aws-config`; TLS and checksums are reached by other routes, since neither is a dependency
+# of this crate. See `aws-sigv4`'s `aws-lc-rs-fips` feature for the platform requirements.
+#
+# Named to match the generated SDK feature; `AwsFluentClientDecorator` says why it is not `fips`.
+aws-lc-fips = ["aws-sigv4/aws-lc-rs-fips"]
 
 [dependencies]
 aws-credential-types = { path = "../aws-credential-types" }
@@ -37,6 +45,7 @@ http-body-1x = { package = "http-body", version = "1.0.1"}
 percent-encoding = "2.3.1"
 pin-project-lite = "0.2.14"
 regex-lite = { version = "0.1.5", optional = true }
+tokio = { version = "1.49.0", features = ["sync"] }
 tracing = "0.1.44"
 uuid = { version = "1.1.2" }
 

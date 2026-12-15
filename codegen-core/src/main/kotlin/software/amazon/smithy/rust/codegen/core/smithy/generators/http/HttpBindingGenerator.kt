@@ -331,7 +331,8 @@ class HttpBindingGenerator(
             "receiver" to
                 writable {
                     if (codegenTarget == CodegenTarget.SERVER) {
-                        rust("${outputT.rustType().qualifiedName()}::new(unmarshaller, body)")
+                        // Services must enforce the event stream message size limits, and clients must not.
+                        rust("${outputT.rustType().qualifiedName()}::new_with_size_limits(unmarshaller, body)")
                     } else {
                         rustTemplate(
                             "#{EventReceiver}::new(#{Receiver}::new(unmarshaller, body))",
@@ -645,10 +646,13 @@ class HttpBindingGenerator(
             // serialization if the header value is empty
             rust("let $safeName = $formatted;")
             conditionalBlock("if !$safeName.is_empty() {", "}", conditional = !serializeEmptyHeaders) {
+                // Convert from bytes rather than with `parse()`: since `http` 1.6.0, `HeaderValue`'s string conversions
+                // reject non-ASCII characters, but a string member's value is sent as its UTF-8 bytes
+                // (https://github.com/awslabs/aws-sdk-rust/issues/226).
                 rustTemplate(
                     """
                     let header_value = $safeName;
-                    let header_value: #{HeaderValue} = header_value.parse().map_err(|err| {
+                    let header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
                         #{invalid_field_error:W}
                     })?;
                     builder = builder.header("$headerName", header_value);
@@ -686,6 +690,7 @@ class HttpBindingGenerator(
                     HttpBindingSection.BeforeIteratingOverMapShapeBoundWithHttpPrefixHeaders(local.name, targetShape),
                 )(this)
             }
+            // The value is converted from bytes for the reason given in `renderHeaderValue`.
             rustTemplate(
                 """
                 for (k, v) in ${local.asRef()} {
@@ -702,7 +707,7 @@ class HttpBindingGenerator(
                         isMultiValuedHeader = false,
                     )
                 };
-                    let header_value: #{HeaderValue} = header_value.parse().map_err(|err| {
+                    let header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
                         #{invalid_header_value:W}
                     })?;
                     builder = builder.header(header_name, header_value);

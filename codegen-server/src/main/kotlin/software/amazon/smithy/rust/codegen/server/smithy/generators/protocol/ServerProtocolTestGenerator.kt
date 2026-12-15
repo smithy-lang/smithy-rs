@@ -82,6 +82,8 @@ class ServerProtocolTestGenerator(
     /** Whether the generated service runs the schema-driven request and response path. */
     private val schemaSerde =
         (codegenContext as? ServerCodegenContext)?.usesSchemaHttpSerde == true
+    private val supportsStandardMetrics =
+        (codegenContext as? ServerCodegenContext)?.supportsStandardMetrics == true
 
     companion object {
         private val ExpectFail: Set<FailingTest> =
@@ -550,8 +552,9 @@ class ServerProtocolTestGenerator(
             """,
             *codegenScope,
         )
+        // Pass the value's bytes: since `http` 1.6.0, `HeaderValue`'s string conversions reject non-ASCII characters.
         for (header in headers) {
-            rust(".header(${header.key.dq()}, ${header.value.dq()})")
+            rust(".header(${header.key.dq()}, ${header.value.dq()}.as_bytes())")
         }
 
         // Determine if we need Sync bounds for the body (streaming operations)
@@ -714,7 +717,8 @@ class ServerProtocolTestGenerator(
             ##[allow(unused_mut)]
             let (sender, mut receiver) = #{Tokio}::sync::mpsc::channel(1);
             let config = crate::service::${serviceName}Config::builder().build();
-            let service = crate::service::$serviceName::builder${if (schemaSerde) {
+            let service = crate::service::$serviceName::builder${if (schemaSerde || supportsStandardMetrics) {
+                // The builder's request body type is fixed.
                 ""
             } else {
                 "::<#{BodyType}, _, _, _>"

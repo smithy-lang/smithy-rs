@@ -7,7 +7,7 @@ use super::error::SigningError;
 use super::{PayloadChecksumKind, SignatureLocation};
 use crate::http_request::canonical_request::header;
 use crate::http_request::canonical_request::param;
-use crate::http_request::canonical_request::{CanonicalRequest, StringToSign};
+use crate::http_request::canonical_request::{is_sensitive_sigv4, CanonicalRequest, StringToSign};
 use crate::http_request::error::CanonicalRequestError;
 use crate::http_request::SigningParams;
 use crate::sign::v4;
@@ -22,13 +22,42 @@ use std::str;
 const LOG_SIGNABLE_BODY: &str = "LOG_SIGNABLE_BODY";
 
 /// Represents all of the information necessary to sign an HTTP request.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct SignableRequest<'a> {
     method: &'a str,
     uri: Uri,
     headers: Vec<(&'a str, &'a str)>,
     body: SignableBody<'a>,
+}
+
+/// Redacts the values of sensitive headers, such as credentials and customer-provided keys.
+impl Debug for SignableRequest<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        struct Headers<'a, 'b>(&'a [(&'b str, &'b str)]);
+        impl Debug for Headers<'_, '_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                let mut list = f.debug_list();
+                for (name, value) in self.0 {
+                    if is_sensitive_sigv4(name) {
+                        list.entry(&(
+                            name,
+                            format_args!("** redacted (length={}) **", value.len()),
+                        ));
+                    } else {
+                        list.entry(&(name, value));
+                    }
+                }
+                list.finish()
+            }
+        }
+
+        f.debug_struct("SignableRequest")
+            .field("method", &self.method)
+            .field("uri", &self.uri)
+            .field("headers", &Headers(&self.headers))
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 impl<'a> SignableRequest<'a> {
@@ -232,7 +261,7 @@ impl SigningInstructions {
         // allocations
         let (new_headers, new_query) = self.into_parts();
         for header in new_headers.into_iter() {
-            let mut value = http::HeaderValue::from_str(&header.value).unwrap();
+            let mut value = http::HeaderValue::from_bytes(header.value.as_bytes()).unwrap();
             value.set_sensitive(header.sensitive);
             request.headers_mut().insert(header.key, value);
         }
@@ -572,6 +601,11 @@ mod tests {
         }
 
         #[test]
+        fn test_get_header_value_tab() {
+            run_test_suite_v4a("get-header-value-tab");
+        }
+
+        #[test]
         fn test_get_header_value_trim() {
             run_test_suite_v4a("get-header-value-trim");
         }
@@ -800,7 +834,10 @@ mod tests {
 
         let original = http::Request::builder()
             .uri("https://some-endpoint.some-region.amazonaws.com")
-            .header("some-header", HeaderValue::from_str("テスト").unwrap())
+            .header(
+                "some-header",
+                HeaderValue::from_bytes("テスト".as_bytes()).unwrap(),
+            )
             .body("")
             .unwrap()
             .into();
@@ -816,7 +853,10 @@ mod tests {
 
         let expected = http::Request::builder()
             .uri("https://some-endpoint.some-region.amazonaws.com")
-            .header("some-header", HeaderValue::from_str("テスト").unwrap())
+            .header(
+                "some-header",
+                HeaderValue::from_bytes("テスト".as_bytes()).unwrap(),
+            )
             .header(
                 "x-amz-date",
                 HeaderValue::from_str("20150830T123600Z").unwrap(),
@@ -917,7 +957,7 @@ mod tests {
             .uri("https://some-endpoint.some-region.amazonaws.com")
             .header(
                 "some-header",
-                HeaderValue::from_str("  test  test   ").unwrap(),
+                HeaderValue::from_bytes("  test  test   ".as_bytes()).unwrap(),
             )
             .body("")
             .unwrap()
@@ -936,7 +976,7 @@ mod tests {
             .uri("https://some-endpoint.some-region.amazonaws.com")
             .header(
                 "some-header",
-                HeaderValue::from_str("  test  test   ").unwrap(),
+                HeaderValue::from_bytes("  test  test   ".as_bytes()).unwrap(),
             )
             .header(
                 "x-amz-date",
@@ -955,6 +995,52 @@ mod tests {
             .body("")
             .unwrap();
         assert_req_eq!(http: expected, signed);
+    }
+
+    // A tab in a signed header value is canonicalized like a space, so a Content-Type of
+    // "text/plain;\tcharset=utf-8" signs the same as "text/plain; charset=utf-8". The expected
+    // value is the SigV4 signature of this PUT with the space value, the signing suite's example
+    // credentials, us-east-1, s3 and 20150830T123600Z, computed independently of this crate.
+    #[test]
+    fn test_sign_headers_tab_is_canonicalized_like_a_space() {
+        let identity = &Credentials::new(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
+            None,
+            "test",
+        )
+        .into();
+        let params = v4::SigningParams {
+            identity,
+            region: "us-east-1",
+            name: "s3",
+            time: parse_date_time("20150830T123600Z").unwrap(),
+            settings: SigningSettings::default(),
+        }
+        .into();
+
+        for content_type in ["text/plain; charset=utf-8", "text/plain;\tcharset=utf-8"] {
+            let req = SignableRequest::new(
+                "PUT",
+                "https://examplebucket.s3.us-east-1.amazonaws.com/sigv4-tab.txt",
+                [
+                    ("content-type", content_type),
+                    (
+                        "x-amz-content-sha256",
+                        "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+                    ),
+                ]
+                .into_iter(),
+                SignableBody::Bytes(b"hello\n"),
+            )
+            .unwrap();
+            let out = sign(req, &params).unwrap();
+            assert_eq!(
+                "99feaa54ba81edabf794fc60e2a5e156e10be9cf89b7c934b205e25bbffe8d01", out.signature,
+                "Content-Type {content_type:?}"
+            );
+        }
     }
 
     proptest! {
@@ -1067,6 +1153,43 @@ mod tests {
         assert_eq!("StreamingUnsignedPayloadTrailer", format!("{sut:?}"));
     }
 
+    #[test]
+    fn test_debug_signable_request_redacts_sensitive_headers() {
+        let sut = SignableRequest::new(
+            "PUT",
+            "https://bucket.s3.us-east-1.amazonaws.com/key",
+            [
+                ("x-amz-server-side-encryption-customer-key", "SSECKEYMARKER"),
+                ("Authentication", "WORKDOCSTOKENMARKER"),
+                ("x-amz-meta-color", "blue"),
+            ]
+            .into_iter(),
+            SignableBody::Bytes(&[]),
+        )
+        .unwrap();
+        let output = format!("{sut:?}");
+        assert!(!output.contains("SSECKEYMARKER"), "{output}");
+        assert!(!output.contains("WORKDOCSTOKENMARKER"), "{output}");
+        assert!(
+            output.contains(
+                "(\"x-amz-server-side-encryption-customer-key\", ** redacted (length=13) **)"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("(\"Authentication\", ** redacted (length=19) **)"),
+            "{output}"
+        );
+        assert!(
+            output.contains("(\"x-amz-meta-color\", \"blue\")"),
+            "{output}"
+        );
+        assert!(
+            output.contains("uri: https://bucket.s3.us-east-1.amazonaws.com/key"),
+            "{output}"
+        );
+    }
+
     // v4 test suite
     mod v4_suite {
         use crate::http_request::test::run_test_suite_v4;
@@ -1085,6 +1208,11 @@ mod tests {
         #[test]
         fn test_get_header_value_order() {
             run_test_suite_v4("get-header-value-order");
+        }
+
+        #[test]
+        fn test_get_header_value_tab() {
+            run_test_suite_v4("get-header-value-tab");
         }
 
         #[test]

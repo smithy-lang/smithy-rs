@@ -10,3 +10,4 @@ pub mod hydrate_readme;
 pub mod publish;
 pub mod tag_versions_manifest;
 pub mod yank_release;
+pub mod yank_selected;
