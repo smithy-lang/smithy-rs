@@ -375,7 +375,7 @@ fn calculate_signing_params<'a>(
 ) -> Result<(CalculatedParams, String), SigningError> {
     let creds = params.credentials()?;
     let creq = CanonicalRequest::from(request, params)?;
-    let encoded_creq = &v4::sha256_hex_string(creq.to_string().as_bytes());
+    let encoded_creq = &v4::sha256_hex_string_of_display(&creq);
 
     let (signature, string_to_sign) = match params {
         SigningParams::V4(params) => {
@@ -456,7 +456,7 @@ fn calculate_signing_headers<'a>(
     // Step 1: https://docs.aws.amazon.com/en_pv/general/latest/gr/sigv4-create-canonical-request.html.
     let creq = CanonicalRequest::from(request, params)?;
     // Step 2: https://docs.aws.amazon.com/en_pv/general/latest/gr/sigv4-create-string-to-sign.html.
-    let encoded_creq = v4::sha256_hex_string(creq.to_string().as_bytes());
+    let encoded_creq = v4::sha256_hex_string_of_display(&creq);
     tracing::trace!(canonical_request = %creq.redacted());
     let mut headers = vec![];
 
@@ -588,18 +588,21 @@ fn build_authorization_header(
     signature: &str,
     signature_version: SignatureVersion,
 ) -> String {
-    let scope = match signature_version {
-        SignatureVersion::V4 => sts.scope.to_string(),
-        SignatureVersion::V4a => sts.scope.v4a_display(),
-    };
-    format!(
-        "{} Credential={}/{}, SignedHeaders={}, Signature={}",
-        sts.algorithm,
-        access_key,
-        scope,
-        creq.values.signed_headers().as_str(),
-        signature
-    )
+    let signed_headers = creq.values.signed_headers().as_str();
+    match signature_version {
+        SignatureVersion::V4 => format!(
+            "{} Credential={}/{}, SignedHeaders={}, Signature={}",
+            sts.algorithm, access_key, sts.scope, signed_headers, signature
+        ),
+        SignatureVersion::V4a => format!(
+            "{} Credential={}/{}, SignedHeaders={}, Signature={}",
+            sts.algorithm,
+            access_key,
+            sts.scope.v4a_display(),
+            signed_headers,
+            signature
+        ),
+    }
 }
 #[cfg(test)]
 mod tests {
