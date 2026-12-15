@@ -256,3 +256,53 @@ fn establishment_task_reports_after_cancellation() {
     assert_eq!(1, report.start_false);
     assert_eq!(1, report.establish_refused);
 }
+
+#[test]
+fn ready_results_follow_their_waiter() {
+    use Operation::*;
+    let report = run_sequence(
+        Lane::Unbounded,
+        &[
+            Register {
+                slot: 0,
+                requirement: Requirement::H1Compatible,
+            },
+            Register {
+                slot: 1,
+                requirement: Requirement::H1Compatible,
+            },
+            OfferH2Activation {
+                cutoff: CutoffSelector::None,
+            },
+            OfferReturnedH1,
+            Poll { slot: 1 },
+            Cancel { slot: 0 },
+        ],
+    );
+    assert_eq!(report.polls_resolved, 1);
+    assert_eq!(report.cancel_ready, 1);
+}
+
+#[test]
+fn repoll_replaces_the_waker_used_for_delivery_or_cancellation() {
+    use Operation::*;
+    for complete in [false, true] {
+        let mut ops = vec![
+            Register {
+                slot: 0,
+                requirement: Requirement::H1Compatible,
+            },
+            Poll { slot: 0 },
+            Poll { slot: 0 },
+            PollWithNewWaker { slot: 0 },
+        ];
+        ops.push(if complete {
+            OfferReturnedH1
+        } else {
+            Cancel { slot: 0 }
+        });
+        let report = run_sequence(Lane::Bounded, &ops);
+        assert_eq!(report.wakes, usize::from(complete));
+        assert_eq!(report.released_wakers, usize::from(!complete));
+    }
+}

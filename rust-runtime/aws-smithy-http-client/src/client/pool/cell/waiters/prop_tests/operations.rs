@@ -95,6 +95,8 @@ pub(super) enum Operation {
     Cancel { slot: u8 },
     /// Polls the attempt in a slot with that slot's counting waker.
     Poll { slot: u8 },
+    /// Polls from a different task, displacing any previously registered waker.
+    PollWithNewWaker { slot: u8 },
     /// The establishment task reports its first poll.
     StartEstablishment { slot: u8 },
     /// The establishment task reports its terminal result.
@@ -159,6 +161,7 @@ fn operation(lane: Lane) -> BoxedStrategy<Operation> {
                 .prop_map(|(slot, requirement)| Operation::Register { slot, requirement }),
             3 => slot.clone().prop_map(|slot| Operation::Cancel { slot }),
             6 => slot.clone().prop_map(|slot| Operation::Poll { slot }),
+            2 => slot.clone().prop_map(|slot| Operation::PollWithNewWaker { slot }),
             4 => slot.clone().prop_map(|slot| Operation::StartEstablishment { slot }),
             4 => slot.prop_map(|slot| Operation::CommitEstablishment { slot }),
             4 => Just(Operation::OfferReturnedH1),
@@ -171,6 +174,7 @@ fn operation(lane: Lane) -> BoxedStrategy<Operation> {
                 .prop_map(|(slot, requirement)| Operation::Register { slot, requirement }),
             3 => slot.clone().prop_map(|slot| Operation::Cancel { slot }),
             8 => slot.clone().prop_map(|slot| Operation::Poll { slot }),
+            2 => slot.clone().prop_map(|slot| Operation::PollWithNewWaker { slot }),
             5 => slot.clone().prop_map(|slot| Operation::StartEstablishment { slot }),
             4 => slot.prop_map(|slot| Operation::CommitEstablishment { slot }),
             8 => demand_selector().prop_map(|demand| Operation::ReserveDelivery { demand }),

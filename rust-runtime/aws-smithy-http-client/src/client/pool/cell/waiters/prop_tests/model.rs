@@ -14,7 +14,7 @@ use aws_smithy_runtime_api::client::result::ConnectorError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 
@@ -50,20 +50,19 @@ pub(super) fn token_of(outcome: &AcquisitionOutcome) -> u64 {
         .0
 }
 
-/// Counts wakes so the harness can prove a returned waker was this slot's.
+/// A queue method must hand the waker to its caller. Only the driver may
+/// wake it, after the queue returns and the caller would have unlocked.
 #[derive(Debug, Default)]
 pub(super) struct SlotWaker {
-    /// Times any waker built from this one has been woken.
-    wakes: AtomicUsize,
+    wake_expected: AtomicBool,
 }
 
 impl Wake for SlotWaker {
     fn wake(self: Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            self.wake_expected.swap(false, Ordering::SeqCst),
+            "unexpected wake"
+        );
     }
 }
 
@@ -87,7 +86,7 @@ pub(super) enum Phase {
     /// The establishment task started.
     LaunchStarted,
     /// Holds a terminal outcome; the next poll delivers it.
-    HasResult,
+    HasResult(u64),
     /// The record is gone but an establishment task is still outstanding.
     Detached,
 }
@@ -140,14 +139,18 @@ impl Slot {
         }
     }
 
-    /// Asserts that `waker` was built from this slot's waker.
-    ///
-    /// Proves identity by waking it once and observing this slot's count.
     pub(super) fn assert_owns_waker(&self, index: usize, waker: &Waker) {
-        let before = self.waker.wakes.load(Ordering::SeqCst);
-        waker.wake_by_ref();
-        let after = self.waker.wakes.load(Ordering::SeqCst);
-        assert_eq!(before + 1, after, "waker did not belong to slot {index}");
+        assert!(
+            waker.will_wake(&Waker::from(self.waker.clone())),
+            "wrong waker for slot {index}"
+        );
+    }
+
+    pub(super) fn wake(&self, index: usize, waker: Waker) {
+        self.assert_owns_waker(index, &waker);
+        self.waker.wake_expected.store(true, Ordering::SeqCst);
+        waker.wake();
+        assert!(!self.waker.wake_expected.load(Ordering::SeqCst));
     }
 
     /// Whether the record is in the queue.

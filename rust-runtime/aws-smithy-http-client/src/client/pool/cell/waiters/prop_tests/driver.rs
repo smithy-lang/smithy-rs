@@ -215,7 +215,8 @@ impl Harness {
         let applied = match operation.clone() {
             Operation::Register { slot, requirement } => self.register(slot, requirement),
             Operation::Cancel { slot } => self.cancel(slot),
-            Operation::Poll { slot } => self.poll(slot),
+            Operation::Poll { slot } => self.poll(slot, false),
+            Operation::PollWithNewWaker { slot } => self.poll(slot, true),
             Operation::StartEstablishment { slot } => self.start_establishment(slot),
             Operation::CommitEstablishment { slot } => self.commit_establishment(slot),
             Operation::ReserveDelivery { demand } => self.reserve_delivery(demand),
@@ -362,7 +363,7 @@ impl Harness {
             waker.is_some()
         );
         if let Some(waker) = waker {
-            slot.assert_owns_waker(index, &waker);
+            slot.wake(index, waker);
             slot.awaiting_wake = false;
             self.report.wakes += 1;
         }
@@ -522,12 +523,12 @@ impl Harness {
                 self.retire_slot(index);
                 self.report.cancel_admitted += 1;
             }
-            Phase::HasResult => {
+            Phase::HasResult(token) => {
                 let cancelled = cancelled.expect("ready attempt cancels");
                 assert!(cancelled.demand_updates.iter().all(Option::is_none));
                 let [first, second] = cancelled.returned_steps;
                 assert!(
-                    matches!(first, Some(AcquisitionStep::Resolved(_))),
+                    matches!(&first, Some(AcquisitionStep::Resolved(outcome)) if token_of(outcome) == token),
                     "ready cancel did not return its outcome"
                 );
                 assert!(second.is_none());
@@ -546,26 +547,37 @@ impl Harness {
         true
     }
 
-    fn poll(&mut self, slot: u8) -> bool {
+    fn poll(&mut self, slot: u8, replace_waker: bool) -> bool {
         // Polling a cancelled or consumed attempt is a caller-contract panic.
         let Some(index) = self.resolve_live(slot, |slot| {
             !matches!(slot.phase, Phase::CancelledReserved | Phase::Detached)
         }) else {
             return false;
         };
-        self.poll_slot(index);
+        self.poll_slot(index, replace_waker);
         true
     }
 
     /// Polls one slot and checks the result against its expected phase.
-    fn poll_slot(&mut self, index: usize) {
-        let current = self.slots[index].as_ref().expect("polled empty slot");
+    fn poll_slot(&mut self, index: usize, replace_waker: bool) {
+        let current = self.slots[index].as_mut().expect("polled empty slot");
         let waiter = current.waiter;
         let phase = current.phase;
         let registered = current.awaiting_wake;
-        let mut waker = Some(Waker::from(current.waker.clone()));
+        let previous = Waker::from(current.waker.clone());
+        if replace_waker {
+            current.waker = Default::default();
+        }
+        let incoming = Waker::from(current.waker.clone());
+        let mut waker = Some(incoming.clone());
 
         let polled = self.queue.poll_waiter(waiter, &mut waker);
+        if polled.is_ready() {
+            assert!(
+                waker.as_ref().is_some_and(|w| w.will_wake(&incoming)),
+                "ready poll consumed the incoming waker"
+            );
+        }
         match (phase, polled) {
             (Phase::Admitted, Poll::Ready(step @ AcquisitionStep::StartEstablishment(_))) => {
                 self.absorb_step(step);
@@ -575,7 +587,12 @@ impl Harness {
                 current.awaiting_wake = false;
                 self.report.polls_start += 1;
             }
-            (Phase::HasResult, Poll::Ready(AcquisitionStep::Resolved(outcome))) => {
+            (Phase::HasResult(token), Poll::Ready(AcquisitionStep::Resolved(outcome))) => {
+                assert_eq!(
+                    token,
+                    token_of(&outcome),
+                    "wrong result delivered to {waiter:?}"
+                );
                 self.tokens.delivered(token_of(&outcome));
                 let current = self.slots[index].as_mut().expect("slot present");
                 current.awaiting_wake = false;
@@ -599,7 +616,10 @@ impl Harness {
                     "slot {index} ({phase:?}) pending poll handed back {waker:?}"
                 );
                 if let Some(waker) = &waker {
-                    current.assert_owns_waker(index, waker);
+                    assert!(
+                        waker.will_wake(&previous),
+                        "repoll returned the wrong waker"
+                    );
                 }
                 current.awaiting_wake = true;
                 self.report.polls_pending += 1;
@@ -666,7 +686,7 @@ impl Harness {
             ) => {
                 self.settle_waker(index, waker, awaiting);
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
+                current.phase = Phase::HasResult(token);
                 current.launch = Launch::Finished;
                 match launch {
                     Launch::Submitted => self.report.establish_committed_submitted += 1,
@@ -675,7 +695,7 @@ impl Harness {
                 }
             }
             (
-                Phase::HasResult | Phase::Detached,
+                Phase::HasResult(_) | Phase::Detached,
                 CellCommitOutcome::Refused { returned, waker },
             ) => {
                 assert!(waker.is_none(), "refused establishment carried a waker");
@@ -795,8 +815,12 @@ impl Harness {
                 self.absorb_steps([first, None]);
                 self.settle_waker(index, waker, awaiting);
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
-                current.pending_token = None;
+                current.phase = Phase::HasResult(
+                    current
+                        .pending_token
+                        .take()
+                        .expect("reserved attempt has a pending result"),
+                );
                 self.report.capacity_refused_pending += 1;
             }
             (Phase::CancelledReserved, CellCommitOutcome::Refused { returned, waker }) => {
@@ -855,7 +879,7 @@ impl Harness {
             (Phase::Reserved, CellCommitOutcome::Committed { waker }) => {
                 self.settle_waker(index, waker, awaiting);
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
+                current.phase = Phase::HasResult(token);
                 self.report.borrowed_committed += 1;
             }
             (Phase::ReservedWithPending, CellCommitOutcome::Refused { returned, waker }) => {
@@ -870,8 +894,12 @@ impl Harness {
                 self.absorb_steps([first, None]);
                 self.settle_waker(index, waker, awaiting);
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
-                current.pending_token = None;
+                current.phase = Phase::HasResult(
+                    current
+                        .pending_token
+                        .take()
+                        .expect("reserved attempt has a pending result"),
+                );
                 self.report.borrowed_refused_pending += 1;
             }
             (Phase::CancelledReserved, CellCommitOutcome::Refused { returned, waker }) => {
@@ -965,9 +993,18 @@ impl Harness {
         }
         let token = self.tokens.allocate();
 
-        let (waiter, resolution) =
-            self.queue
-                .offer_h2_activation(cutoff, move |_| tagged_outcome(token), &self.group);
+        let (waiter, resolution) = self.queue.offer_h2_activation(
+            cutoff,
+            |recipient| {
+                assert_eq!(
+                    expected.map(|(_, waiter)| waiter),
+                    Some(recipient),
+                    "wrong H2 activation callback recipient"
+                );
+                tagged_outcome(token)
+            },
+            &self.group,
+        );
 
         assert_eq!(
             expected.map(|(_, waiter)| waiter),
@@ -1030,7 +1067,7 @@ impl Harness {
         match phase {
             Phase::Waiting => {
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
+                current.phase = Phase::HasResult(token);
                 let (retired, successor) = self.expect_head_departure();
                 assert_eq!(
                     [Some(retired), successor],
@@ -1070,7 +1107,7 @@ impl Harness {
                 assert!(!awaiting, "admitted attempt had an outstanding poll");
                 self.settle_waker(index, waker, false);
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
+                current.phase = Phase::HasResult(token);
                 match offer {
                     Offer::H1 => self.report.h1_to_admitted += 1,
                     Offer::H2 => self.report.h2_to_admitted += 1,
@@ -1081,7 +1118,7 @@ impl Harness {
                 assert!(returned_step.is_none());
                 self.settle_waker(index, waker, awaiting);
                 let current = self.slots[index].as_mut().expect("slot present");
-                current.phase = Phase::HasResult;
+                current.phase = Phase::HasResult(token);
                 match offer {
                     Offer::H1 => self.report.h1_to_launching += 1,
                     Offer::H2 => self.report.h2_to_launching += 1,
@@ -1175,7 +1212,7 @@ impl Harness {
             {
                 count_step(&mut steps);
                 match (phase, launch) {
-                    (Phase::Admitted | Phase::HasResult, _) => self.poll_slot(index),
+                    (Phase::Admitted | Phase::HasResult(_), _) => self.poll_slot(index, false),
                     // Alternate the two orders an establishment task can
                     // report in: started first, as tasks normally are, or
                     // straight from submission, as a task dropped unpolled.
@@ -1283,7 +1320,9 @@ impl Harness {
                         ..
                     },
                 ) => true,
-                (Phase::HasResult, WaiterState::Ready(_)) => true,
+                (Phase::HasResult(expected), WaiterState::Ready(outcome)) => {
+                    expected == token_of(outcome)
+                }
                 _ => false,
             };
             assert!(
