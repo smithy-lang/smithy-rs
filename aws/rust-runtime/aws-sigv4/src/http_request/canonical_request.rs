@@ -47,6 +47,26 @@ const SIGV4_SENSITIVE_HEADERS: &[&str] = &[
     "x-amz-server-side-encryption-customer-key-md5",
     "x-amz-copy-source-server-side-encryption-customer-key",
     "x-amz-copy-source-server-side-encryption-customer-key-md5",
+    // Header values that AWS service models mark `@sensitive`: Amazon S3 SSE-KMS encryption
+    // context and key ID, also as S3 Object Lambda forwards it
+    "x-amz-server-side-encryption-context",
+    "x-amz-server-side-encryption-aws-kms-key-id",
+    "x-amz-fwd-header-x-amz-server-side-encryption-aws-kms-key-id",
+    // Amazon Lex runtime V1 and V2
+    "x-amz-lex-active-contexts",
+    "x-amz-lex-encoded-input-transcript",
+    "x-amz-lex-encoded-message",
+    "x-amz-lex-message",
+    "x-amz-lex-request-attributes",
+    "x-amz-lex-session-attributes",
+    "x-amz-lex-session-state",
+    // Amazon Bedrock runtime request metadata
+    "x-amzn-bedrock-request-metadata",
+    // Amazon SageMaker runtime custom attributes and SageMaker Gateway Runtime identity token
+    "x-amzn-sagemaker-custom-attributes",
+    "x-amzn-sagemaker-customer-identity-token",
+    // AWS Wickr Admin API client token
+    "x-client-token",
 ];
 
 pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
@@ -1482,6 +1502,54 @@ mod tests {
                 "{name}: {output}"
             );
         }
+    }
+
+    #[test]
+    fn signer_logs_redact_modeled_sensitive_headers() {
+        // `@httpHeader` names whose members target `@sensitive` shapes in AWS service models.
+        // aws-sigv4 receives header values as plain strings, so its name list is the only thing
+        // that keeps them out of the "signing request" and canonical request TRACE events.
+        let mut leaked = Vec::new();
+        for name in [
+            // Amazon S3 SSEKMSEncryptionContext and SSEKMSKeyId
+            "x-amz-server-side-encryption-context",
+            "x-amz-server-side-encryption-aws-kms-key-id",
+            "x-amz-fwd-header-x-amz-server-side-encryption-aws-kms-key-id",
+            // Amazon Lex runtime V1 and V2
+            "x-amz-lex-active-contexts",
+            "x-amz-lex-encoded-input-transcript",
+            "x-amz-lex-encoded-message",
+            "x-amz-lex-message",
+            "x-amz-lex-request-attributes",
+            "x-amz-lex-session-attributes",
+            "x-amz-lex-session-state",
+            // Amazon Bedrock runtime request metadata
+            "x-amzn-bedrock-request-metadata",
+            // Amazon SageMaker runtime custom attributes and SageMaker Gateway Runtime identity token
+            "x-amzn-sagemaker-custom-attributes",
+            "x-amzn-sagemaker-customer-identity-token",
+            // AWS Wickr Admin API client token
+            "x-client-token",
+        ] {
+            let request = http::Request::builder()
+                .uri("https://example.amazonaws.com/")
+                .header(name, "SECRETMODELEDMARKER")
+                .body("")
+                .unwrap()
+                .into();
+            let request = SignableRequest::from(&request);
+            let identity = Credentials::for_tests().into();
+            let signing_params = signing_params(&identity, SigningSettings::default());
+            let creq = CanonicalRequest::from(&request, &signing_params).unwrap();
+            let canonical_request = format!("{}", creq.redacted());
+            let signable_request = format!("{request:?}");
+            if canonical_request.contains("SECRETMODELEDMARKER")
+                || signable_request.contains("SECRETMODELEDMARKER")
+            {
+                leaked.push(name);
+            }
+        }
+        assert!(leaked.is_empty(), "logged in clear: {leaked:?}");
     }
 
     #[test]

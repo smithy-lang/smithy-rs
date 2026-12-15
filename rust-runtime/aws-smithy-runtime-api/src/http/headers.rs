@@ -34,6 +34,26 @@ const DENYLIST: &[&str] = &[
     "x-amz-server-side-encryption-customer-key-md5",
     "x-amz-copy-source-server-side-encryption-customer-key",
     "x-amz-copy-source-server-side-encryption-customer-key-md5",
+    // Header values that AWS service models mark `@sensitive`: Amazon S3 SSE-KMS encryption
+    // context and key ID, also as S3 Object Lambda forwards it
+    "x-amz-server-side-encryption-context",
+    "x-amz-server-side-encryption-aws-kms-key-id",
+    "x-amz-fwd-header-x-amz-server-side-encryption-aws-kms-key-id",
+    // Amazon Lex runtime V1 and V2
+    "x-amz-lex-active-contexts",
+    "x-amz-lex-encoded-input-transcript",
+    "x-amz-lex-encoded-message",
+    "x-amz-lex-message",
+    "x-amz-lex-request-attributes",
+    "x-amz-lex-session-attributes",
+    "x-amz-lex-session-state",
+    // Amazon Bedrock runtime request metadata
+    "x-amzn-bedrock-request-metadata",
+    // Amazon SageMaker runtime custom attributes and SageMaker Gateway Runtime identity token
+    "x-amzn-sagemaker-custom-attributes",
+    "x-amzn-sagemaker-customer-identity-token",
+    // AWS Wickr Admin API client token
+    "x-client-token",
 ];
 
 fn is_sensitive(name: &str) -> bool {
@@ -1118,6 +1138,43 @@ mod redaction_tests {
             assert!(output.contains(name), "{name}: {output}");
             assert!(output.contains("** redacted"), "{name}: {output}");
         }
+    }
+
+    #[test]
+    fn debug_redacts_modeled_sensitive_headers() {
+        // `@httpHeader` names whose members target `@sensitive` shapes in AWS service models. By
+        // name, they are also redacted in responses, whose header values clients do not mark.
+        let mut leaked = Vec::new();
+        for name in [
+            // Amazon S3 SSEKMSEncryptionContext and SSEKMSKeyId
+            "x-amz-server-side-encryption-context",
+            "x-amz-server-side-encryption-aws-kms-key-id",
+            "x-amz-fwd-header-x-amz-server-side-encryption-aws-kms-key-id",
+            // Amazon Lex runtime V1 and V2
+            "x-amz-lex-active-contexts",
+            "x-amz-lex-encoded-input-transcript",
+            "x-amz-lex-encoded-message",
+            "x-amz-lex-message",
+            "x-amz-lex-request-attributes",
+            "x-amz-lex-session-attributes",
+            "x-amz-lex-session-state",
+            // Amazon Bedrock runtime request metadata
+            "x-amzn-bedrock-request-metadata",
+            // Amazon SageMaker runtime custom attributes and SageMaker Gateway Runtime identity token
+            "x-amzn-sagemaker-custom-attributes",
+            "x-amzn-sagemaker-customer-identity-token",
+            // AWS Wickr Admin API client token
+            "x-client-token",
+        ] {
+            let mut headers = Headers::new();
+            headers.insert(name, "SECRETMODELEDMARKER");
+            let output = format!("{:?}", headers);
+            assert!(output.contains(name), "{name}: {output}");
+            if output.contains("SECRETMODELEDMARKER") {
+                leaked.push(name);
+            }
+        }
+        assert!(leaked.is_empty(), "logged in clear: {leaked:?}");
     }
 
     #[test]
