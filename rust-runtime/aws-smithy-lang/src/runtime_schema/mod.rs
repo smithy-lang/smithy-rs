@@ -61,9 +61,9 @@
 //! - One schema per selected root data shape, and one per member of every structure, union,
 //!   list, and map. Enums are strings and intEnums are integers. Services, resources, and
 //!   operations have no schema.
-//! - Member schemas carry their own traits plus the `@timestampFormat`, `@mediaType`, and
-//!   `@streaming` of their target, and members that target a list or map reference the
-//!   target's member schemas. Each modeled member has exactly one schema.
+//! - Member schemas carry their own traits plus the `@timestampFormat`, `@mediaType`,
+//!   `@streaming`, and `@sensitive` of their target, and members that target a list or map
+//!   reference the target's member schemas. Each modeled member has exactly one schema.
 //! - Structures and unions carry their schema-relevant traits; as in generated code, other
 //!   roots carry none.
 //! - Each operation has its own input root: the input structure's ID, members, and traits plus

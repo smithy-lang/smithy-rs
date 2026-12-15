@@ -67,16 +67,31 @@ class ServiceErrorGenerator(
 
     private val sdkError = RuntimeType.sdkError(codegenContext.runtimeConfig)
 
+    /**
+     * Operations a service may have before its per-operation `From` impls move out of `error_meta`.
+     *
+     * Each operation contributes two `From` impls, so a large service pushes `error_meta.rs` past
+     * CI's 1 MiB generated-file check. The threshold sits well below where that happens because an
+     * operation's contribution scales with how many errors it declares, and the most error-dense
+     * services reach the limit with far fewer operations than the sparsest. At or below the
+     * threshold, generated output is unchanged.
+     */
+    private val maxInlineOperations = 250
+
     fun render(crate: RustCrate) {
-        crate.withModule(RustModule.private("error_meta")) {
+        val errorMeta = RustModule.private("error_meta")
+        val splitConversions = operations.size > maxInlineOperations
+
+        crate.withModule(errorMeta) {
             renderDefinition()
             renderImplDisplay()
             renderImplFromBuildError()
             renderImplProvideErrorMetadata()
-            // Every operation error can be converted into service::Error
-            operations.forEach { operationShape ->
-                // operation errors
-                renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
+            // Every operation error converts into service::Error, here or in its own module below.
+            if (!splitConversions) {
+                operations.forEach { operationShape ->
+                    renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
+                }
             }
             // Every waiter error can be converted into service::Error
             if (operations.any { it.hasTrait<WaitableTrait>() }) {
@@ -123,6 +138,18 @@ class ServiceErrorGenerator(
                 }
             }
             writeCustomizations(customizations, ErrorSection.ServiceErrorAdditionalTraitImpls(allErrors))
+        }
+        if (splitConversions) {
+            // A `From` impl applies crate-wide wherever it is written, so moving these leaves the
+            // crate's API unchanged. Each one goes to the module that already declares the
+            // operation error it converts, which adds no new files and leaves `error_meta` with no
+            // `mod` declarations to carry.
+            operations.forEach { operationShape ->
+                crate.withModule(symbolProvider.moduleForOperationError(operationShape)) {
+                    rust("use crate::Error;")
+                    renderImplFrom(symbolProvider.symbolForOperationError(operationShape), operationShape.errors)
+                }
+            }
         }
         crate.lib { rust("pub use error_meta::Error;") }
     }

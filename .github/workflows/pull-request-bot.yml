@@ -108,6 +108,10 @@ jobs:
     - uses: dtolnay/rust-toolchain@master
       with:
         toolchain: ${{ env.rust_nightly_version }}
+    # PyO3 0.20, used by aws-smithy-http-server-python, builds only against Python 3.12 or older
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
     - name: Generate doc preview
       id: generate-preview
       # Only generate three of the smallest services since the doc build can be very large. STS, SSO, and SignIn must be

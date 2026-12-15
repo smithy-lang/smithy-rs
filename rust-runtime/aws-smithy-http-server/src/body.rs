@@ -54,7 +54,11 @@ pub type BoxBodySync = http_body_util::combinators::BoxBody<Bytes, Error>;
 ///
 /// [`SdkBody::from_body_1_x`]: aws_smithy_types::body::SdkBody::from_body_1_x
 #[derive(Debug)]
-pub struct RequestBody(BodyInner);
+pub struct RequestBody {
+    inner: BodyInner,
+    /// Times reads of the body, if standard metrics are being collected for its request.
+    read_timer: Option<crate::metrics::ReadTimer>,
+}
 
 /// The default request body: the schema pipeline over hyper's transport body.
 pub type Body = RequestBody;
@@ -78,20 +82,36 @@ impl RequestBody {
     /// Wraps any compatible HTTP body without polling it.
     ///
     /// A hyper incoming body and an already-wrapped `RequestBody` stay unerased; any other
-    /// body type is erased into a boxed state.
+    /// body type is erased into a boxed state. The body need not be `Sync`.
     pub fn new<T>(body: T) -> Self
     where
-        T: http_body::Body<Data = Bytes> + Send + Sync + 'static,
+        T: http_body::Body<Data = Bytes> + Send + 'static,
         T::Error: Into<BoxError>,
     {
         try_downcast::<Self, T>(body)
-            .or_else(|body| try_downcast::<hyper::body::Incoming, T>(body).map(|body| Self(BodyInner::Hyper(body))))
-            .unwrap_or_else(|body| Self(BodyInner::Boxed(boxed_sync(body))))
+            .or_else(|body| {
+                try_downcast::<hyper::body::Incoming, T>(body).map(|body| Self::from_inner(BodyInner::Hyper(body)))
+            })
+            .or_else(|body| try_downcast::<BoxBodySync, T>(body).map(|body| Self::from_inner(BodyInner::Boxed(body))))
+            .unwrap_or_else(|body| Self::from_inner(BodyInner::Boxed(boxed_sync(SyncBody::new(body)))))
+    }
+
+    fn from_inner(inner: BodyInner) -> Self {
+        Self {
+            inner,
+            read_timer: None,
+        }
+    }
+
+    /// Times reads of this body with `timer`, replacing any timer it already has.
+    pub(crate) fn with_read_timer(mut self, timer: crate::metrics::ReadTimer) -> Self {
+        self.read_timer = Some(timer);
+        self
     }
 
     /// Builds an already-buffered body, preserving any trailers read with the content.
     pub(crate) fn buffered(bytes: Bytes, trailers: Option<http::HeaderMap>) -> Self {
-        Self(BodyInner::Buffered {
+        Self::from_inner(BodyInner::Buffered {
             bytes: Some(bytes),
             trailers,
             tail: None,
@@ -111,7 +131,7 @@ impl RequestBody {
         if prefix.is_empty() && trailers.is_none() {
             return tail;
         }
-        Self(BodyInner::Buffered {
+        Self::from_inner(BodyInner::Buffered {
             bytes: Some(prefix).filter(|bytes| !bytes.is_empty()),
             trailers,
             tail: Some(Box::new(tail)),
@@ -120,7 +140,7 @@ impl RequestBody {
 
     // Only unpolled, completely buffered bodies qualify for complete-content reuse.
     pub(crate) fn buffered_content(&self) -> Option<&Bytes> {
-        match &self.0 {
+        match &self.inner {
             BodyInner::Buffered { bytes, tail: None, .. } => bytes.as_ref(),
             _ => None,
         }
@@ -128,7 +148,7 @@ impl RequestBody {
 
     /// Creates an empty request body.
     pub fn empty() -> Self {
-        Self(BodyInner::Buffered {
+        Self::from_inner(BodyInner::Buffered {
             bytes: None,
             trailers: None,
             tail: None,
@@ -152,7 +172,7 @@ impl Default for RequestBody {
 /// Other compatible HTTP bodies can be wrapped with [`RequestBody::new`].
 impl From<hyper::body::Incoming> for Body {
     fn from(body: hyper::body::Incoming) -> Self {
-        Self(BodyInner::Hyper(body))
+        Self::from_inner(BodyInner::Hyper(body))
     }
 }
 
@@ -194,28 +214,16 @@ impl http_body::Body for RequestBody {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Error>>> {
-        match &mut self.0 {
-            BodyInner::Hyper(body) => std::pin::Pin::new(body)
-                .poll_frame(cx)
-                .map(|frame| frame.map(|result| result.map_err(Error::new))),
-            BodyInner::Boxed(body) => std::pin::Pin::new(body).poll_frame(cx),
-            BodyInner::Buffered { bytes, trailers, tail } => {
-                if let Some(bytes) = bytes.take().filter(|bytes| !bytes.is_empty()) {
-                    return std::task::Poll::Ready(Some(Ok(http_body::Frame::data(bytes))));
-                }
-                if let Some(remaining) = tail {
-                    match std::pin::Pin::new(remaining.as_mut()).poll_frame(cx) {
-                        std::task::Poll::Ready(None) => *tail = None,
-                        other => return other,
-                    }
-                }
-                std::task::Poll::Ready(trailers.take().map(http_body::Frame::trailers).map(Ok))
-            }
+        let this = &mut *self;
+        let poll = poll_inner_frame(&mut this.inner, cx);
+        if let Some(timer) = &mut this.read_timer {
+            timer.observe(&poll);
         }
+        poll
     }
 
     fn is_end_stream(&self) -> bool {
-        match &self.0 {
+        match &self.inner {
             BodyInner::Hyper(body) => body.is_end_stream(),
             BodyInner::Boxed(body) => body.is_end_stream(),
             BodyInner::Buffered { bytes, trailers, tail } => {
@@ -226,7 +234,7 @@ impl http_body::Body for RequestBody {
         }
     }
     fn size_hint(&self) -> http_body::SizeHint {
-        match &self.0 {
+        match &self.inner {
             BodyInner::Hyper(body) => body.size_hint(),
             BodyInner::Boxed(body) => body.size_hint(),
             BodyInner::Buffered { bytes, tail, .. } => {
@@ -241,6 +249,30 @@ impl http_body::Body for RequestBody {
                 }
                 hint
             }
+        }
+    }
+}
+
+fn poll_inner_frame(
+    inner: &mut BodyInner,
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Error>>> {
+    match inner {
+        BodyInner::Hyper(body) => std::pin::Pin::new(body)
+            .poll_frame(cx)
+            .map(|frame| frame.map(|result| result.map_err(Error::new))),
+        BodyInner::Boxed(body) => std::pin::Pin::new(body).poll_frame(cx),
+        BodyInner::Buffered { bytes, trailers, tail } => {
+            if let Some(bytes) = bytes.take().filter(|bytes| !bytes.is_empty()) {
+                return std::task::Poll::Ready(Some(Ok(http_body::Frame::data(bytes))));
+            }
+            if let Some(remaining) = tail {
+                match std::pin::Pin::new(remaining.as_mut()).poll_frame(cx) {
+                    std::task::Poll::Ready(None) => *tail = None,
+                    other => return other,
+                }
+            }
+            std::task::Poll::Ready(trailers.take().map(http_body::Frame::trailers).map(Ok))
         }
     }
 }
@@ -285,6 +317,61 @@ where
     B: Into<Bytes>,
 {
     boxed_sync(http_body_util::Full::new(body.into()))
+}
+
+pin_project_lite::pin_project! {
+    /// Makes a `Send` body `Sync`, so that it can be erased into a [`BoxBodySync`].
+    ///
+    /// A body is only ever polled through a mutable reference, so it is never accessed from more
+    /// than one thread at a time. Since [`SyncWrapper`](sync_wrapper::SyncWrapper) never provides
+    /// shared access to the body, its end-of-stream state and size hint are copied from it when it
+    /// is wrapped, and again after each poll.
+    struct SyncBody<B> {
+        #[pin]
+        body: sync_wrapper::SyncWrapper<B>,
+        is_end_stream: bool,
+        size_hint: http_body::SizeHint,
+    }
+}
+
+impl<B: http_body::Body> SyncBody<B> {
+    fn new(body: B) -> Self {
+        Self {
+            is_end_stream: body.is_end_stream(),
+            size_hint: body.size_hint(),
+            body: sync_wrapper::SyncWrapper::new(body),
+        }
+    }
+}
+
+impl<B> http_body::Body for SyncBody<B>
+where
+    B: http_body::Body<Data = Bytes>,
+{
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, B::Error>>> {
+        let this = self.project();
+        let mut body = this.body.get_pin_mut();
+        let poll = body.as_mut().poll_frame(cx);
+        *this.is_end_stream = body.is_end_stream();
+        *this.size_hint = body.size_hint();
+        poll
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.is_end_stream
+    }
+
+    // `SizeHint` is only `Copy` in `http-body` 1.1 and later; this crate also supports 1.0.
+    #[allow(clippy::clone_on_copy)]
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.size_hint.clone()
+    }
 }
 
 fn try_downcast<T, K>(k: K) -> Result<T, K>

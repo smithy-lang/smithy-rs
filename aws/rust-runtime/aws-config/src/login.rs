@@ -10,6 +10,7 @@ mod cache;
 mod dpop;
 mod token;
 
+use crate::identity::IdentityCache;
 use crate::login::cache::{load_cached_token, save_cached_token};
 use crate::login::token::{LoginToken, LoginTokenError};
 use crate::provider_config::ProviderConfig;
@@ -17,12 +18,15 @@ use aws_credential_types::credential_feature::AwsCredentialFeature;
 use aws_credential_types::provider;
 use aws_credential_types::provider::future;
 use aws_credential_types::provider::ProvideCredentials;
+use aws_credential_types::{Credentials, StaticStabilityEligible};
 use aws_sdk_signin::config::Builder as SignInClientConfigBuilder;
 use aws_sdk_signin::operation::create_o_auth2_token::CreateOAuth2TokenError;
 use aws_sdk_signin::types::{CreateOAuth2TokenRequestBody, OAuth2ErrorCode};
 use aws_sdk_signin::Client as SignInClient;
 use aws_smithy_async::time::SharedTimeSource;
 use aws_smithy_runtime::expiring_cache::ExpiringCache;
+use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
+use aws_smithy_runtime_api::client::identity::Identity;
 use aws_types::os_shim_internal::{Env, Fs};
 use aws_types::SdkConfig;
 use std::sync::Arc;
@@ -42,7 +46,7 @@ pub(super) const PROVIDER_NAME: &str = "Login";
 #[derive(Debug)]
 pub struct LoginCredentialsProvider {
     inner: Arc<Inner>,
-    token_cache: ExpiringCache<LoginToken, LoginTokenError>,
+    token_cache: Option<ExpiringCache<LoginToken, LoginTokenError>>,
 }
 
 #[derive(Debug)]
@@ -54,6 +58,15 @@ struct Inner {
     sdk_config: SdkConfig,
     time_source: SharedTimeSource,
     last_refresh_attempt: Mutex<Option<SystemTime>>,
+    // This flag is true at v2026_12_14 and later, where the default identity cache is the
+    // StaticStabilityCache. That cache owns caching and refresh scheduling, so this provider
+    // loads the token from disk on every call and returns an error when a refresh fails. For
+    // older behavior versions the flag is false, and this provider keeps its own token cache
+    // with a 30-second refresh cooldown.
+    static_stability_via_cache: bool,
+    // Access key ID of credentials that the identity cache invalidated after a service rejected
+    // them. While the cached token still holds that key, the next call refreshes through Sign-In.
+    invalidated_access_key_id: Mutex<Option<String>>,
 }
 
 impl LoginCredentialsProvider {
@@ -73,7 +86,51 @@ impl LoginCredentialsProvider {
     }
 
     async fn resolve_token(&self) -> Result<LoginToken, LoginTokenError> {
-        let token_cache = self.token_cache.clone();
+        if self.inner.static_stability_via_cache {
+            return self.resolve_token_from_source().await;
+        }
+        self.legacy_resolve_token().await
+    }
+
+    async fn resolve_token_from_source(&self) -> Result<LoginToken, LoginTokenError> {
+        let inner = &self.inner;
+        let mut token = load_cached_token(&inner.env, &inner.fs, &inner.session_arn).await?;
+
+        let now = inner.time_source.now();
+        let expires_soon = token.expires_at() - REFRESH_BUFFER_TIME <= now;
+        // A service rejected these credentials, so the cached token cannot be reused even when it
+        // is not expiring. If the token holds a different key, another process already refreshed
+        // it, and the token is good to use.
+        let rejected = {
+            let mut invalidated = inner.invalidated_access_key_id.lock().unwrap();
+            let rejected = invalidated.as_deref() == Some(token.access_token.access_key_id());
+            if !rejected {
+                *invalidated = None;
+            }
+            rejected
+        };
+
+        if expires_soon || rejected {
+            tracing::debug!(
+                expires_soon,
+                rejected,
+                "refreshing Login token because it is expiring or was rejected"
+            );
+            // On failure the error goes to the identity cache, and the rejected key stays recorded
+            // so the next attempt refreshes again.
+            token = Self::refresh_cached_token(inner, &token, now).await?;
+            *inner.invalidated_access_key_id.lock().unwrap() = None;
+        }
+
+        Ok(token)
+    }
+
+    async fn legacy_resolve_token(&self) -> Result<LoginToken, LoginTokenError> {
+        let token_cache = self
+            .token_cache
+            .as_ref()
+            .expect("token_cache is always Some when static_stability_via_cache is false")
+            .clone();
         if let Some(token) = token_cache
             .yield_or_clear_if_expired(self.inner.time_source.now())
             .await
@@ -141,9 +198,15 @@ impl LoginCredentialsProvider {
         now: SystemTime,
     ) -> Result<LoginToken, LoginTokenError> {
         let dpop_auth_scheme = dpop::DPoPAuthScheme::new(&cached_token.dpop_key)?;
-        let client_config = SignInClientConfigBuilder::from(&inner.sdk_config)
+        let mut config_builder = SignInClientConfigBuilder::from(&inner.sdk_config);
+        if let Some(region) = &cached_token.sign_in_region {
+            tracing::debug!(region = %region, "using signInRegion from cached Login token for refresh");
+            config_builder.set_region(Some(region.clone()));
+        }
+        let client_config = config_builder
             .auth_scheme_resolver(dpop::DPoPAuthSchemeOptionResolver)
             .push_auth_scheme(dpop_auth_scheme)
+            .identity_cache(IdentityCache::no_cache())
             .build();
 
         let client = SignInClient::from_conf(client_config);
@@ -162,18 +225,11 @@ impl LoginCredentialsProvider {
             .await
             .map_err(|err| {
                 let service_err = err.into_service_error();
-                let message = match &service_err {
-                    CreateOAuth2TokenError::AccessDeniedException(e) => match e.error {
-                        OAuth2ErrorCode::InsufficientPermissions => Some("Unable to refresh credentials due to insufficient permissions. You may be missing permission for the 'CreateOAuth2Token' action.".to_string()),
-                        OAuth2ErrorCode::TokenExpired => Some("Your session has expired. Please reauthenticate.".to_string()),
-                        OAuth2ErrorCode::UserCredentialsChanged => Some("Unable to refresh credentials because of a change in your password. Please reauthenticate with your new password.".to_string()),
-                        _ => None,
-                    }
-                    _ => None,
-                };
+                let (message, non_recoverable) = refresh_failure(&service_err);
 
                 LoginTokenError::RefreshFailed {
                     message,
+                    non_recoverable,
                     source: service_err.into(),
                 }
             })?;
@@ -200,6 +256,18 @@ impl LoginCredentialsProvider {
         creds
             .get_property_mut_or_default::<Vec<AwsCredentialFeature>>()
             .push(feat);
+        // The identity cache calls this hook when a service rejects these credentials.
+        let inner = Arc::downgrade(&self.inner);
+        creds.set_property(StaticStabilityEligible::with_invalidation_hook(
+            move |rejected: &Identity| {
+                if let (Some(inner), Some(creds)) =
+                    (inner.upgrade(), rejected.data::<Credentials>())
+                {
+                    *inner.invalidated_access_key_id.lock().unwrap() =
+                        Some(creds.access_key_id().into());
+                }
+            },
+        ));
         Ok(creds)
     }
 }
@@ -210,6 +278,22 @@ impl ProvideCredentials for LoginCredentialsProvider {
         Self: 'a,
     {
         future::ProvideCredentials::new(self.credentials())
+    }
+}
+
+// Maps a failed `CreateOAuth2Token` refresh to an optional actionable message and whether the
+// failure is non-recoverable. A non-recoverable failure needs the user to sign in again, so the
+// identity cache raises it immediately.
+fn refresh_failure(err: &CreateOAuth2TokenError) -> (Option<String>, bool) {
+    match err {
+        CreateOAuth2TokenError::AccessDeniedException(e) => match e.error {
+            OAuth2ErrorCode::InsufficientPermissions => (Some("Unable to refresh credentials due to insufficient permissions. You may be missing permission for the 'CreateOAuth2Token' action.".to_string()), true),
+            OAuth2ErrorCode::TokenExpired => (Some("Your session has expired. Please reauthenticate.".to_string()), true),
+            OAuth2ErrorCode::UserCredentialsChanged => (Some("Unable to refresh credentials because of a change in your password. Please reauthenticate with your new password.".to_string()), true),
+            _ => (None, false),
+        },
+        CreateOAuth2TokenError::ValidationException(_) => (Some("Unable to refresh credentials because the Sign-In service rejected the refresh request. Please reauthenticate.".to_string()), true),
+        _ => (None, false),
     }
 }
 
@@ -240,6 +324,13 @@ impl Builder {
         let provider_config = self.provider_config.unwrap_or_default();
         let fs = provider_config.fs();
         let env = provider_config.env();
+        // An unset behavior version resolves to `latest()`, so a hand-built provider gets the
+        // StaticStabilityCache and lets that cache own static stability. Pin an older behavior
+        // version to keep this provider's own token cache and 30-second cooldown.
+        let static_stability_via_cache = provider_config
+            .behavior_version()
+            .unwrap_or_else(BehaviorVersion::latest)
+            .is_at_least(BehaviorVersion::v2026_12_14());
         let inner = Arc::new(Inner {
             fs,
             env,
@@ -248,11 +339,17 @@ impl Builder {
             sdk_config: provider_config.client_config(),
             time_source: provider_config.time_source(),
             last_refresh_attempt: Mutex::new(None),
+            static_stability_via_cache,
+            invalidated_access_key_id: Mutex::new(None),
         });
 
         LoginCredentialsProvider {
             inner,
-            token_cache: ExpiringCache::new(REFRESH_BUFFER_TIME),
+            token_cache: if static_stability_via_cache {
+                None
+            } else {
+                Some(ExpiringCache::new(REFRESH_BUFFER_TIME))
+            },
         }
     }
 }
@@ -295,6 +392,9 @@ mod test {
         cache_contents: HashMap<String, serde_json::Value>,
         #[serde(default)]
         mock_api_calls: Vec<MockApiCall>,
+        // The case is the refresh that follows the identity cache invalidating this key.
+        #[serde(default)]
+        invalidated_access_key_id: Option<String>,
         outcomes: Vec<Outcome>,
     }
 
@@ -305,6 +405,8 @@ mod test {
         response: Option<MockResponse>,
         #[serde(default)]
         response_code: Option<u16>,
+        #[serde(default)]
+        expected_request_uri: Option<String>,
     }
 
     #[derive(Deserialize, Debug, Clone)]
@@ -384,11 +486,13 @@ mod test {
             let env = Env::from_slice(&[("HOME", "/home/user")]);
 
             // Setup mock HTTP client
+            let captured_requests: CapturedRequests = Default::default();
             let http_client = if self.mock_api_calls.is_empty() {
                 crate::test_case::no_traffic_client()
             } else {
                 aws_smithy_runtime_api::client::http::SharedHttpClient::new(TestHttpClient::new(
                     &self.mock_api_calls,
+                    captured_requests.clone(),
                 ))
             };
 
@@ -403,9 +507,42 @@ mod test {
             let provider = LoginCredentialsProvider::builder(session_arn)
                 .configure(&provider_config)
                 .build();
+            if let Some(access_key_id) = &self.invalidated_access_key_id {
+                *provider.inner.invalidated_access_key_id.lock().unwrap() =
+                    Some(access_key_id.clone());
+            }
 
             // Call provider once and validate result against all outcomes
             let result = dbg!(provider.provide_credentials().await);
+
+            // Validate the request URI and the DPoP proof's `htu` claim
+            let captured = captured_requests.lock().unwrap().clone();
+            for (idx, mock) in self.mock_api_calls.iter().enumerate() {
+                let Some(expected_uri) = &mock.expected_request_uri else {
+                    continue;
+                };
+                let (uri, dpop) = captured
+                    .get(idx)
+                    .unwrap_or_else(|| panic!("no request captured for mock call {idx}"));
+                assert_eq!(
+                    expected_uri, uri,
+                    "request URI mismatch for mock call {idx}"
+                );
+                let dpop = dpop
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("no DPoP header on request {idx}"));
+                let payload_b64 = dpop.split('.').nth(1).expect("DPoP JWT has a payload");
+                let payload = base64_simd::URL_SAFE_NO_PAD
+                    .decode_to_vec(payload_b64)
+                    .expect("valid base64url DPoP payload");
+                let payload: serde_json::Value =
+                    serde_json::from_slice(&payload).expect("valid JSON DPoP payload");
+                assert_eq!(
+                    Some(expected_uri.as_str()),
+                    payload["htu"].as_str(),
+                    "DPoP htu mismatch for mock call {idx}"
+                );
+            }
 
             for outcome in &self.outcomes {
                 match outcome {
@@ -445,6 +582,12 @@ mod test {
                                 "refreshToken mismatch for {}",
                                 filename
                             );
+                            assert_eq!(
+                                expected.get("signInRegion"),
+                                actual.get("signInRegion"),
+                                "signInRegion mismatch for {}",
+                                filename
+                            );
                         }
                     }
                 }
@@ -452,16 +595,20 @@ mod test {
         }
     }
 
+    /// Request URI and `DPoP` header of each request the test connector received
+    type CapturedRequests = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
     #[derive(Debug, Clone)]
     struct TestHttpClient {
         inner: SharedHttpConnector,
     }
 
     impl TestHttpClient {
-        fn new(mock_calls: &[MockApiCall]) -> Self {
+        fn new(mock_calls: &[MockApiCall], requests: CapturedRequests) -> Self {
             Self {
                 inner: SharedHttpConnector::new(TestHttpConnector {
                     mock_calls: mock_calls.to_vec(),
+                    requests,
                 }),
             }
         }
@@ -480,10 +627,15 @@ mod test {
     #[derive(Debug, Clone)]
     struct TestHttpConnector {
         mock_calls: Vec<MockApiCall>,
+        requests: CapturedRequests,
     }
 
     impl HttpConnector for TestHttpConnector {
-        fn call(&self, _request: HttpRequest) -> HttpConnectorFuture {
+        fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+            self.requests.lock().unwrap().push((
+                request.uri().to_string(),
+                request.headers().get("dpop").map(str::to_owned),
+            ));
             if let Some(mock) = self.mock_calls.first() {
                 if let Some(code) = mock.response_code {
                     return HttpConnectorFuture::ready(Ok(HttpResponse::new(
@@ -531,6 +683,128 @@ mod test {
             test.check().await;
         }
         Ok(())
+    }
+
+    #[test]
+    fn refresh_failure_classification() {
+        use aws_sdk_signin::types::error::{
+            AccessDeniedException, InternalServerException, ValidationException,
+        };
+
+        let access_denied = |code| {
+            CreateOAuth2TokenError::AccessDeniedException(
+                AccessDeniedException::builder()
+                    .error(code)
+                    .message("denied")
+                    .build()
+                    .unwrap(),
+            )
+        };
+        for err in [
+            access_denied(OAuth2ErrorCode::TokenExpired),
+            access_denied(OAuth2ErrorCode::UserCredentialsChanged),
+            access_denied(OAuth2ErrorCode::InsufficientPermissions),
+            CreateOAuth2TokenError::ValidationException(
+                ValidationException::builder()
+                    .error(OAuth2ErrorCode::InvalidRequest)
+                    .message("invalid")
+                    .build()
+                    .unwrap(),
+            ),
+        ] {
+            let (message, non_recoverable) = refresh_failure(&err);
+            assert!(non_recoverable, "expected non-recoverable: {err:?}");
+            assert!(message.is_some(), "expected an actionable message: {err:?}");
+        }
+        for err in [
+            access_denied(OAuth2ErrorCode::ServerError),
+            CreateOAuth2TokenError::InternalServerException(
+                InternalServerException::builder()
+                    .error(OAuth2ErrorCode::ServerError)
+                    .message("internal")
+                    .build()
+                    .unwrap(),
+            ),
+        ] {
+            assert_eq!(
+                refresh_failure(&err),
+                (None, false),
+                "expected recoverable: {err:?}"
+            );
+        }
+    }
+
+    /// With a Sign-In endpoint override, the region does not pick the host, so a
+    /// `signInRegion` that is not a valid host label must not stop the refresh.
+    #[tokio::test]
+    async fn endpoint_override_with_malformed_sign_in_region_refreshes() {
+        let session_arn = "arn:aws:sts::012345678910:assumed-role/Admin/admin";
+        let cache_path = "/home/user/.aws/login/cache/4b0ba8f99f075c0633e122fd73346ce203a3faf18ea0310eb2d29df1bab2e255.json";
+        let cached_token = serde_json::json!({
+            "accessToken": {
+                "accessKeyId": "OLDEXPIREDKEY",
+                "secretAccessKey": "oldExpiredSecretKey",
+                "sessionToken": "oldExpiredSessionToken",
+                "accountId": "012345678901",
+                "expiresAt": "2020-01-01T00:00:00Z"
+            },
+            "tokenType": "aws_sigv4",
+            "clientId": "arn:aws:signin:::devtools/same-device",
+            "refreshToken": "valid_refresh_token",
+            "dpopKey": "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPt/u8InPLpQeQLJTvVX+sNDzni8vMDMt3Liu+nMBigfoAoGCCqGSM49\nAwEHoUQDQgAEILkGG7rNOnxiIJlMgimY1UPP8eDMFP0DAY6WGjngP4bvTAiUCQ/I\nffut2379uP+OBCm2ovGpBOJRgrl1RspUOQ==\n-----END EC PRIVATE KEY-----\n",
+            "signInRegion": "bad region!"
+        });
+        let fs = Fs::from_map(HashMap::from([(
+            cache_path.to_string(),
+            serde_json::to_vec(&cached_token).unwrap(),
+        )]));
+        let env = Env::from_slice(&[
+            ("HOME", "/home/user"),
+            (
+                "AWS_ENDPOINT_URL_SIGNIN",
+                "https://signin-proxy.example.com",
+            ),
+        ]);
+        let mock: MockApiCall = serde_json::from_value(serde_json::json!({
+            "response": {
+                "tokenOutput": {
+                    "accessToken": {
+                        "accessKeyId": "NEWREFRESHEDKEY",
+                        "secretAccessKey": "newRefreshedSecretKey",
+                        "sessionToken": "newRefreshedSessionToken"
+                    },
+                    "refreshToken": "new_refresh_token",
+                    "expiresIn": 900
+                }
+            }
+        }))
+        .unwrap();
+        let requests = CapturedRequests::default();
+        // 2025-11-19T00:00:00Z, the same fixed time as the SEP test cases
+        let now = UNIX_EPOCH + Duration::from_secs(1763510400);
+        let provider_config = ProviderConfig::empty()
+            .with_env(env)
+            .with_fs(fs)
+            .with_http_client(TestHttpClient::new(&[mock], requests.clone()))
+            .with_region(Some(Region::from_static("us-east-2")))
+            .with_sleep_impl(TokioSleep::new())
+            .with_time_source(SharedTimeSource::new(StaticTimeSource::new(now)));
+        let provider = LoginCredentialsProvider::builder(session_arn)
+            .configure(&provider_config)
+            .build();
+
+        let creds = provider
+            .provide_credentials()
+            .await
+            .expect("the endpoint override picks the host, so the refresh succeeds");
+        assert_eq!("NEWREFRESHEDKEY", creds.access_key_id());
+        let uris: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        assert_eq!(vec!["https://signin-proxy.example.com/v1/token"], uris);
     }
 
     /// How the first `CreateOAuth2Token` attempt fails before the retry succeeds

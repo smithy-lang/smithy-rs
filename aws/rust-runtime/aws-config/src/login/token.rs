@@ -9,6 +9,7 @@ use aws_credential_types::Credentials;
 use aws_sdk_signin::types::CreateOAuth2TokenResponseBody;
 use aws_smithy_json::deserialize::EscapeError;
 use aws_smithy_runtime_api::client::identity::Identity;
+use aws_types::region::Region;
 use std::error::Error as StdError;
 use std::fmt;
 use std::path::PathBuf;
@@ -24,6 +25,9 @@ pub(super) struct LoginToken {
     pub(super) refresh_token: Zeroizing<String>,
     pub(super) client_id: String,
     pub(super) dpop_key: Zeroizing<String>,
+    /// Region the session was created in (`signInRegion`). When present, it is
+    /// trimmed and a valid host label.
+    pub(super) sign_in_region: Option<Region>,
 }
 
 impl LoginToken {
@@ -58,6 +62,7 @@ impl LoginToken {
             refresh_token: Zeroizing::new(resp.refresh_token().to_string()),
             client_id: old_token.client_id.clone(),
             dpop_key: old_token.dpop_key.clone(),
+            sign_in_region: old_token.sign_in_region.clone(),
         }
     }
 }
@@ -71,6 +76,7 @@ impl fmt::Debug for LoginToken {
             .field("refresh_token", &self.refresh_token)
             .field("client_id", &self.client_id)
             .field("dpop_key", &"** redacted **")
+            .field("sign_in_region", &self.sign_in_region)
             .finish()
     }
 }
@@ -92,6 +98,7 @@ pub(super) enum LoginTokenError {
     WrongIdentityType(Identity),
     RefreshFailed {
         message: Option<String>,
+        non_recoverable: bool,
         source: Box<dyn StdError + Send + Sync>,
     },
     Other {
@@ -173,6 +180,21 @@ impl From<aws_smithy_json::deserialize::error::DeserializeError> for LoginTokenE
 
 impl From<LoginTokenError> for CredentialsError {
     fn from(val: LoginTokenError) -> CredentialsError {
+        let non_recoverable = matches!(
+            &val,
+            LoginTokenError::MissingField(_)
+                | LoginTokenError::JsonError(_)
+                | LoginTokenError::RefreshFailed {
+                    non_recoverable: true,
+                    ..
+                }
+        ) || matches!(
+            &val,
+            LoginTokenError::IoError { source, .. } if source.kind() == std::io::ErrorKind::NotFound
+        );
+        if non_recoverable {
+            return CredentialsError::non_recoverable(val);
+        }
         match val {
             LoginTokenError::FailedToFormatDateTime { .. } => {
                 CredentialsError::invalid_configuration(val)
@@ -185,6 +207,50 @@ impl From<LoginTokenError> for CredentialsError {
             LoginTokenError::RefreshFailed { .. } => CredentialsError::provider_error(val),
             LoginTokenError::WrongIdentityType(_) => CredentialsError::invalid_configuration(val),
             LoginTokenError::Other { .. } => CredentialsError::unhandled(val),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn is_non_recoverable(err: LoginTokenError) -> bool {
+        CredentialsError::from(err).is_non_recoverable()
+    }
+
+    #[test]
+    fn login_non_recoverable_classification() {
+        for err in [
+            LoginTokenError::MissingField("accessToken"),
+            LoginTokenError::IoError {
+                what: "read",
+                path: "/does/not/exist".into(),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            },
+            LoginTokenError::RefreshFailed {
+                message: None,
+                non_recoverable: true,
+                source: "access denied".into(),
+            },
+            LoginTokenError::JsonError("malformed".into()),
+        ] {
+            assert!(is_non_recoverable(err));
+        }
+        for err in [
+            LoginTokenError::ExpiredToken,
+            LoginTokenError::RefreshFailed {
+                message: None,
+                non_recoverable: false,
+                source: "server error".into(),
+            },
+            LoginTokenError::IoError {
+                what: "read",
+                path: "/denied".into(),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            },
+        ] {
+            assert!(!is_non_recoverable(err));
         }
     }
 }

@@ -1474,7 +1474,8 @@ mod tests {
     fn request_parts(uri: &str, headers: &[(&'static str, &str)]) -> (Uri, Headers) {
         let mut builder = http::Request::builder().method("POST").uri(uri);
         for (name, value) in headers {
-            builder = builder.header(*name, *value);
+            // `from_bytes`, because `http` 1.6.0's string conversions reject non-ASCII.
+            builder = builder.header(*name, http::HeaderValue::from_bytes(value.as_bytes()).unwrap());
         }
         let request =
             aws_smithy_runtime_api::http::Request::try_from(builder.body(()).unwrap()).expect("valid test request");
