@@ -109,6 +109,11 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
             ));
         }
     }
+    if let Some(interceptor) =
+        crate::checksum_required::http_checksum_required_interceptor(&operation_view)
+    {
+        components.push_interceptor(SharedInterceptor::permanent(interceptor));
+    }
     #[cfg(feature = "aws")]
     if let Some(interceptor) = crate::checksum::response_checksum_interceptor(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(interceptor));

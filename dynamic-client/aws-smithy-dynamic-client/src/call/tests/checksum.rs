@@ -30,6 +30,9 @@ const BODY_CRC32: &str = "orTF/A==";
 // The CRC32 of `hello`, in base64.
 const HELLO_CRC32: &str = "NhCmhg==";
 
+// The MD5 of `{"data":"abc"}`, in base64.
+const REQUIRED_BODY_MD5: &str = "pWQVniW9bcLOIQH0/EzMhg==";
+
 // Returns a client of the checksums test model, with `config` layered over the test config.
 fn client(
     http_client: impl aws_smithy_runtime_api::client::http::HttpClient + 'static,
@@ -94,6 +97,16 @@ async fn a_call_with_no_algorithm_sends_a_crc32_checksum() {
     let headers = request.headers();
     assert_eq!(Some("CRC32"), headers.get("x-amz-sdk-checksum-algorithm"));
     assert_eq!(Some(BODY_CRC32), headers.get("x-amz-checksum-crc32"));
+    assert!(headers.get("content-md5").is_none());
+}
+
+#[tokio::test]
+async fn a_required_checksum_sends_content_md5() {
+    let request = put("PutRequiredWidget", &[], Config::builder()).await;
+    assert_eq!(
+        Some(REQUIRED_BODY_MD5),
+        request.headers().get("content-md5")
+    );
 }
 
 #[tokio::test]

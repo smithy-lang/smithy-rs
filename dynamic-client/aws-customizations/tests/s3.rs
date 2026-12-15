@@ -6,6 +6,12 @@
 #![cfg(feature = "s3")]
 
 use aws_credential_types::Credentials;
+use aws_sigv4::http_request::{
+    sign, PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings,
+    UriPathNormalizationMode,
+};
+use aws_sigv4::sign::v4;
+use aws_smithy_async::time::StaticTimeSource;
 use aws_smithy_dynamic_client::config::{
     BehaviorVersion, Config, EndpointParam, EndpointParams, Region, RequestChecksumCalculation,
     RetryConfig,
@@ -13,6 +19,7 @@ use aws_smithy_dynamic_client::config::{
 use aws_smithy_dynamic_client::DynamicClient;
 use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
 use aws_smithy_runtime_api::client::http::HttpClient;
+use aws_smithy_runtime_api::client::identity::Identity;
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
@@ -20,7 +27,7 @@ use aws_smithy_types::{DateTime, DocumentV2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn s3_model() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../aws/sdk/aws-models/s3.json")
@@ -48,6 +55,49 @@ fn streaming_body() -> ByteStream {
     ByteStream::new(SdkBody::from_body_1_x(http_body_util::Full::new(
         bytes::Bytes::from_static(b"hello"),
     )))
+}
+
+fn signature(request: &aws_smithy_runtime_api::http::Request, normalize: bool) -> String {
+    let credentials = Credentials::new("AKID", "SECRET", None, None, "test");
+    let identity: Identity = credentials.into();
+    let mut settings = SigningSettings::default();
+    settings.percent_encoding_mode = PercentEncodingMode::Single;
+    settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+    settings.uri_path_normalization_mode = if normalize {
+        UriPathNormalizationMode::Enabled
+    } else {
+        UriPathNormalizationMode::Disabled
+    };
+    let params = v4::SigningParams::builder()
+        .identity(&identity)
+        .region("us-east-1")
+        .name("s3")
+        .time(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .settings(settings)
+        .build()
+        .unwrap()
+        .into();
+    let headers: Vec<(&str, &str)> = request
+        .headers()
+        .iter()
+        .filter(|(name, _)| {
+            [
+                "x-amz-checksum-mode",
+                "x-amz-content-sha256",
+                "x-amz-date",
+                "x-amz-user-agent",
+            ]
+            .contains(name)
+        })
+        .collect();
+    let signable = SignableRequest::new(
+        request.method(),
+        request.uri(),
+        headers.into_iter(),
+        SignableBody::Bytes(b""),
+    )
+    .unwrap();
+    sign(signable, &params).unwrap().signature().to_owned()
 }
 
 #[test]
@@ -504,6 +554,38 @@ async fn signed_streaming_put_over_http_signs_chunks() {
         .windows(checksum.len())
         .any(|window| window == checksum));
     assert!(body.ends_with(b"\r\n\r\n"));
+}
+
+#[tokio::test]
+async fn s3_signs_the_path_as_sent() {
+    for key in ["a/../b.txt", "a//b.txt", "./b.txt"] {
+        let (http_client, request) = capture_request(None);
+        let s3 = DynamicClient::builder()
+            .model_file(s3_model())
+            .config(
+                Config::builder()
+                    .behavior_version(BehaviorVersion::latest())
+                    .http_client(http_client)
+                    .time_source(StaticTimeSource::new(
+                        UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                    ))
+                    .region(Region::new("us-east-1"))
+                    .credentials_provider(Credentials::new("AKID", "SECRET", None, None, "test"))
+                    .runtime_plugin(aws_customizations::s3::plugin()),
+            )
+            .build()
+            .unwrap();
+        let _ = s3
+            .call("GetObject")
+            .input(object(&[("Bucket", "cafe"), ("Key", key)]))
+            .send()
+            .await;
+        let request = request.expect_request();
+        let authorization = request.headers().get("authorization").unwrap().to_owned();
+        let sent = authorization.rsplit("Signature=").next().unwrap();
+        assert_eq!(signature(&request, false), sent, "key: {key}");
+        assert_ne!(signature(&request, true), sent, "key: {key}");
+    }
 }
 
 #[tokio::test]

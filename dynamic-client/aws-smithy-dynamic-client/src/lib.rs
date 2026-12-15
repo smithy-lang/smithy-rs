@@ -25,6 +25,7 @@ mod aws_chunked;
 pub mod call;
 #[cfg(feature = "aws")]
 mod checksum;
+mod checksum_required;
 pub mod client;
 mod compression;
 pub mod config;

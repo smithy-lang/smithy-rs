@@ -1,4 +1,5 @@
 allowed_external_types = [
     "aws_credential_types::provider::credentials::ProvideCredentials",
+    "aws_smithy_dynamic_client_api::endpoint::EndpointParam",
     "aws_smithy_runtime_api::client::runtime_plugin::RuntimePlugin",
 ]

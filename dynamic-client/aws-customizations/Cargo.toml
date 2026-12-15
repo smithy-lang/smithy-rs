@@ -29,6 +29,15 @@ s3 = [
     "dep:sha2",
     "dep:tracing",
 ]
+s3control = [
+    "dep:aws-runtime",
+    "dep:aws-smithy-dynamic-client",
+    "aws-smithy-dynamic-client/aws",
+    "dep:aws-smithy-dynamic-client-api",
+    "dep:aws-smithy-lang",
+    "dep:aws-smithy-runtime-api",
+    "dep:aws-smithy-types",
+]
 
 [dependencies]
 aws-credential-types = { path = "../../aws/rust-runtime/aws-credential-types", optional = true }
@@ -50,6 +59,7 @@ tracing = { version = "0.1.44", optional = true }
 
 [dev-dependencies]
 aws-credential-types = { path = "../../aws/rust-runtime/aws-credential-types", features = ["test-util"] }
+aws-smithy-async = { path = "../../rust-runtime/aws-smithy-async", features = ["test-util"] }
 aws-smithy-dynamic-client = { path = "../aws-smithy-dynamic-client" }
 aws-smithy-http-client = { path = "../../rust-runtime/aws-smithy-http-client", features = ["test-util"] }
 aws-smithy-runtime-api = { path = "../../rust-runtime/aws-smithy-runtime-api", features = ["client"] }

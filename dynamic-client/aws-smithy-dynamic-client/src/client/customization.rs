@@ -16,12 +16,18 @@ use std::collections::BTreeSet;
 
 const S3: ShapeId = ShapeId::from_static("com.amazonaws.s3#AmazonS3");
 const S3_CUSTOMIZATION: ShapeId = ShapeId::from_static("aws.customizations#s3");
+const S3_CONTROL: ShapeId =
+    ShapeId::from_static("com.amazonaws.s3control#AWSS3ControlServiceV20180820");
+const S3_CONTROL_CUSTOMIZATION: ShapeId = ShapeId::from_static("aws.customizations#s3control");
 
 // Each entry gives a service ID and the customizations that the service requires.
 pub(super) type RequiredCustomizations = [(ShapeId, &'static [ShapeId])];
 
 // `build()` checks the claims for each service against this table.
-pub(super) const REQUIRED_CUSTOMIZATIONS: &RequiredCustomizations = &[(S3, &[S3_CUSTOMIZATION])];
+pub(super) const REQUIRED_CUSTOMIZATIONS: &RequiredCustomizations = &[
+    (S3, &[S3_CUSTOMIZATION]),
+    (S3_CONTROL, &[S3_CONTROL_CUSTOMIZATION]),
+];
 
 // Applies `transforms` to `model` in order.
 pub(super) fn transform(

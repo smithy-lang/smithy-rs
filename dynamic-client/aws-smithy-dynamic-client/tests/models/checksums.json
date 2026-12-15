@@ -15,6 +15,9 @@
                     "target": "example.checksums#PutStreamingWidget"
                 },
                 {
+                    "target": "example.checksums#PutRequiredWidget"
+                },
+                {
                     "target": "example.checksums#GetWidget"
                 }
             ],
@@ -53,6 +56,20 @@
                 "aws.protocols#httpChecksum": {
                     "requestAlgorithmMember": "ChecksumAlgorithm"
                 }
+            }
+        },
+        "example.checksums#PutRequiredWidget": {
+            "type": "operation",
+            "input": {
+                "target": "example.checksums#PutWidgetInput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "PUT",
+                    "uri": "/required-widgets",
+                    "code": 200
+                },
+                "smithy.api#httpChecksumRequired": {}
             }
         },
         "example.checksums#PutWidgetInput": {

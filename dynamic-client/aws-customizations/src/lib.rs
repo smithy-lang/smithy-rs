@@ -20,3 +20,7 @@
 
 #[cfg(feature = "s3")]
 pub mod s3;
+#[cfg(feature = "s3control")]
+pub mod s3control;
+#[cfg(any(feature = "s3", feature = "s3control"))]
+mod sigv4;

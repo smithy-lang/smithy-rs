@@ -19,7 +19,6 @@
 //! ```
 
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
-use aws_runtime::auth::SigV4OperationSigningConfig;
 use aws_runtime::retries::classifiers::{AwsErrorCodeClassifier, TRANSIENT_ERRORS};
 use aws_smithy_dynamic_client::config::ClaimedCustomization;
 use aws_smithy_dynamic_client::error::DynamicOperationError;
@@ -29,9 +28,7 @@ use aws_smithy_dynamic_client_api::customization::{
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
-use aws_smithy_runtime_api::client::interceptors::context::{
-    BeforeDeserializationInterceptorContextMut, BeforeTransmitInterceptorContextMut,
-};
+use aws_smithy_runtime_api::client::interceptors::context::BeforeDeserializationInterceptorContextMut;
 use aws_smithy_runtime_api::client::interceptors::{Intercept, SharedInterceptor};
 use aws_smithy_runtime_api::client::runtime_components::{
     RuntimeComponents, RuntimeComponentsBuilder,
@@ -45,6 +42,7 @@ mod errors;
 pub(crate) mod express;
 mod model;
 
+use crate::sigv4::{ContentSha256Interceptor, NormalizeUriPathInterceptor};
 use errors::S3ErrorRules;
 use model::S3ModelTransformer;
 
@@ -123,6 +121,7 @@ impl RuntimePlugin for S3Plugin {
         transient_errors.push("InternalError");
         let components = RuntimeComponentsBuilder::new("S3Customization")
             .with_interceptor(SharedInterceptor::permanent(ContentSha256Interceptor))
+            .with_interceptor(SharedInterceptor::permanent(NormalizeUriPathInterceptor))
             .with_interceptor(SharedInterceptor::permanent(ExpiresInterceptor))
             .with_retry_classifier(
                 AwsErrorCodeClassifier::<DynamicOperationError>::builder()
@@ -130,28 +129,6 @@ impl RuntimePlugin for S3Plugin {
                     .build(),
             );
         Cow::Owned(components.merge_from(&express::runtime_components(self, current)))
-    }
-}
-
-// Adds `x-amz-content-sha256` to every SigV4-signed S3 request.
-#[derive(Debug)]
-struct ContentSha256Interceptor;
-
-impl Intercept for ContentSha256Interceptor {
-    fn name(&self) -> &'static str {
-        "S3ContentSha256Interceptor"
-    }
-
-    fn modify_before_signing(
-        &self,
-        _context: &mut BeforeTransmitInterceptorContextMut<'_>,
-        _runtime_components: &RuntimeComponents,
-        cfg: &mut ConfigBag,
-    ) -> Result<(), BoxError> {
-        if let Some(config) = cfg.get_mut::<SigV4OperationSigningConfig>() {
-            config.signing_options.content_sha256_header = true;
-        }
-        Ok(())
     }
 }
 
