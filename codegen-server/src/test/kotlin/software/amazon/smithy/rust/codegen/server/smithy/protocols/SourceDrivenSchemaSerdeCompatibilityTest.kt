@@ -239,9 +239,9 @@ internal class SourceDrivenSchemaSerdeCompatibilityTest {
                                     .redirectErrorStream(true).redirectOutput(run.resolve("compile-$probe-$mode.log").toFile())
                             process.environment()["RUSTFLAGS"] = "-D warnings"
                             val status = process.start().waitFor()
-                            // Fresh mainline fails these probes under the same warning policy.
+                            // Fresh mainline fails this probe under the same warning policy.
                             // Assert the observed failure, and require the schema generator to compile.
-                            val knownLegacyFailure = !schemaSerde && probe != "sensitive-query-map"
+                            val knownLegacyFailure = !schemaSerde && probe == "xml-attribute"
                             assertEquals(
                                 if (knownLegacyFailure) {
                                     101
@@ -251,11 +251,7 @@ internal class SourceDrivenSchemaSerdeCompatibilityTest {
                                 status, "$probe/$mode: ${run.resolve("compile-$probe-$mode.log")}",
                             )
                             if (knownLegacyFailure) {
-                                val diagnostic =
-                                    when (probe) {
-                                        "sensitive-prefix" -> "Sensitive Data Redacted"
-                                        else -> "method `set_token` is never used"
-                                    }
+                                val diagnostic = "method `set_token` is never used"
                                 assertTrue(Files.readString(run.resolve("compile-$probe-$mode.log")).contains(diagnostic), diagnostic)
                             }
                         },
