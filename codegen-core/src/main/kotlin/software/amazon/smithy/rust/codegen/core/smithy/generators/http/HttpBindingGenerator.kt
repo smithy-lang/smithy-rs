@@ -64,7 +64,6 @@ import software.amazon.smithy.rust.codegen.core.util.inputShape
 import software.amazon.smithy.rust.codegen.core.util.isPrimitive
 import software.amazon.smithy.rust.codegen.core.util.isStreaming
 import software.amazon.smithy.rust.codegen.core.util.outputShape
-import software.amazon.smithy.rust.codegen.core.util.redactIfNecessary
 import software.amazon.smithy.rust.codegen.core.util.shouldRedact
 
 /**
@@ -698,6 +697,7 @@ class HttpBindingGenerator(
         val valueTargetShape = model.expectShape(targetShape.value.target)
         val timestampFormat =
             index.determineTimestampFormat(memberShape, HttpBinding.Location.HEADER, defaultTimestampFormat)
+        val sensitive = memberShape.hasSensitiveHeaderValues()
 
         ifSet(targetShape, memberSymbol, ValueExpression.Reference("&input.$memberName")) { local ->
             for (customization in customizations) {
@@ -722,10 +722,10 @@ class HttpBindingGenerator(
                         isMultiValuedHeader = false,
                     )
                 };
-                    let header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
+                    let ${if (sensitive) "mut " else ""}header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
                         #{invalid_header_value:W}
                     })?;
-                    builder = builder.header(header_name, header_value);
+                    ${if (sensitive) "header_value.set_sensitive(true); " else ""}builder = builder.header(header_name, header_value);
                 }
 
                 """,
@@ -737,11 +737,11 @@ class HttpBindingGenerator(
                     },
                 "invalid_header_value" to
                     OperationBuildError(runtimeConfig).invalidField(memberName) {
-                        val maybeRedactedValue = memberShape.redactIfNecessary(model, "v")
                         rust(
                             """
                             format!(
-                                "`{$maybeRedactedValue}` cannot be used as a header value: {err}"
+                                "`{}` cannot be used as a header value: {err}",
+                                ${if (sensitive) REDACTION else "v"}
                             )
                             """,
                         )

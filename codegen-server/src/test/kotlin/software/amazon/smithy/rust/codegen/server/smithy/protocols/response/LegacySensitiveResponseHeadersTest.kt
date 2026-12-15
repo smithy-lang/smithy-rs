@@ -119,4 +119,53 @@ internal class LegacySensitiveResponseHeadersTest {
             }
         }
     }
+
+    /** The `@httpPrefixHeaders` values of a map whose values are `@sensitive` are marked sensitive. */
+    @Test
+    fun `legacy response prefix headers mark values of a sensitive map`() {
+        val model =
+            """
+            ${'$'}version: "2"
+            namespace test.legacysensitiveprefixheaders
+            use aws.protocols#restJson1
+            @restJson1
+            service Secrets { version: "1", operations: [Read] }
+            @http(uri: "/", method: "GET")
+            operation Read { output: Headers }
+            structure Headers {
+                @httpPrefixHeaders("x-meta-") metadata: SecretValues
+                @httpHeader("x-public") public: String
+            }
+            @sensitive string Secret
+            map SecretValues { key: String, value: Secret }
+            """.asSmithyModel()
+        serverIntegrationTest(
+            model,
+            IntegrationTestParams(
+                additionalSettings = ServerAdditionalSettings.builder().schemaSerde(false).toObjectNode(),
+                cargoCommand = "cargo test --quiet --lib",
+            ),
+        ) { context, crate ->
+            check(!context.usesSchemaHttpSerde)
+            crate.testModule {
+                unitTest("legacy_response_prefix_headers_mark_values_of_a_sensitive_map") {
+                    rustTemplate(
+                        """
+                        use crate::server::protocol::rest_json_1::RestJson1;
+                        use crate::server::response::{IntoResponse, Response};
+
+                        let output = crate::output::ReadOutput {
+                            metadata: Some([("owner".to_owned(), "owner-value".to_owned())].into_iter().collect()),
+                            public: Some("public-value".to_owned()),
+                        };
+                        let response: Response = IntoResponse::<RestJson1>::into_response(output);
+                        assert!(response.headers()["x-meta-owner"].is_sensitive(), "x-meta-owner should be marked sensitive");
+                        assert_eq!(response.headers()["x-meta-owner"], "owner-value");
+                        assert!(!response.headers()["x-public"].is_sensitive());
+                        """,
+                    )
+                }
+            }
+        }
+    }
 }
