@@ -56,8 +56,10 @@ pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
 }
 
 /// Query params the signer adds whose values are redacted when `SigningInstructions` are logged:
-/// the session token of a request signed with query parameters, such as a presigned URL.
+/// the signature and the session token of a request signed with query parameters, such as a
+/// presigned URL.
 const SIGV4_SENSITIVE_QUERY_PARAMS: &[&str] = &[
+    param::X_AMZ_SIGNATURE,
     param::X_AMZ_SECURITY_TOKEN,
     // S3 Express One Zone session token
     "X-Amz-S3session-Token",

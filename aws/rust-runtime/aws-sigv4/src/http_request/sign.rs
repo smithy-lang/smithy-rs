@@ -1372,6 +1372,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn debug_of_signing_output_does_not_reveal_the_signature() {
+        // Long-term credentials: without a session token, the signature is the only secret part
+        // of a presigned URL.
+        let identity = &Credentials::for_tests().into();
+        let mut leaks = Vec::new();
+        for signature_location in [SignatureLocation::Headers, SignatureLocation::QueryParams] {
+            let settings = SigningSettings {
+                signature_location,
+                expires_in: Some(Duration::from_secs(300)),
+                ..Default::default()
+            };
+            let params = v4::SigningParams {
+                identity,
+                region: "us-east-1",
+                name: "s3",
+                time: parse_date_time("20150830T123600Z").unwrap(),
+                settings,
+            }
+            .into();
+            let request = SignableRequest::new(
+                "GET",
+                "https://bucket.s3.us-east-1.amazonaws.com/key",
+                iter::empty(),
+                SignableBody::UnsignedPayload,
+            )
+            .unwrap();
+            let output = sign(request, &params).unwrap();
+            let signature = output.signature().to_owned();
+            if format!("{:?}", output.output()).contains(&signature) {
+                leaks.push(format!("{signature_location:?}: SigningInstructions"));
+            }
+            if format!("{output:?}").contains(&signature) {
+                leaks.push(format!("{signature_location:?}: SigningOutput"));
+            }
+        }
+        assert!(
+            leaks.is_empty(),
+            "Debug output contains the signature: {leaks:?}"
+        );
+    }
+
     // v4 test suite
     mod v4_suite {
         use crate::http_request::test::run_test_suite_v4;
