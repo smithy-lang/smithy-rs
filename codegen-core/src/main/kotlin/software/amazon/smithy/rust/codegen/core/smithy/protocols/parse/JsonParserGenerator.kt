@@ -130,6 +130,7 @@ class JsonParserGenerator(
             "expect_start_array" to smithyJson.resolve("deserialize::token::expect_start_array"),
             "expect_start_object" to smithyJson.resolve("deserialize::token::expect_start_object"),
             "expect_string_or_null" to smithyJson.resolve("deserialize::token::expect_string_or_null"),
+            "expect_epoch_seconds_or_null" to smithyJson.resolve("deserialize::token::expect_epoch_seconds_or_null"),
             "expect_timestamp_or_null" to smithyJson.resolve("deserialize::token::expect_timestamp_or_null"),
             "json_token_iter" to smithyJson.resolve("deserialize::json_token_iter"),
             "Peekable" to RuntimeType.std.resolve("iter::Peekable"),
@@ -433,11 +434,15 @@ class JsonParserGenerator(
                 member, HttpLocation.DOCUMENT,
                 TimestampFormatTrait.Format.EPOCH_SECONDS, model,
             )
-        val timestampFormatType = RuntimeType.parseTimestampFormat(codegenTarget, runtimeConfig, timestampFormat)
-        rustTemplate(
-            "#{expect_timestamp_or_null}(tokens.next(), #{T})?",
-            "T" to timestampFormatType, *codegenScope,
-        )
+        if (timestampFormat == TimestampFormatTrait.Format.EPOCH_SECONDS) {
+            rustTemplate("#{expect_epoch_seconds_or_null}(tokens.next(), _value)?", *codegenScope)
+        } else {
+            val timestampFormatType = RuntimeType.parseTimestampFormat(codegenTarget, runtimeConfig, timestampFormat)
+            rustTemplate(
+                "#{expect_timestamp_or_null}(tokens.next(), #{T})?",
+                "T" to timestampFormatType, *codegenScope,
+            )
+        }
         for (customization in customizations) {
             customization.section(JsonParserSection.AfterTimestampDeserializedMember(member))(this)
         }
