@@ -8,6 +8,7 @@
 use super::partition::PartitionId;
 use super::registry::PartitionState;
 use super::ConnectionPool;
+use crate::client::expect_continue;
 use crate::client::timeout::{self, TimeoutKind};
 use crate::client::{downcast_error, ConnectorCallTimer};
 use crate::sync::Arc;
@@ -219,9 +220,15 @@ async fn send_pool_request(
         return Err(ConnectorError::user(MissingAsyncSleep.into()));
     }
 
-    let request = request
+    let mut request = request
         .try_into_http1x()
         .map_err(|error| ConnectorError::user(error.into()))?;
+    let gate = expect_continue::hold_body(
+        &mut request,
+        pool.inner.config.expect_continue_timeout,
+        sleep.as_ref(),
+    )
+    .map_err(ConnectorError::user)?;
     let options = super::dispatch::RequestOptions::new(
         connect_timeout
             .zip(sleep.clone())
@@ -233,7 +240,8 @@ async fn send_pool_request(
         timeout::maybe_timeout_future(send, read_timeout, sleep.as_ref(), TimeoutKind::Read)
             .await
             .map_err(downcast_error)?;
-    HttpResponse::try_from(response).map_err(|error| ConnectorError::other(error.into(), None))
+    HttpResponse::try_from(expect_continue::on_response(gate, response))
+        .map_err(|error| ConnectorError::other(error.into(), None))
 }
 
 impl HttpConnector for PoolConnector {

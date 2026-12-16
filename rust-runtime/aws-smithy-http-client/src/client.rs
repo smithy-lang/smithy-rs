@@ -4,6 +4,7 @@
  */
 
 mod dns;
+mod expect_continue;
 pub mod pool;
 /// Proxy configuration
 pub mod proxy;
@@ -149,6 +150,7 @@ pub struct ConnectorBuilder<Tls = TlsUnset> {
     enable_tcp_nodelay: bool,
     interface: Option<String>,
     proxy_config: Option<proxy::ProxyConfig>,
+    expect_continue_timeout: Option<Duration>,
     #[allow(unused)]
     tls: Tls,
 }
@@ -170,6 +172,7 @@ impl<Tls: Default> Default for ConnectorBuilder<Tls> {
             enable_tcp_nodelay: true,
             interface: None,
             proxy_config: None,
+            expect_continue_timeout: None,
             tls: Tls::default(),
         }
     }
@@ -202,6 +205,7 @@ impl ConnectorBuilder<TlsUnset> {
             proxy_config: self.proxy_config,
             pool_idle_timeout: self.pool_idle_timeout,
             pool_max_idle_per_host: self.pool_max_idle_per_host,
+            expect_continue_timeout: self.expect_continue_timeout,
             tls: TlsProviderSelected {
                 provider,
                 context: TlsContext::default(),
@@ -274,7 +278,9 @@ impl<Any> ConnectorBuilder<Any> {
         let read_timeout = match read_timeout {
             Some(duration) => timeout::HttpReadTimeout::new(
                 base,
-                sleep_impl.expect("a sleep impl must be provided in order to have a read timeout"),
+                sleep_impl
+                    .clone()
+                    .expect("a sleep impl must be provided in order to have a read timeout"),
                 duration,
             ),
             None => timeout::HttpReadTimeout::no_timeout(base),
@@ -290,6 +296,10 @@ impl<Any> ConnectorBuilder<Any> {
                 client: read_timeout,
                 proxy_matcher,
                 time_source: self.time_source,
+                expect_continue_timeout: self
+                    .expect_continue_timeout
+                    .unwrap_or(expect_continue::DEFAULT_TIMEOUT),
+                sleep_impl,
             }),
         }
     }
@@ -327,6 +337,24 @@ impl<Any> ConnectorBuilder<Any> {
     /// [`default_async_sleep`].
     pub fn set_sleep_impl(&mut self, sleep_impl: Option<SharedAsyncSleep>) -> &mut Self {
         self.sleep_impl = sleep_impl;
+        self
+    }
+
+    /// Set how long a request carrying `Expect: 100-continue` waits for `100 Continue`
+    /// before it fails with a timeout error. Defaults to one second.
+    ///
+    /// The request body is held until the server sends `100 Continue`. If a final response
+    /// arrives first, the body is never sent and the connection is closed.
+    pub fn expect_continue_timeout(mut self, timeout: Duration) -> Self {
+        self.expect_continue_timeout = Some(timeout);
+        self
+    }
+
+    /// Set how long a request carrying `Expect: 100-continue` waits for `100 Continue`.
+    ///
+    /// Pass `None` to use the default of one second.
+    pub fn set_expect_continue_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
+        self.expect_continue_timeout = timeout;
         self
     }
 
@@ -541,6 +569,8 @@ struct Adapter<C> {
     >,
     proxy_matcher: Option<Matcher>,
     time_source: SharedTimeSource,
+    expect_continue_timeout: Duration,
+    sleep_impl: Option<SharedAsyncSleep>,
 }
 
 impl<C> fmt::Debug for Adapter<C> {
@@ -647,6 +677,14 @@ where
         };
 
         self.add_proxy_auth_header(&mut request);
+        let gate = match expect_continue::hold_body(
+            &mut request,
+            self.expect_continue_timeout,
+            self.sleep_impl.as_ref(),
+        ) {
+            Ok(gate) => gate,
+            Err(err) => return HttpConnectorFuture::ready(Err(ConnectorError::user(err))),
+        };
 
         let capture_connection = capture_connection(&mut request);
         if let Some(capture_smithy_connection) =
@@ -660,8 +698,11 @@ where
         let fut = client.call(request);
         HttpConnectorFuture::new(async move {
             let result = match fut.await {
-                Ok(response) => HttpResponse::try_from(response.map(SdkBody::from_body_1_x))
-                    .map_err(|err| ConnectorError::other(err.into(), None)),
+                Ok(response) => HttpResponse::try_from(expect_continue::on_response(
+                    gate,
+                    response.map(SdkBody::from_body_1_x),
+                ))
+                .map_err(|err| ConnectorError::other(err.into(), None)),
                 Err(err) => Err(downcast_error(err)),
             };
             if let Some(timer) = connector_call_timer {

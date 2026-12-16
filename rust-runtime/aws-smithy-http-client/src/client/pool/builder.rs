@@ -109,6 +109,8 @@ pub struct Builder<Tls = TlsUnset> {
     dns_resolver: Option<SharedDnsResolver>,
     /// Optional listener for every connection lifecycle event from this pool.
     event_listener: Option<SharedConnectionEventListener>,
+    /// Wait for `100 Continue`, or `None` for the default.
+    expect_continue_timeout: Option<Duration>,
     /// TLS typestate carried into protocol-specific terminal builders.
     tls: Tls,
 }
@@ -133,6 +135,7 @@ impl Default for Builder<TlsUnset> {
             proxy_config: ProxyConfig::disabled(),
             dns_resolver: None,
             event_listener: None,
+            expect_continue_timeout: None,
             tls: TlsUnset {},
         }
     }
@@ -148,6 +151,7 @@ impl<Tls: fmt::Debug> fmt::Debug for Builder<Tls> {
             .field("tcp_keepalive", &self.tcp_keepalive)
             .field("max_connections_per_host", &self.max_connections_per_host)
             .field("reuse_scope", &self.reuse_scope)
+            .field("expect_continue_timeout", &self.expect_continue_timeout)
             .field("partitions", &self.partitions.as_ref().map(Vec::len))
             .field(
                 "proxy_config",
@@ -249,6 +253,23 @@ impl<Tls> Builder<Tls> {
     /// Mutably configures TCP keepalive.
     pub fn set_tcp_keepalive(&mut self, time: Option<Option<Duration>>) -> &mut Self {
         self.tcp_keepalive = TriStateOption::from_nested(time);
+        self
+    }
+
+    /// Configures how long a request carrying `Expect: 100-continue` waits for
+    /// `100 Continue` before it fails with a timeout error. Defaults to one second.
+    ///
+    /// The request body is held until the server sends `100 Continue`, and the
+    /// request is only dispatched over HTTP/1. If a final response arrives first,
+    /// the body is never sent and the connection is retired.
+    pub fn expect_continue_timeout(mut self, timeout: Duration) -> Self {
+        self.expect_continue_timeout = Some(timeout);
+        self
+    }
+
+    /// Mutably configures the `Expect: 100-continue` wait; `None` selects the default.
+    pub fn set_expect_continue_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
+        self.expect_continue_timeout = timeout;
         self
     }
 
@@ -384,6 +405,7 @@ impl Builder<TlsUnset> {
             proxy_config: self.proxy_config,
             dns_resolver: self.dns_resolver,
             event_listener: self.event_listener,
+            expect_continue_timeout: self.expect_continue_timeout,
             tls: TlsProviderSelected {
                 provider,
                 context: TlsContext::default(),
@@ -665,6 +687,9 @@ impl<Tls> Builder<Tls> {
             idle_timeout,
             max_connections_per_host,
             reuse_scope: self.reuse_scope,
+            expect_continue_timeout: self
+                .expect_continue_timeout
+                .unwrap_or(crate::client::expect_continue::DEFAULT_TIMEOUT),
         };
         Ok(ConnectionPool {
             inner: Arc::new(PoolInner {

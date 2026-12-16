@@ -550,6 +550,7 @@ fn protocol_requirement(request: &Request<SdkBody>) -> ProtocolRequirement {
     } else if request.version() == Version::HTTP_10
         || request.method() == Method::CONNECT
         || has_upgrade_semantics(request)
+        || crate::client::expect_continue::is_requested(request)
     {
         ProtocolRequirement::H1Required
     } else {
@@ -663,6 +664,15 @@ mod tests {
         assert_eq!(
             ProtocolRequirement::H1Required,
             protocol_requirement(&upgrade)
+        );
+
+        let mut expect_continue = request(Method::PUT, Version::HTTP_11);
+        expect_continue
+            .headers_mut()
+            .insert(header::EXPECT, "100-continue".parse().unwrap());
+        assert_eq!(
+            ProtocolRequirement::H1Required,
+            protocol_requirement(&expect_continue)
         );
     }
 
