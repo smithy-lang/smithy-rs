@@ -611,7 +611,7 @@ class UserProvidedValidationExceptionConversionGenerator(
                                 is CollectionTraitInfo.UniqueItems -> {
                                     rustTemplate(
                                         """
-                                        Self::UniqueItems { duplicate_indices, .. } => #{ValidationExceptionField} {
+                                        Self::UniqueItems { .. } => #{ValidationExceptionField} {
                                             #{FieldAssignments}
                                         },
                                         """,
@@ -624,7 +624,6 @@ class UserProvidedValidationExceptionConversionGenerator(
                                                     ${
                                                     collectionTraitInfo.uniqueItemsTrait.validationErrorMessage().dq()
                                                 },
-                                                    &duplicate_indices,
                                                     &path
                                                 )
                                                 """,

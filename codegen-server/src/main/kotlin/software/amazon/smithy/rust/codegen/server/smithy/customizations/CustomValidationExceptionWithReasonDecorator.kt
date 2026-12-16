@@ -311,9 +311,9 @@ class ValidationExceptionWithReasonConversionGenerator(private val codegenContex
                         is CollectionTraitInfo.UniqueItems -> {
                             rust(
                                 """
-                                Self::UniqueItems { duplicate_indices, .. } =>
+                                Self::UniqueItems { .. } =>
                                     crate::model::ValidationExceptionField {
-                                        message: format!("${it.uniqueItemsTrait.validationErrorMessage()}", &duplicate_indices, &path),
+                                        message: format!("${it.uniqueItemsTrait.validationErrorMessage()}", &path),
                                         name: path,
                                         reason: crate::model::ValidationExceptionFieldReason::ValueNotValid,
                                     },

@@ -20,7 +20,7 @@ use http::uri::{Port, Scheme};
 use http::{HeaderMap, HeaderValue, Uri};
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::SystemTime;
 
@@ -356,10 +356,7 @@ impl CanonicalRequest<'_> {
         for (name, value) in req.headers().iter() {
             // Header names and values need to be normalized according to Step 4 of https://docs.aws.amazon.com/general/latest/gr/sigv4-create-canonical-request.html
             // Using append instead of insert means this will not clobber headers that have the same lowercased name
-            canonical_headers.append(
-                HeaderName::from_str(&name.to_lowercase())?,
-                normalize_header_value(value)?,
-            );
+            canonical_headers.append(canonical_header_name(name)?, normalize_header_value(value)?);
         }
 
         Self::insert_host_header(&mut canonical_headers, req.uri());
@@ -451,6 +448,16 @@ impl CanonicalRequest<'_> {
         values: &SignatureValues<'_>,
         settings: &SigningSettings,
     ) -> Option<String> {
+        // Nothing to canonicalize: no query string, and header signing adds no parameters.
+        // This is what the general path below returns in that case, without re-building the URI.
+        // A URI with no path at all (authority form, `host:port`) still takes the general path,
+        // which panics on it, so header and query signing keep treating it the same way.
+        if uri.query().unwrap_or_default().is_empty()
+            && uri.path_and_query().is_some()
+            && !matches!(values, SignatureValues::QueryParams(_))
+        {
+            return None;
+        }
         let mut params: Vec<(Cow<'_, str>, Cow<'_, str>)> =
             form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).collect();
         fn add_param<'a>(params: &mut Vec<(Cow<'a, str>, Cow<'a, str>)>, k: &'a str, v: &'a str) {
@@ -559,16 +566,28 @@ impl CanonicalRequest<'_> {
     }
 
     fn header_values_for(&self, key: impl AsHeaderName) -> String {
-        let values: Vec<&str> = self
-            .headers
-            .get_all(key)
-            .into_iter()
-            .map(|value| {
+        let mut out = String::new();
+        self.write_header_values(&mut out, key)
+            .expect("writing to a String cannot fail");
+        out
+    }
+
+    /// Writes the values of `key`, comma separated, as `header_values_for` returns them.
+    fn write_header_values(
+        &self,
+        out: &mut impl fmt::Write,
+        key: impl AsHeaderName,
+    ) -> fmt::Result {
+        for (i, value) in self.headers.get_all(key).into_iter().enumerate() {
+            if i > 0 {
+                out.write_char(',')?;
+            }
+            out.write_str(
                 std::str::from_utf8(value.as_bytes())
-                    .expect("SDK request header values are valid UTF-8")
-            })
-            .collect();
-        values.join(",")
+                    .expect("SDK request header values are valid UTF-8"),
+            )?;
+        }
+        Ok(())
     }
 
     fn redacted_header_values_for(&self, key: &HeaderName) -> String {
@@ -600,8 +619,10 @@ impl fmt::Display for CanonicalRequest<'_> {
         writeln!(f, "{}", self.params.as_deref().unwrap_or(""))?;
         // write out _all_ the headers
         for header in &self.values.signed_headers().headers {
-            write!(f, "{}:", header.0.as_str())?;
-            writeln!(f, "{}", self.header_values_for(&header.0))?;
+            f.write_str(header.0.as_str())?;
+            f.write_char(':')?;
+            self.write_header_values(f, &header.0)?;
+            f.write_char('\n')?;
         }
         writeln!(f)?;
         // write out the signed headers
@@ -669,6 +690,19 @@ fn trim_all(text: &str) -> Cow<'_, str> {
     Cow::Owned(trimmed)
 }
 
+/// Lowercases and validates a request header name.
+///
+/// ASCII names go straight to `HeaderName::from_bytes`, which lowercases ASCII itself, so no
+/// lowercased copy is built. Other names keep the Unicode `to_lowercase` they always had.
+fn canonical_header_name(name: &str) -> Result<HeaderName, CanonicalRequestError> {
+    let name = if name.is_ascii() {
+        HeaderName::from_bytes(name.as_bytes())
+    } else {
+        HeaderName::from_str(&name.to_lowercase())
+    };
+    name.map_err(CanonicalRequestError::from)
+}
+
 /// Works just like [trim_all] but acts on HeaderValues instead of bytes.
 /// Will ensure that the underlying bytes are valid UTF-8.
 fn normalize_header_value(header_value: &str) -> Result<HeaderValue, CanonicalRequestError> {
@@ -699,7 +733,8 @@ impl SignedHeaders {
     }
 
     fn fmt(headers: &[CanonicalHeaderName]) -> String {
-        let mut value = String::new();
+        let len = headers.iter().map(|h| h.0.as_str().len() + 1).sum();
+        let mut value = String::with_capacity(len);
         let mut iter = headers.iter().peekable();
         while let Some(next) = iter.next() {
             value += next.0.as_str();
@@ -823,17 +858,12 @@ impl<'a> StringToSign<'a> {
 
 impl fmt::Display for StringToSign<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}\n{}\n{}\n{}",
-            self.algorithm,
-            format_date_time(self.time),
-            match self.signature_version {
-                SignatureVersion::V4 => self.scope.to_string(),
-                SignatureVersion::V4a => self.scope.v4a_display(),
-            },
-            self.hashed_creq
-        )
+        write!(f, "{}\n{}\n", self.algorithm, format_date_time(self.time))?;
+        match self.signature_version {
+            SignatureVersion::V4 => write!(f, "{}", self.scope)?,
+            SignatureVersion::V4a => f.write_str(&self.scope.v4a_display())?,
+        }
+        write!(f, "\n{}", self.hashed_creq)
     }
 }
 
@@ -902,6 +932,68 @@ mod tests {
             creq.header_values_for("x-amz-object-attributes"),
             "Checksum,ObjectSize",
         );
+    }
+
+    #[test]
+    fn header_names_are_lowercased_as_to_lowercase_would() {
+        // ASCII names are lowercased by `HeaderName` itself. A non-ASCII name still goes through
+        // Unicode `to_lowercase`, which maps the Kelvin sign (U+212A) to an ASCII `k`.
+        let req = SignableRequest::new(
+            "GET",
+            "https://example.amazonaws.com/",
+            [("X-Custom-Header", "a"), ("X-\u{212A}ey", "b")].into_iter(),
+            SignableBody::Bytes(&[]),
+        )
+        .unwrap();
+        let settings = SigningSettings {
+            session_token_mode: SessionTokenMode::Exclude,
+            ..Default::default()
+        };
+        let identity = Credentials::for_tests().into();
+        let signing_params = signing_params(&identity, settings);
+        let creq = CanonicalRequest::from(&req, &signing_params).unwrap();
+
+        assert_eq!(
+            creq.values.signed_headers().to_string(),
+            "host;x-amz-date;x-custom-header;x-key"
+        );
+        assert_eq!(creq.header_values_for("x-custom-header"), "a");
+        assert_eq!(creq.header_values_for("x-key"), "b");
+    }
+
+    #[test]
+    fn short_and_empty_queries_with_header_signing() {
+        let identity = Credentials::for_tests().into();
+        for (uri, expected) in [
+            ("https://example.amazonaws.com/?a=b", Some("a=b")),
+            ("https://example.amazonaws.com/?k", Some("k=")),
+            ("https://example.amazonaws.com/?", None),
+            ("https://example.amazonaws.com/", None),
+        ] {
+            let req =
+                SignableRequest::new("GET", uri, std::iter::empty(), SignableBody::Bytes(&[]))
+                    .unwrap();
+            let signing_params = signing_params(&identity, SigningSettings::default());
+            let creq = CanonicalRequest::from(&req, &signing_params).unwrap();
+            assert_eq!(creq.params.as_deref(), expected, "{uri}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "adding query should not invalidate URI")]
+    fn uri_without_a_path_panics_with_header_signing() {
+        // Pins existing behaviour: a URI in authority form (`host:port`, no path) reaches the
+        // query writer, which panics on it, as it does when signing with query parameters.
+        let req = SignableRequest::new(
+            "GET",
+            "example.amazonaws.com:443",
+            std::iter::empty(),
+            SignableBody::Bytes(&[]),
+        )
+        .unwrap();
+        let identity = Credentials::for_tests().into();
+        let signing_params = signing_params(&identity, SigningSettings::default());
+        let _ = CanonicalRequest::from(&req, &signing_params);
     }
 
     #[test]
