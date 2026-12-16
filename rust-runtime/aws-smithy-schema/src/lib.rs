@@ -89,6 +89,10 @@
 //! [`TraitMap::get_typed`] and [`Schema::get_typed_fallback_trait`] find a typed
 //! wrapper by its type, [`TraitMap::get_as`] finds a static entry of a given type
 //! by ID, and [`TraitMap::resolve`] finds an entry of either kind.
+//! [`TraitMap::contains`], [`TraitMap::string`], and [`TraitMap::document`] read a
+//! trait the same way whether generated code stored it as a typed entry or it was
+//! built at runtime as a document, so code that reads core traits such as
+//! `@required` and `@error` works on both.
 //!
 //! # Schema extensions
 //!

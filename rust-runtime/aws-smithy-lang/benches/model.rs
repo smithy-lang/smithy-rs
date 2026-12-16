@@ -223,7 +223,7 @@ fn ids_and_traits(c: &mut Criterion) {
 /// Runtime schema construction and lookup. Requires `--features runtime-schema`.
 #[cfg(feature = "runtime-schema")]
 fn runtime_schemas(c: &mut Criterion) {
-    use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet};
+    use aws_smithy_lang::runtime_schema::{Materialization, RuntimeSchemaSet, TraitRetention};
 
     let lazy_service = |model: &Model, service: &ShapeId| {
         RuntimeSchemaSet::builder(model)
@@ -257,6 +257,40 @@ fn runtime_schemas(c: &mut Criterion) {
             b.iter(|| {
                 RuntimeSchemaSet::builder(black_box(model))
                     .for_service(&service)
+                    .build()
+                    .unwrap()
+            })
+        });
+    }
+    group.finish();
+
+    // The same with every trait retained, against the default `TraitRetention::SchemaDefaults`.
+    let mut group = c.benchmark_group("schema/service_all_traits");
+    for (name, model) in &models {
+        let service = model.services().next().unwrap().id().clone();
+        group.bench_with_input(BenchmarkId::from_parameter(name), model, |b, model| {
+            b.iter(|| {
+                RuntimeSchemaSet::builder(black_box(model))
+                    .for_service(&service)
+                    .trait_retention(TraitRetention::All)
+                    .build()
+                    .unwrap()
+            })
+        });
+    }
+    group.finish();
+
+    // Every trait but `@documentation`, which is most of what `All` adds.
+    let documentation = ShapeId::from_static("smithy.api#documentation");
+    let mut group = c.benchmark_group("schema/service_all_but_documentation");
+    for (name, model) in &models {
+        let service = model.services().next().unwrap().id().clone();
+        group.bench_with_input(BenchmarkId::from_parameter(name), model, |b, model| {
+            b.iter(|| {
+                RuntimeSchemaSet::builder(black_box(model))
+                    .for_service(&service)
+                    .trait_retention(TraitRetention::All)
+                    .omit_trait(&documentation)
                     .build()
                     .unwrap()
             })
