@@ -121,31 +121,6 @@ class ServerProtocolTestGenerator(
                 FailingTest.RequestTest(AWS_JSON_11, "AwsJson11EndpointTraitWithHostLabel"),
                 FailingTest.RequestTest(AWS_JSON_11, "AwsJson11EndpointTrait"),
                 FailingTest.ResponseTest(AWS_JSON_11, "parses_the_request_id_from_the_response"),
-                // TODO(https://github.com/awslabs/smithy/issues/1683): This has been marked as failing until resolution of said issue
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsBlobList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsBooleanList_case0"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsBooleanList_case1"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsStringList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsByteList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsShortList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsIntegerList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsLongList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsTimestampList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsDateTimeList"),
-                FailingTest.MalformedRequestTest(
-                    REST_JSON_VALIDATION,
-                    "RestJsonMalformedUniqueItemsHttpDateList_case0",
-                ),
-                FailingTest.MalformedRequestTest(
-                    REST_JSON_VALIDATION,
-                    "RestJsonMalformedUniqueItemsHttpDateList_case1",
-                ),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsEnumList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsIntEnumList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsListList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsStructureList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsUnionList_case0"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsUnionList_case1"),
                 FailingTest.MalformedRequestTest(
                     REST_JSON,
                     "RestJsonWithoutBodyEmptyInputExpectsEmptyContentType",
@@ -177,6 +152,20 @@ class ServerProtocolTestGenerator(
                 FailingTest.RequestTest(REST_JSON, "RestJsonServerPopulatesDefaultsWhenMissingInRequestBody"),
                 // TODO(https://github.com/smithy-lang/smithy-rs/issues/4184): Issue in both Client and Server with httpPrefixHeaders
                 FailingTest.ResponseTest(REST_JSON, "RestJsonHttpEmptyPrefixHeadersResponseServer"),
+            )
+
+        /**
+         * Tests in [ExpectFail] that pass on the schema-driven path (`schemaSerde`), which fills modeled defaults
+         * through the builders in both requests and responses. On the legacy path they still fail for the reasons
+         * given in [ExpectFail].
+         */
+        private val PassingWithSchemaSerde =
+            setOf<FailingTest>(
+                FailingTest.ResponseTest(AWS_JSON_10, "AwsJson10ServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.ResponseTest(RPC_V2_CBOR, "RpcV2CborServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.ResponseTest(REST_JSON, "RestJsonServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.RequestTest(RPC_V2_CBOR, "RpcV2CborServerPopulatesDefaultsWhenMissingInRequestBody"),
+                FailingTest.RequestTest(REST_JSON, "RestJsonServerPopulatesDefaultsWhenMissingInRequestBody"),
             )
 
         private val BrokenTests:
@@ -265,6 +254,8 @@ class ServerProtocolTestGenerator(
                     LegacyRestXmlHeaderFailures.map {
                         FailingTest.ResponseTest(codegenContext.serviceShape.id.toString(), it)
                     }
+            } else if (schemaSerde) {
+                ExpectFail - PassingWithSchemaSerde
             } else {
                 ExpectFail
             }

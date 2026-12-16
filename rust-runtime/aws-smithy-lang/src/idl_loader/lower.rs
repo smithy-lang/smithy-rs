@@ -48,9 +48,10 @@ pub(crate) struct ElidedMember {
     pub(crate) location: SourceLocation,
     /// The traits written on the member, which are applied traits.
     pub(crate) traits: TraitMap,
-    /// The trait the member's `= value` sugar applies (`@default`), if any. As in the reference
-    /// implementation, it is part of the definition that writes it rather than an applied trait.
-    pub(crate) sugar: TraitMap,
+    /// The trait the member's `= value` assignment (`ValueAssignment` in the IDL grammar)
+    /// applies, `@default`, if it has one. As in the reference implementation, it is part of the
+    /// definition that writes it rather than an applied trait.
+    pub(crate) value_assignment: TraitMap,
 }
 
 /// A `$name` member whose target comes from a mixin, as [`Lowerer::elided_member`] receives it.
@@ -60,8 +61,8 @@ struct ElidedSyntax<'a> {
     name: &'a str,
     /// The `traits` object of the traits written on the member.
     traits: Option<Node>,
-    /// A `traits` object with the trait the member's `= value` sugar applies, if it has the sugar.
-    sugar: Option<Node>,
+    /// A `traits` object with the trait the member's `= value` assignment applies, if it has one.
+    value_assignment: Option<Node>,
     pointer: String,
     span: Span,
 }
@@ -325,13 +326,13 @@ impl<'a> Lowerer<'a> {
 
     /// The `traits` object of a shape or member, or `None` when it has none.
     ///
-    /// `sugar` holds traits synthesized from value assignments and inline I/O, applied after
-    /// the explicit traits.
+    /// `synthesized` holds the traits that `= value` assignments and inline I/O apply, applied
+    /// after the explicit traits.
     fn traits(
         &mut self,
         scope: &Scope<'_>,
         annotations: &Annotations,
-        sugar: Vec<(String, Node)>,
+        synthesized: Vec<(String, Node)>,
         pointer: &dyn Fn() -> String,
     ) -> Option<Node> {
         let mut first = None;
@@ -357,7 +358,7 @@ impl<'a> Lowerer<'a> {
             first = first.or(value.position());
             self.apply_trait(&mut object, id, value, pointer);
         }
-        for (id, value) in sugar {
+        for (id, value) in synthesized {
             first = first.or(value.position());
             self.apply_trait(&mut object, id, value, pointer);
         }
@@ -636,7 +637,7 @@ impl<'a> Lowerer<'a> {
                     None
                 }
             };
-            let mut sugar = Vec::new();
+            let mut value_assignment = Vec::new();
             if let Some(value) = &member.value {
                 let trait_id = if is_enum {
                     traits::ENUM_VALUE.as_str().to_owned()
@@ -647,7 +648,7 @@ impl<'a> Lowerer<'a> {
                     .node(Some(scope), value)
                     .with_position(self.position(value.span()));
                 // An invalid ID is reported when the shape is converted. A `$name` member whose
-                // target comes from a mixin keeps the sugar with its definition instead (see
+                // target comes from a mixin keeps the assignment with its definition instead (see
                 // `ElidedMember`).
                 if let (false, Ok(member), Ok(trait_shape)) = (
                     from_mixin,
@@ -656,12 +657,13 @@ impl<'a> Lowerer<'a> {
                 ) {
                     self.definition_traits.insert((member, trait_shape));
                 }
-                sugar.push((trait_id, value));
+                value_assignment.push((trait_id, value));
             }
             let Some(target) = target else {
                 if from_mixin {
-                    // The sugar stays out of the written traits: it belongs to the definition, so
-                    // a written trait with the same ID must not merge with it (see `ElidedMember`).
+                    // The assignment stays out of the written traits: it belongs to the
+                    // definition, so a written trait with the same ID must not merge with it (see
+                    // `ElidedMember`).
                     let no_annotations = Annotations {
                         documentation: None,
                         traits: Vec::new(),
@@ -675,15 +677,33 @@ impl<'a> Lowerer<'a> {
                             Vec::new(),
                             &member_pointer,
                         ),
-                        sugar: self.traits(scope, &no_annotations, sugar, &member_pointer),
+                        value_assignment: self.traits(
+                            scope,
+                            &no_annotations,
+                            value_assignment,
+                            &member_pointer,
+                        ),
                         pointer: member_pointer(),
                         span: name_span,
                     };
                     self.elided_member(elided);
+                } else {
+                    // The member has no target, so it isn't kept, but its written traits are still
+                    // checked, as in the reference implementation. Its value assignment is left
+                    // out, so it can't conflict with a written trait. The reference implementation
+                    // never reports that conflict, on any member, because a written trait replaces
+                    // the assignment. This crate still reports it for a declared member (see the
+                    // known differences in `tests/fixtures/java/README.md`).
+                    self.traits(scope, &member.annotations, Vec::new(), &member_pointer);
                 }
                 continue;
             };
-            let traits = self.traits(scope, &member.annotations, sugar, &member_pointer);
+            let traits = self.traits(
+                scope,
+                &member.annotations,
+                value_assignment,
+                &member_pointer,
+            );
             let mut object = NodeObject::new();
             object.insert("target", target);
             if let Some(traits) = traits {
@@ -740,20 +760,20 @@ impl<'a> Lowerer<'a> {
             container,
             name,
             traits,
-            sugar,
+            value_assignment,
             pointer,
             span,
         } = elided;
         let id = format!("{container}${name}");
         let location = self.at(pointer, span);
         let written = self.as_apply(&id, traits, span);
-        let sugar = self.as_apply(&id, sugar, span);
-        if let (Some(written), Some(sugar)) = (written, sugar) {
+        let value_assignment = self.as_apply(&id, value_assignment, span);
+        if let (Some(written), Some(value_assignment)) = (written, value_assignment) {
             self.elided_members.push(ElidedMember {
                 id: written.target,
                 location,
                 traits: written.traits,
-                sugar: sugar.traits,
+                value_assignment: value_assignment.traits,
             });
         }
     }
@@ -909,11 +929,11 @@ impl<'a> Lowerer<'a> {
         };
         let mut object = NodeObject::new();
         object.insert("type", Node::from("structure").with_position(position));
-        let sugar = vec![(
+        let synthesized = vec![(
             marker,
             Node::from(NodeObject::new()).with_position(position),
         )];
-        if let Some(traits) = self.traits(scope, annotations, sugar, &|| pointer.clone()) {
+        if let Some(traits) = self.traits(scope, annotations, synthesized, &|| pointer.clone()) {
             object.insert("traits", traits);
         }
         if let Some(mixins) = self.mixins(scope, mixins) {
