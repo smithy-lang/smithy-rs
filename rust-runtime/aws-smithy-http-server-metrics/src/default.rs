@@ -11,10 +11,11 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
+use metrique::unit::Byte;
 use metrique::unit_of_work::metrics;
 use metrique_util::MetricsPool;
 
-use aws_smithy_http_server::metrics::{Fault, RequestMetrics};
+use aws_smithy_http_server::metrics::{Fault, OutcomeSource, RequestMetrics};
 
 /// The default metrics entry published by [`MetricsLayer`](crate::MetricsLayer) for each request.
 ///
@@ -117,10 +118,22 @@ pub(crate) struct DefaultMetrics {
     pub(crate) client_error: Option<bool>,
     /// Whether the request failed because of the server.
     pub(crate) server_error: Option<bool>,
+    /// Whether the request failed because of the server, with a response that wasn't serialized
+    /// from a modeled error (see the crate documentation).
+    pub(crate) internal_server_error: Option<bool>,
     /// Time from when the request reached the service until its response was fully sent.
     pub(crate) total_time: Option<Duration>,
     /// `total_time`, minus the time spent waiting for the request body and sending the response.
     pub(crate) processing_time: Option<Duration>,
+    /// `processing_time`, published only for requests that succeeded, including early exits that
+    /// are classified as successes (see the crate documentation).
+    pub(crate) success_processing_time: Option<Duration>,
+    /// Bytes of request body data the service read.
+    #[metrics(unit = Byte)]
+    pub(crate) request_body_read_length: Option<u64>,
+    /// Bytes of response body data the service sent.
+    #[metrics(unit = Byte)]
+    pub(crate) response_body_sent_length: Option<u64>,
 }
 
 impl DefaultMetrics {
@@ -141,6 +154,9 @@ impl DefaultMetrics {
         let total_time = metrics
             .end_time()
             .saturating_duration_since(metrics.start_time().instant);
+        let processing_time = total_time
+            .saturating_sub(metrics.request_read_duration())
+            .saturating_sub(metrics.response_send_duration().unwrap_or_default());
         Self {
             service: (!config.disable_service).then(|| metrics.service().name().to_owned()),
             service_version: metrics
@@ -175,12 +191,23 @@ impl DefaultMetrics {
                 .as_ref()
                 .filter(|_| !config.disable_server_error)
                 .map(|fault| *fault == Some(Fault::Server)),
+            internal_server_error: metrics
+                .outcome()
+                .filter(|_| !config.disable_internal_server_error)
+                .map(|outcome| {
+                    outcome.source == OutcomeSource::Internal
+                        && matches!(&outcome.result, Err(error) if error.fault == Fault::Server)
+                }),
             total_time: (!config.disable_total_time).then_some(total_time),
-            processing_time: (!config.disable_processing_time).then(|| {
-                total_time
-                    .saturating_sub(metrics.request_read_duration())
-                    .saturating_sub(metrics.response_send_duration().unwrap_or_default())
-            }),
+            processing_time: (!config.disable_processing_time).then_some(processing_time),
+            success_processing_time: (!config.disable_success_processing_time
+                && fault == Some(None))
+            .then_some(processing_time),
+            request_body_read_length: (!config.disable_request_body_read_length)
+                .then(|| metrics.request_body_read_length()),
+            response_body_sent_length: metrics
+                .response_body_sent_length()
+                .filter(|_| !config.disable_response_body_sent_length),
         }
     }
 }
@@ -198,6 +225,10 @@ pub(crate) struct DefaultMetricsConfig {
     pub(crate) disable_success: bool,
     pub(crate) disable_client_error: bool,
     pub(crate) disable_server_error: bool,
+    pub(crate) disable_internal_server_error: bool,
     pub(crate) disable_total_time: bool,
     pub(crate) disable_processing_time: bool,
+    pub(crate) disable_success_processing_time: bool,
+    pub(crate) disable_request_body_read_length: bool,
+    pub(crate) disable_response_body_sent_length: bool,
 }
