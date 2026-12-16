@@ -96,15 +96,35 @@ pub fn many_dates_bytes<'a>(
     let mut out = vec![];
     for header in values {
         let mut header = str_from_utf8(header)?;
-        while !header.is_empty() {
-            let (v, next) = DateTime::read(header, format, ',').map_err(|err| {
-                ParseError::new(format!("header could not be parsed as date: {err}"))
-            })?;
+        while let Some((v, next)) = read_one_date(header, format)? {
             out.push(v);
             header = next;
         }
     }
     Ok(out)
+}
+
+/// Read one comma-delimited date from `header`, or `None` if nothing but whitespace is left
+///
+/// Optional whitespace around each list element is skipped, as RFC 7230 allows and as list
+/// headers are commonly written (`a, b`).
+fn read_one_date(header: &str, format: Format) -> Result<Option<(DateTime, &str)>, ParseError> {
+    let header = header.trim_start_matches([' ', '\t']);
+    if header.is_empty() {
+        return Ok(None);
+    }
+    let parse_failed = |err| ParseError::new(format!("header could not be parsed as date: {err}"));
+    if format == Format::HttpDate {
+        // An HTTP-date contains a comma itself, so it can't be split on commas up front.
+        return DateTime::read(header, format, ',')
+            .map(Some)
+            .map_err(parse_failed);
+    }
+    // The other formats never contain a comma, so the regular list tokenizer applies.
+    let (value, rest) = parse_multi_header::read_value(header.as_bytes())?;
+    let date = DateTime::from_str(&value, format).map_err(parse_failed)?;
+    // `rest` is a suffix of `header`, so this slices at a character boundary.
+    Ok(Some((date, &header[header.len() - rest.len()..])))
 }
 
 /// Returns an iterator over pairs where the first element is the unprefixed header name that
@@ -287,10 +307,7 @@ pub fn one_date_or_none_bytes<'a>(
     let mut count = 0usize;
     for header in values {
         let mut header = str_from_utf8(header)?;
-        while !header.is_empty() {
-            let (value, next) = DateTime::read(header, format, ',').map_err(|err| {
-                ParseError::new(format!("header could not be parsed as date: {err}"))
-            })?;
+        while let Some((value, next)) = read_one_date(header, format)? {
             count += 1;
             if first.is_none() {
                 first = Some(value);
@@ -530,6 +547,50 @@ mod test {
                 DateTime::from_secs_and_nanos(1234, 567_800_000),
                 DateTime::from_secs_and_nanos(9012, 345_600_000)
             ]
+        );
+    }
+
+    // List headers are usually written with `, ` between elements, which is also how the schema
+    // serializer joins a timestamp list header.
+    #[test]
+    fn many_dates_allow_whitespace_around_elements() {
+        let first = DateTime::from_secs(1576540098);
+        let second = DateTime::from_secs(1576540099);
+        for (header, format) in [
+            ("1576540098, 1576540099", Format::EpochSeconds),
+            ("1576540098 ,\t1576540099 ", Format::EpochSeconds),
+            (
+                "2019-12-16T23:48:18Z, 2019-12-16T23:48:19Z",
+                Format::DateTime,
+            ),
+            (
+                "2019-12-17T00:48:18+01:00, 2019-12-17T00:48:19+01:00",
+                Format::DateTimeWithOffset,
+            ),
+            (
+                "Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:19 GMT",
+                Format::HttpDate,
+            ),
+        ] {
+            assert_eq!(
+                many_dates([header].into_iter(), format).expect(header),
+                vec![first, second],
+                "{header}"
+            );
+            assert_eq!(
+                one_date_or_none_bytes([header.as_bytes()].into_iter(), format)
+                    .expect_err(header)
+                    .to_string(),
+                "output failed to parse in headers: expected one item but found 2",
+            );
+        }
+        assert_eq!(
+            one_date_or_none_bytes(
+                [b" 1576540098 ".as_slice()].into_iter(),
+                Format::EpochSeconds
+            )
+            .expect("valid"),
+            Some(first)
         );
     }
 
