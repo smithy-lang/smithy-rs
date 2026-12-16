@@ -1929,3 +1929,51 @@ mod request_body_polling {
         polling_stops_only_after_the_request_body_returns_data(&PartitionedConnectionPool).await;
     }
 }
+
+mod expect_continue {
+    use super::*;
+    use aws_smithy_types::body::SdkBody;
+
+    /// `Expect: 100-continue` cannot be honored over HTTP/2, so a request to an HTTP/2-only
+    /// origin that waits for the body fails instead of sending the body unconfirmed.
+    async fn expect_continue_fails_against_http2_only_origin(backend: &dyn HttpsClientBackend) {
+        let never = ManualGate::new();
+        let server = H2TestServer::builder()
+            .connections(H2ConnectionPlan::queue([H2ConnectionScript::new()
+                .allow_handshake_abandonment()
+                .fallback(H2StreamScript::respond_after(
+                    H2Response::ok("hello"),
+                    never.waiter(),
+                ))]))
+            .start()
+            .await
+            .expect("H2 server should start");
+        let client = h2_client(backend);
+        let connector = test_client::connector(&client);
+
+        let mut request = HttpRequest::new(SdkBody::from("held request body"));
+        request.set_method("PUT").expect("valid HTTP method");
+        request.set_uri(server.url("/")).expect("valid HTTP URI");
+        request.headers_mut().insert("content-length", "17");
+        request.headers_mut().insert("expect", "100-continue");
+        test_client::send_request(&connector, request)
+            .await
+            .expect_err("the request should fail rather than send its body unconfirmed");
+        never.release();
+
+        drop(connector);
+        drop(client);
+        server.shutdown().await.expect("clean H2 server shutdown");
+    }
+
+    #[tokio::test]
+    async fn test_expect_continue_fails_against_http2_only_origin_with_hyper_util_legacy_pool() {
+        expect_continue_fails_against_http2_only_origin(&HyperUtilLegacyPool).await;
+    }
+
+    #[tokio::test]
+    async fn test_expect_continue_fails_against_http2_only_origin_with_partitioned_connection_pool()
+    {
+        expect_continue_fails_against_http2_only_origin(&PartitionedConnectionPool).await;
+    }
+}
