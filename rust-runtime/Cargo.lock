@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-server"
-version = "0.70.0"
+version = "0.70.1"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-cbor",
