@@ -89,6 +89,10 @@ impl Intercept for ResponseChecksumInterceptor {
         let response_checksum_validation = cfg
             .load::<ResponseChecksumValidation>()
             .unwrap_or(&ResponseChecksumValidation::WhenSupported);
+        // TODO(dynamic-client): Read the operation's `@httpChecksum` trait and set the checksum
+        // mode header on the request. Then this interceptor stops depending on the input type, and
+        // generated clients can share it. This is part of the decision about inlineables. Until
+        // then, the downcast to `DynamicInput` sets the validation mode member.
         let input = context
             .input_mut()
             .downcast_mut::<DynamicInput>()
