@@ -6,6 +6,10 @@
 //! Middleware for handling [ALB health
 //! checks](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html).
 //!
+//! **Deprecated:** this module has moved to `aws_smithy_http_server_util::layer::alb_health_check`
+//! in the `aws-smithy-http-server-util` crate. It will be removed from this crate in a future
+//! release.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -21,6 +25,9 @@
 //! let app = tower::service_fn(handle);
 //! let app = ping_layer.layer(app);
 //! ```
+
+// This module's own uses of its deprecated items are not deprecated uses.
+#![allow(deprecated)]
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -38,6 +45,9 @@ use crate::plugin::either::Either;
 use crate::plugin::either::EitherProj;
 
 /// A [`tower::Layer`] used to apply [`AlbHealthCheckService`].
+#[deprecated(
+    note = "moved to `aws_smithy_http_server_util::layer::alb_health_check` in the `aws-smithy-http-server-util` crate"
+)]
 #[derive(Clone, Debug)]
 pub struct AlbHealthCheckLayer<HealthCheckHandler> {
     health_check_uri: Cow<'static, str>,
@@ -90,6 +100,9 @@ impl<S, H: Clone> Layer<S> for AlbHealthCheckLayer<H> {
 }
 
 /// A middleware [`Service`] responsible for handling health check requests.
+#[deprecated(
+    note = "moved to `aws_smithy_http_server_util::layer::alb_health_check` in the `aws-smithy-http-server-util` crate"
+)]
 #[derive(Clone, Debug)]
 pub struct AlbHealthCheckService<H, S> {
     inner: S,
@@ -132,6 +145,7 @@ type HealthCheckFutureInner<B, H, S> = Either<Oneshot<H, Request<B>>, Oneshot<S,
 
 pin_project! {
     /// Future for [`AlbHealthCheckService`].
+    #[deprecated(note = "moved to `aws_smithy_http_server_util::layer::alb_health_check` in the `aws-smithy-http-server-util` crate")]
     pub struct AlbHealthCheckFuture<B, H: Service<Request<B>, Response = StatusCode>, S: Service<Request<B>>> {
         #[pin]
         inner: HealthCheckFutureInner<B, H, S>
