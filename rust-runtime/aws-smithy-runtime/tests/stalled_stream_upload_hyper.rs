@@ -155,6 +155,54 @@ async fn server_that_stops_reading_times_out() {
     harness.shutdown().await.expect("clean harness shutdown");
 }
 
+/// Scenario: The server reads the start of the body and then stops reading while the body waits
+///           on its producer for longer than the grace period. The body then has data ready
+///           faster than the socket can take it, so the socket fills and hyper stops polling a
+///           body that has data ready.
+/// Expected: MUST timeout, and MUST NOT time out during the wait.
+#[tokio::test]
+async fn server_that_stops_reading_while_the_body_waits_times_out() {
+    let _logs = show_test_logs();
+    let never = ManualGate::new();
+    let harness = ConnectionTestHarness::builder()
+        .endpoint(
+            LOCALHOST,
+            SocketScript::new()
+                .read_until(b"\r\n\r\n", 16 * 1024)
+                .read_exact(1024)
+                .wait(never.waiter()),
+        )
+        .build()
+        .await
+        .expect("harness should start");
+
+    const CHUNK: usize = 16 * 1024;
+    // Far more than the loopback socket buffers hold, so the body cannot finish.
+    let content_length = 1024 * 1024 * 1024;
+    let (body, body_sender) = channel_body();
+    let _streamer = tokio::spawn(async move {
+        let chunk = Bytes::from(vec![b'x'; CHUNK]);
+        body_sender.send(chunk.clone()).await.unwrap();
+        // The server has stopped reading; the wait on the producer is excused.
+        tokio::time::sleep(LONGER_THAN_GRACE).await;
+        // Stops once the request, and with it the body's receiver, is dropped.
+        while body_sender.send(chunk.clone()).await.is_ok() {}
+    });
+    let upload = Upload {
+        body,
+        content_length,
+    };
+
+    let started = tokio::time::Instant::now();
+    expect_timeout(invoke(harness.endpoint_url(), upload).await);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= LONGER_THAN_GRACE,
+        "should time out only after the body's wait, but timed out after {elapsed:?}"
+    );
+    harness.shutdown().await.expect("clean harness shutdown");
+}
+
 /// Scenario: The whole body is sent, and the server responds later than the grace period. The
 ///           body reports its end (`is_end_stream`) with its last chunk, which is how the check
 ///           learns the upload is complete when hyper stops polling at `content-length`.
