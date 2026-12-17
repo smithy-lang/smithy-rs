@@ -86,9 +86,8 @@
 //! entries because their IDs are not `'static`; see [`Schema::with_traits`] and
 //! [`TraitMap`]'s static and runtime entries.
 //!
-//! [`TraitMap::get_typed`] and [`Schema::get_typed_fallback_trait`] find a typed
-//! wrapper by its type, [`TraitMap::get_as`] finds a static entry of a given type
-//! by ID, and [`TraitMap::resolve`] finds an entry of either kind.
+//! [`TraitMap::get_as`] and [`Schema::get_fallback_trait_as`] find a static entry
+//! of a given type by ID, and [`TraitMap::resolve`] finds an entry of either kind.
 //!
 //! # Schema extensions
 //!
@@ -145,8 +144,8 @@ pub use schema::payload_hint::PayloadHint;
 pub use schema::shape_id::ShapeId;
 pub use schema::shape_type::ShapeType;
 pub use schema::trait_map::{ResolvedTrait, TraitMap};
+pub use schema::trait_type::Trait;
 pub use schema::trait_type::{AnnotationTrait, DocumentTrait, StringTrait};
-pub use schema::trait_type::{IdentifiedTrait, Trait};
 
 /// Interns a header name so it can be attached to a runtime-materialized schema.
 ///
@@ -805,15 +804,6 @@ impl<'a> Schema<'a> {
     /// map, so this does not find it.
     pub fn get_fallback_trait_as<T: Trait>(&self, id: &ShapeId<'_>) -> Option<&T> {
         self.traits()?.get_as(id)
-    }
-
-    /// The typed trait that `T` represents in the [fallback trait map](Self::traits), if
-    /// any. See [`TraitMap::get_typed`].
-    ///
-    /// As with [`get_fallback_trait_as`](Self::get_fallback_trait_as), this does not find
-    /// a trait with a dedicated accessor.
-    pub fn get_typed_fallback_trait<T: IdentifiedTrait>(&self) -> Option<&T> {
-        self.traits()?.get_typed()
     }
 
     // -- Known trait accessors --
@@ -1521,7 +1511,6 @@ mod test {
 
         static TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
             let mut map = TraitMap::new();
-            map.insert(Box::new(SensitiveTrait));
             map.insert(Box::new(StringTrait::new(shape_id!("ex", "owner"), "team")));
             map
         });
@@ -1529,9 +1518,6 @@ mod test {
             .with_json_name("thing")
             .with_traits(&TRAITS);
 
-        assert!(SCHEMA
-            .get_typed_fallback_trait::<SensitiveTrait>()
-            .is_some());
         let owner = SCHEMA
             .get_fallback_trait_as::<StringTrait>(&shape_id!("ex", "owner"))
             .unwrap();
@@ -1542,11 +1528,10 @@ mod test {
         // Dedicated fields are not in the fallback map.
         assert_eq!(SCHEMA.json_name().unwrap().value(), "thing");
         assert!(SCHEMA
-            .get_typed_fallback_trait::<JsonNameTrait<'static>>()
+            .get_fallback_trait_as::<JsonNameTrait<'static>>(&JsonNameTrait::TRAIT_ID)
             .is_none());
 
         let bare = Schema::new(shape_id!("ex", "Bare"), ShapeType::String);
-        assert!(bare.get_typed_fallback_trait::<SensitiveTrait>().is_none());
         assert!(bare
             .get_fallback_trait_as::<StringTrait>(&shape_id!("ex", "owner"))
             .is_none());

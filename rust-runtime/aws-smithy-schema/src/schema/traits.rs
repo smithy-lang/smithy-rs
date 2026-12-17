@@ -9,7 +9,7 @@
 //! enabling protocol implementations to read trait values without string-matching
 //! on Shape IDs.
 
-use crate::{IdentifiedTrait, ShapeId, Trait};
+use crate::{ShapeId, Trait};
 use std::any::Any;
 
 macro_rules! annotation_trait {
@@ -27,10 +27,6 @@ macro_rules! annotation_trait {
         impl Trait for $name {
             fn trait_id(&self) -> &ShapeId<'static> { &Self::TRAIT_ID }
             fn as_any(&self) -> &dyn Any { self }
-        }
-
-        impl IdentifiedTrait for $name {
-            const TRAIT_ID: ShapeId<'static> = Self::TRAIT_ID;
         }
     };
 }
@@ -77,10 +73,6 @@ macro_rules! string_trait {
         impl Trait for $name<'static> {
             fn trait_id(&self) -> &ShapeId<'static> { &Self::TRAIT_ID }
             fn as_any(&self) -> &dyn Any { self }
-        }
-
-        impl IdentifiedTrait for $name<'static> {
-            const TRAIT_ID: ShapeId<'static> = Self::TRAIT_ID;
         }
     };
 }
@@ -170,10 +162,6 @@ impl Trait for XmlNamespaceTrait<'static> {
     }
 }
 
-impl IdentifiedTrait for XmlNamespaceTrait<'static> {
-    const TRAIT_ID: ShapeId<'static> = Self::TRAIT_ID;
-}
-
 // --- Timestamp ---
 
 /// The `@timestampFormat` trait — specifies the serialization format for timestamps.
@@ -218,10 +206,6 @@ impl Trait for TimestampFormatTrait {
     fn as_any(&self) -> &dyn Any {
         self
     }
-}
-
-impl IdentifiedTrait for TimestampFormatTrait {
-    const TRAIT_ID: ShapeId<'static> = Self::TRAIT_ID;
 }
 
 // --- HTTP binding traits ---
@@ -316,10 +300,6 @@ impl Trait for HttpHeaderTrait<'static> {
     fn as_any(&self) -> &dyn Any {
         self
     }
-}
-
-impl IdentifiedTrait for HttpHeaderTrait<'static> {
-    const TRAIT_ID: ShapeId<'static> = Self::TRAIT_ID;
 }
 
 string_trait!(
@@ -458,34 +438,6 @@ mod tests {
         // `Any`, which is only implemented for `JsonNameTrait<'static>`.
         let json_name = t.as_any().downcast_ref::<JsonNameTrait<'static>>().unwrap();
         assert_eq!(json_name.value(), "userName");
-    }
-
-    /// `IdentifiedTrait::TRAIT_ID` is what `TraitMap::get_typed` looks up, and
-    /// `Trait::trait_id` is where `TraitMap::insert` stores a value, so they must agree.
-    #[test]
-    fn identified_trait_ids_match_trait_ids() {
-        fn check<T: IdentifiedTrait>(value: T) {
-            assert_eq!(&T::TRAIT_ID, value.trait_id());
-        }
-        check(JsonNameTrait::new("v"));
-        check(XmlNameTrait::new("v"));
-        check(MediaTypeTrait::new("v"));
-        check(XmlAttributeTrait);
-        check(XmlFlattenedTrait);
-        check(XmlNamespaceTrait::new("uri", None));
-        check(TimestampFormatTrait::new(TimestampFormat::DateTime));
-        check(HttpHeaderTrait::new("x-v"));
-        check(HttpQueryTrait::new("v"));
-        check(HttpPrefixHeadersTrait::new("x-"));
-        check(HttpLabelTrait);
-        check(HttpPayloadTrait);
-        check(HttpQueryParamsTrait);
-        check(HttpResponseCodeTrait);
-        check(StreamingTrait);
-        check(EventHeaderTrait);
-        check(EventPayloadTrait);
-        check(SensitiveTrait);
-        check(HostLabelTrait);
     }
 
     #[test]

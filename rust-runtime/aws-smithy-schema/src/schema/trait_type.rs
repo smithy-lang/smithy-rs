@@ -32,23 +32,6 @@ pub trait Trait: Any + Send + Sync + fmt::Debug {
     fn as_any(&self) -> &dyn Any;
 }
 
-/// A [`Trait`] type that represents exactly one Smithy trait, so its shape ID is known
-/// without a value.
-///
-/// The typed wrappers in [`traits`](crate::traits), such as
-/// [`SensitiveTrait`](crate::traits::SensitiveTrait) and
-/// [`JsonNameTrait`](crate::traits::JsonNameTrait), implement it, which lets
-/// [`TraitMap::get_typed`](crate::TraitMap::get_typed) find them by type alone.
-/// [`AnnotationTrait`], [`StringTrait`], and [`DocumentTrait`] do not, because each holds
-/// any number of different traits; look those up by ID with
-/// [`TraitMap::get_as`](crate::TraitMap::get_as).
-pub trait IdentifiedTrait: Trait {
-    /// The shape ID of the trait. Must equal [`Trait::trait_id`] for every value of the
-    /// type, because maps store a trait under its `trait_id` and look it up by type under
-    /// this ID.
-    const TRAIT_ID: ShapeId<'static>;
-}
-
 /// An annotation trait (no value), e.g. `@sensitive`, `@sparse`, `@httpPayload`.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Will be used by generated code
