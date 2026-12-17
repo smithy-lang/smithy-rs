@@ -134,6 +134,12 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
         self
     }
 
+    /// Disable the default `smithy_server_internal_server_error` metric
+    pub fn disable_default_internal_server_error_metric(mut self) -> Self {
+        self.default_metrics_config.disable_internal_server_error = true;
+        self
+    }
+
     /// Disable the default `smithy_server_total_time` metric
     pub fn disable_default_total_time_metric(mut self) -> Self {
         self.default_metrics_config.disable_total_time = true;
@@ -143,6 +149,25 @@ impl<Entry, Sink> MetricsLayerBuilder<Entry, Sink> {
     /// Disable the default `smithy_server_processing_time` metric
     pub fn disable_default_processing_time_metric(mut self) -> Self {
         self.default_metrics_config.disable_processing_time = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_success_processing_time` metric
+    pub fn disable_default_success_processing_time_metric(mut self) -> Self {
+        self.default_metrics_config.disable_success_processing_time = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_request_body_read_length` metric
+    pub fn disable_default_request_body_read_length_metric(mut self) -> Self {
+        self.default_metrics_config.disable_request_body_read_length = true;
+        self
+    }
+
+    /// Disable the default `smithy_server_response_body_sent_length` metric
+    pub fn disable_default_response_body_sent_length_metric(mut self) -> Self {
+        self.default_metrics_config
+            .disable_response_body_sent_length = true;
         self
     }
 

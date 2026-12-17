@@ -12,7 +12,7 @@ use super::SHA256_OUTPUT_SIZE;
 #[cfg(feature = "sigv4a")]
 use crypto_bigint::{CtLt, Encoding, U256};
 use openssl::{
-    hash::{hash, MessageDigest},
+    hash::{hash, Hasher, MessageDigest},
     pkey::{PKey, Private},
     sign::Signer,
 };
@@ -51,6 +51,23 @@ impl HmacSha256 {
         signer.update(&self.data)?;
         let digest = signer.sign_to_vec()?;
         Ok(fixed_size(&digest))
+    }
+}
+
+/// SHA-256, computed in one or more `update` steps.
+pub(crate) struct Sha256Hasher(Hasher);
+
+impl Sha256Hasher {
+    pub(crate) fn new() -> Result<Self, super::Error> {
+        Ok(Self(Hasher::new(MessageDigest::sha256())?))
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) -> Result<(), super::Error> {
+        Ok(self.0.update(data)?)
+    }
+
+    pub(crate) fn finalize(mut self) -> Result<[u8; SHA256_OUTPUT_SIZE], super::Error> {
+        Ok(fixed_size(&self.0.finish()?))
     }
 }
 

@@ -145,6 +145,32 @@
                 "message": "Trait `documentation` applied to unknown shape `ex#Missing`"
             }
         },
+        "invalid/focused_elided_failed_trait_conflict": {
+            "accepted": false,
+            "errors": [
+                "Model"
+            ],
+            "dangers": [],
+            "firstError": {
+                "file": "focused_elided_failed_trait_conflict.smithy",
+                "line": 7,
+                "column": 5,
+                "message": "Conflicting `smithy.api#default` trait found on shape `ex#S$x`. The previous trait was defined at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_elided_failed_trait_conflict.smithy [6, 5]`, and a conflicting trait was defined at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_elided_failed_trait_conflict.smithy [7, 5]`."
+            }
+        },
+        "invalid/focused_elided_failed_value_assignment": {
+            "accepted": false,
+            "errors": [
+                "Model"
+            ],
+            "dangers": [],
+            "firstError": {
+                "file": "focused_elided_failed_value_assignment.smithy",
+                "line": 8,
+                "column": 5,
+                "message": "Member target was elided, but no bound resource or mixin contained a matching identifier or member name."
+            }
+        },
         "invalid/focused_mixins_apply_unknown_member": {
             "accepted": false,
             "errors": [
@@ -210,7 +236,7 @@
                 "message": "Conflicting shape definition for `ex#A` found at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_mixins_duplicate_mixin_order/b.smithy [5, 1]` and `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_mixins_duplicate_mixin_order/a.smithy [12, 1]`. Left trait smithy.api#documentation differs from right trait. \"1\" vs \"2\""
             }
         },
-        "invalid/focused_mixins_elided_default_sugar_conflict": {
+        "invalid/focused_mixins_elided_value_assignment_conflict": {
             "accepted": false,
             "errors": [
                 "Model"
@@ -220,7 +246,7 @@
                 "file": "a.smithy",
                 "line": 10,
                 "column": 1,
-                "message": "Conflicting shape definition for `ex#S` found at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_mixins_elided_default_sugar_conflict/b.smithy [4, 1]` and `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_mixins_elided_default_sugar_conflict/a.smithy [10, 1]`. Members differ: [x] vs [x]"
+                "message": "Conflicting shape definition for `ex#S` found at `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_mixins_elided_value_assignment_conflict/b.smithy [4, 1]` and `/workplace/lnj/smithy-rs/rust-runtime/aws-smithy-lang/tests/fixtures/java/./idl/invalid/focused_mixins_elided_value_assignment_conflict/a.smithy [10, 1]`. Members differ: [x] vs [x]"
             }
         },
         "invalid/focused_mixins_elision_conflict": {
@@ -1043,7 +1069,7 @@
             "errors": [],
             "dangers": []
         },
-        "valid/focused_mixins_elided_default_sugar": {
+        "valid/focused_mixins_elided_value_assignment": {
             "accepted": true,
             "errors": [],
             "dangers": []
@@ -1074,6 +1100,21 @@
             "dangers": []
         },
         "valid/focused_mixins_repeated": {
+            "accepted": true,
+            "errors": [],
+            "dangers": []
+        },
+        "valid/focused_mixins_value_assignment_declared_later": {
+            "accepted": true,
+            "errors": [],
+            "dangers": []
+        },
+        "valid/focused_mixins_value_assignment_elided_later": {
+            "accepted": true,
+            "errors": [],
+            "dangers": []
+        },
+        "valid/focused_mixins_value_assignment_inherited_later": {
             "accepted": true,
             "errors": [],
             "dangers": []
