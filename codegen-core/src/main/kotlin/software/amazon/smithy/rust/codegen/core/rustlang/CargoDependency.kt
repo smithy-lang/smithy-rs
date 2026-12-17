@@ -139,6 +139,7 @@ class InlineDependency(
                 CargoDependency.Tokio.toDevDependency(),
                 CargoDependency.smithyCompression(runtimeConfig),
                 CargoDependency.smithyRuntimeApiClient(runtimeConfig),
+                CargoDependency.smithyRuntimeApiTestUtil(runtimeConfig),
                 CargoDependency.smithyTypes(runtimeConfig).withFeature("http-body-1-x"),
             )
 

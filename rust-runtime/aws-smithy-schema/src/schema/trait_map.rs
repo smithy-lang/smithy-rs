@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::{DocumentTrait, IdentifiedTrait, ShapeId, StringTrait, Trait};
+use crate::{DocumentTrait, ShapeId, StringTrait, Trait};
 use aws_smithy_types::Document;
 use std::sync::Arc;
 
@@ -32,8 +32,8 @@ type RuntimeDocuments = Box<[(Arc<str>, Document)]>;
 ///   because its trait IDs are not `'static`.
 ///
 /// Inserting either kind replaces an entry of either kind with the same ID.
-/// [`get`](Self::get), [`get_as`](Self::get_as), and [`get_typed`](Self::get_typed)
-/// return only static entries. [`resolve`](Self::resolve) returns either kind.
+/// [`get`](Self::get) and [`get_as`](Self::get_as) return only static entries.
+/// [`resolve`](Self::resolve) returns either kind.
 /// [`contains`](Self::contains), [`len`](Self::len), and [`is_empty`](Self::is_empty)
 /// count both.
 ///
@@ -265,9 +265,8 @@ impl TraitMap {
     /// The static entry with shape ID `id`, if it is a `T`.
     ///
     /// Returns `None` if there is no static entry with that ID or it is a different type.
-    /// For a wrapper that represents one trait, [`get_typed`](Self::get_typed) needs no
-    /// ID. This form is for types that can hold many traits, such as
-    /// [`AnnotationTrait`](crate::AnnotationTrait) and [`StringTrait`](crate::StringTrait):
+    /// One type, such as [`AnnotationTrait`](crate::AnnotationTrait) or
+    /// [`StringTrait`](crate::StringTrait), can hold many traits, each found by its own ID:
     ///
     /// ```
     /// use aws_smithy_schema::{shape_id, StringTrait, TraitMap};
@@ -287,24 +286,6 @@ impl TraitMap {
     /// [`get_as`](Self::get_as).
     pub fn get_as_fqn<T: Trait>(&self, fqn: &str) -> Option<&T> {
         self.get_fqn(fqn)?.as_any().downcast_ref()
-    }
-
-    /// The static entry of the trait that `T` represents, if the map has one.
-    ///
-    /// ```
-    /// use aws_smithy_schema::traits::{JsonNameTrait, SensitiveTrait};
-    /// use aws_smithy_schema::TraitMap;
-    ///
-    /// let mut traits = TraitMap::new();
-    /// traits.insert(Box::new(JsonNameTrait::new("custom_name")));
-    ///
-    /// // The wrappers that borrow their value implement `Trait` for `'static`.
-    /// let json_name = traits.get_typed::<JsonNameTrait<'static>>().unwrap();
-    /// assert_eq!(json_name.value(), "custom_name");
-    /// assert!(traits.get_typed::<SensitiveTrait>().is_none());
-    /// ```
-    pub fn get_typed<T: IdentifiedTrait>(&self) -> Option<&T> {
-        self.get_as(&T::TRAIT_ID)
     }
 
     /// The entry with shape ID `id`, of either kind.
@@ -437,16 +418,16 @@ impl Extend<Box<dyn Trait>> for TraitMap {
 /// Builds a map of static entries in one allocation, as generated code does:
 ///
 /// ```
-/// use aws_smithy_schema::traits::SensitiveTrait;
-/// use aws_smithy_schema::{shape_id, AnnotationTrait, Trait, TraitMap};
+/// use aws_smithy_schema::{shape_id, AnnotationTrait, StringTrait, Trait, TraitMap};
 ///
 /// let traits: [Box<dyn Trait>; 2] = [
 ///     Box::new(AnnotationTrait::new(shape_id!("smithy.api", "required"))),
-///     Box::new(SensitiveTrait),
+///     Box::new(StringTrait::new(shape_id!("smithy.api", "error"), "client")),
 /// ];
 /// let traits = TraitMap::from_iter(traits);
 /// assert_eq!(traits.len(), 2);
-/// assert!(traits.get_typed::<SensitiveTrait>().is_some());
+/// assert!(traits.contains_fqn("smithy.api#required"));
+/// assert_eq!(traits.string_fqn("smithy.api#error"), Some("client"));
 /// ```
 ///
 /// See [`Extend`](#impl-Extend<Box<dyn+Trait>>-for-TraitMap) for duplicate IDs.
@@ -493,7 +474,6 @@ mod tests {
         traits.insert(Box::new(AnnotationTrait::new(a.clone())));
         traits.insert(Box::new(AnnotationTrait::new(b.clone())));
         traits.insert(Box::new(StringTrait::new(s.clone(), "v")));
-        traits.insert(Box::new(SensitiveTrait));
 
         // One generic wrapper type holds several traits, each found by its own ID.
         let found_a = traits.get_as::<AnnotationTrait>(&a).unwrap();
@@ -516,19 +496,18 @@ mod tests {
             Some("v".into())
         );
         assert!(traits.get_as_fqn::<AnnotationTrait>("ex#s").is_none());
-
-        assert!(traits.get_typed::<SensitiveTrait>().is_some());
-        assert!(traits.get_typed::<JsonNameTrait<'static>>().is_none());
     }
 
     #[test]
-    fn get_typed_requires_the_wrapper_type() {
-        // `@sensitive` stored as a generic annotation is present, but is not a
-        // `SensitiveTrait`.
+    fn get_as_requires_the_stored_type() {
+        // `@sensitive` stored as a generic annotation, as generated code stores annotation
+        // traits, is present, but is not a `SensitiveTrait`.
         let mut traits = TraitMap::new();
         traits.insert(Box::new(AnnotationTrait::new(SensitiveTrait::TRAIT_ID)));
         assert!(traits.contains(&SensitiveTrait::TRAIT_ID));
-        assert!(traits.get_typed::<SensitiveTrait>().is_none());
+        assert!(traits
+            .get_as::<SensitiveTrait>(&SensitiveTrait::TRAIT_ID)
+            .is_none());
         assert!(traits
             .get_as::<AnnotationTrait>(&SensitiveTrait::TRAIT_ID)
             .is_some());

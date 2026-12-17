@@ -49,8 +49,8 @@ apply MalformedUniqueItems @httpMalformedRequestTests([
                 mediaType: "application/json",
                 assertion: {
                     contents: """
-                    { "message" : "1 validation error detected. Value with repeated values at indices [0, 1] at '/set' failed to satisfy constraint: Member must have unique values",
-                      "fieldList" : [{"message": "Value with repeated values at indices [0, 1] at '/set' failed to satisfy constraint: Member must have unique values", "path": "/set"}]}"""
+                    { "message" : "1 validation error detected. Value at '/set' failed to satisfy constraint: Member must have unique values",
+                      "fieldList" : [{"message": "Value at '/set' failed to satisfy constraint: Member must have unique values", "path": "/set"}]}"""
                 }
             }
         }
@@ -79,8 +79,8 @@ apply MalformedUniqueItems @httpMalformedRequestTests([
                 mediaType: "application/json",
                 assertion: {
                     contents: """
-                    { "message" : "1 validation error detected. Value with repeated values at indices [0, 2] at '/complexSet' failed to satisfy constraint: Member must have unique values",
-                      "fieldList" : [{"message": "Value with repeated values at indices [0, 2] at '/complexSet' failed to satisfy constraint: Member must have unique values", "path": "/complexSet"}]}"""
+                    { "message" : "1 validation error detected. Value at '/complexSet' failed to satisfy constraint: Member must have unique values",
+                      "fieldList" : [{"message": "Value at '/complexSet' failed to satisfy constraint: Member must have unique values", "path": "/complexSet"}]}"""
                 }
             }
         }
