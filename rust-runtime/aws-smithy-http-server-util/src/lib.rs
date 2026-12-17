@@ -21,5 +21,10 @@
 //! The [`layer`] module holds [`Layer`]s to apply around a generated service.
 //!
 //! [`Layer`]: https://docs.rs/tower/latest/tower/trait.Layer.html
+//!
+//! # Crate features
+//!
+//! - `metrics`: middleware records metrics in the request's `aws-smithy-http-server-metrics`
+//!   entry. See each module for what it records.
 
 pub mod layer;

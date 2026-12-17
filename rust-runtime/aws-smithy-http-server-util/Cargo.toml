@@ -11,13 +11,26 @@ categories = ["asynchronous", "web-programming", "api-bindings"]
 publish = true
 rust-version = "1.94.1"
 
+[features]
+default = []
+## Records error pacing decisions in `aws-smithy-http-server-metrics` entries.
+metrics = ["dep:aws-smithy-http-server-metrics", "dep:metrique"]
+
 [dependencies]
 aws-smithy-http-server = { path = "../aws-smithy-http-server" }
+aws-smithy-http-server-metrics = { path = "../aws-smithy-http-server-metrics", optional = true }
+metrique = { version = "0.1.33", optional = true }
+http = "1.3.1"
+pin-project-lite = "0.2.14"
+tokio = { version = "1.49.0", default-features = false, features = ["time"] }
+tower = "0.5.2"
 
 [dev-dependencies]
-http = "1.3.1"
+aws-smithy-http-server-metrics = { path = "../aws-smithy-http-server-metrics" }
 hyper = "1.6"
-tower = { version = "0.5.2", features = ["util"] }
+metrique = { version = "0.1.33", features = ["test-util"] }
+tokio = { version = "1.49.0", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
+tower = { version = "0.5.2", features = ["limit", "util"] }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -7,3 +7,4 @@
 //! so they act on a request before it is routed.
 
 pub mod alb_health_check;
+pub mod error_pacing;
