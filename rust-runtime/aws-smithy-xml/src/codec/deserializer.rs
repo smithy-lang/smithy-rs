@@ -367,12 +367,33 @@ pub fn find_wrapped_depth2_element_slice_by(
     root_predicate: impl Fn(&str) -> bool,
     child_predicate: impl Fn(&str) -> bool,
 ) -> Option<&[u8]> {
+    find_wrapped_depth2_element_slice_with_optional_prefix(
+        body,
+        root_predicate,
+        child_predicate,
+        None,
+    )
+}
+
+/// Locate a matching direct child under a matching root, allowing one
+/// optional leading child with the specified local name. Returns the child
+/// slice inclusive of its tags. Other children before the result are rejected.
+pub fn find_wrapped_depth2_element_slice_with_optional_prefix<'a>(
+    body: &'a [u8],
+    root_predicate: impl Fn(&str) -> bool,
+    child_predicate: impl Fn(&str) -> bool,
+    optional_prefix: Option<&str>,
+) -> Option<&'a [u8]> {
     let mut doc = Document::try_from(body).ok()?;
     let mut root = doc.root_element().ok()?;
     if !root_predicate(root.start_el().local()) {
         return None;
     }
-    let tag = root.next_tag()?;
+    let mut tag = root.next_tag()?;
+    if optional_prefix == Some(tag.start_el().local()) {
+        drop(tag);
+        tag = root.next_tag()?;
+    }
     let local = tag.start_el().local();
     if !child_predicate(local) {
         return None;
