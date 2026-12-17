@@ -45,8 +45,9 @@ pub(super) fn transform(
 }
 
 // Checks the claims in `cfg` against the customizations that `required` lists for `service`.
-// Fails when a listed customization has no claim, or when a claim matches no listed
-// customization. IDs compare as exact strings.
+// Fails when a listed customization has no claim. A claim that `required` doesn't list for
+// `service` has no effect, because one plugin can serve several services. IDs compare as exact
+// strings.
 pub(super) fn check_claims(
     service: &ShapeId,
     cfg: &ConfigBag,
@@ -67,13 +68,6 @@ pub(super) fn check_claims(
         return Err(BuildError::unclaimed_customizations(
             service.clone(),
             unclaimed,
-        ));
-    }
-    let unexpected: Vec<ShapeId> = claimed.difference(&required).cloned().collect();
-    if !unexpected.is_empty() {
-        return Err(BuildError::unexpected_customization_claims(
-            service.clone(),
-            unexpected,
         ));
     }
     Ok(())
@@ -100,7 +94,7 @@ pub(crate) fn test_claims(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_claims, transform, RequiredCustomizations};
+    use super::{check_claims, transform, RequiredCustomizations, S3, S3_CUSTOMIZATION};
     use crate::config::{BehaviorVersion, ClaimedCustomization, Config};
     use crate::error::BuildErrorKind;
     use crate::{BuildError, DynamicClient};
@@ -144,13 +138,6 @@ mod tests {
     fn unclaimed(err: &BuildError) -> &[ShapeId] {
         match err.kind() {
             BuildErrorKind::UnclaimedCustomizations { ids, .. } => ids,
-            kind => panic!("unexpected error kind: {kind:?}"),
-        }
-    }
-
-    fn unexpected(err: &BuildError) -> &[ShapeId] {
-        match err.kind() {
-            BuildErrorKind::UnexpectedCustomizationClaims { ids, .. } => ids,
             kind => panic!("unexpected error kind: {kind:?}"),
         }
     }
@@ -242,9 +229,17 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_for_a_service_that_requires_none_fails() {
-        let err = check(&NO_REQUIREMENT, &["smithy.example#Widget"]).unwrap_err();
-        assert_eq!([WIDGET], unexpected(&err));
+    fn a_claim_for_a_service_that_requires_none_passes() {
+        check(&NO_REQUIREMENT, &["smithy.example#Widget"]).unwrap();
+    }
+
+    #[test]
+    fn an_extra_claim_next_to_a_required_one_passes() {
+        check(
+            &SPROCKETS,
+            &["smithy.example#Widget", "smithy.example#Sprocket"],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -264,27 +259,27 @@ mod tests {
     // `build()` checks the claims from the runtime plugins against the production table.
     #[test]
     fn build_checks_the_claims_of_the_runtime_plugins() {
-        let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
-        let err = DynamicClient::builder()
-            .model_file(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/customizations.json"),
-            )
-            .service(SPROCKETS)
-            .config(
-                Config::builder()
-                    .behavior_version(BehaviorVersion::latest())
-                    .http_client(NeverClient::new())
-                    .sleep_impl(sleep)
-                    .runtime_plugin(
-                        StaticRuntimePlugin::new()
-                            .with_config(claims(&["smithy.example#Widget"]).freeze()),
-                    ),
-            )
-            .build()
-            .unwrap_err();
-        let BuildErrorKind::UnexpectedCustomizationClaims { ids, .. } = err.kind() else {
-            panic!("unexpected error kind: {:?}", err.kind());
+        let build = |plugin_claims: &[&str]| {
+            let (_, sleep) = instant_time_and_sleep(UNIX_EPOCH);
+            DynamicClient::builder()
+                .model_file(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models/stalled.json"),
+                )
+                .service(S3)
+                .config(
+                    Config::builder()
+                        .behavior_version(BehaviorVersion::latest())
+                        .http_client(NeverClient::new())
+                        .sleep_impl(sleep)
+                        .endpoint_url("https://example.com")
+                        .runtime_plugin(
+                            StaticRuntimePlugin::new().with_config(claims(plugin_claims).freeze()),
+                        ),
+                )
+                .build()
         };
-        assert_eq!([WIDGET], ids.as_slice());
+        let err = build(&[]).unwrap_err();
+        assert_eq!([S3_CUSTOMIZATION], unclaimed(&err));
+        build(&[S3_CUSTOMIZATION.as_str(), "smithy.example#Widget"]).unwrap();
     }
 }

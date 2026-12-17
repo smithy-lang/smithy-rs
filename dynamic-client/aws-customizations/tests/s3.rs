@@ -111,6 +111,21 @@ fn an_s3_client_without_the_plugin_fails_to_build() {
     assert!(result.is_err());
 }
 
+// A program that picks the model at run time can add the S3 plugin to a client of any service.
+// The S3 transform skips the STS model.
+#[test]
+fn the_s3_plugin_on_a_client_of_another_service_builds() {
+    let (http_client, _) = capture_request(None);
+    DynamicClient::builder()
+        .model_file(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../aws/sdk/aws-models/sts.json"),
+        )
+        .config(config(http_client))
+        .config(Config::builder().runtime_plugin(aws_customizations::s3::plugin()))
+        .build()
+        .unwrap();
+}
+
 #[test]
 fn the_s3_plugin_added_twice_builds() {
     let (http_client, _) = capture_request(None);

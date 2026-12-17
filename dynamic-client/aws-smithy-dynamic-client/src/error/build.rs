@@ -66,10 +66,6 @@ pub(crate) enum BuildErrorKind {
         service: ShapeId,
         ids: Vec<ShapeId>,
     },
-    UnexpectedCustomizationClaims {
-        service: ShapeId,
-        ids: Vec<ShapeId>,
-    },
     CustomizationTransformFailed {
         transform: &'static str,
         service: ShapeId,
@@ -165,12 +161,6 @@ impl BuildError {
     pub(crate) fn unclaimed_customizations(service: ShapeId, ids: Vec<ShapeId>) -> Self {
         Self {
             kind: BuildErrorKind::UnclaimedCustomizations { service, ids },
-        }
-    }
-
-    pub(crate) fn unexpected_customization_claims(service: ShapeId, ids: Vec<ShapeId>) -> Self {
-        Self {
-            kind: BuildErrorKind::UnexpectedCustomizationClaims { service, ids },
         }
     }
 
@@ -286,14 +276,6 @@ impl fmt::Display for BuildError {
                     "; add the plugin from `aws-customizations` with the service's feature"
                 )
             }
-            BuildErrorKind::UnexpectedCustomizationClaims { service, ids } => {
-                write!(
-                    f,
-                    "plugins claim customizations that service `{service}` doesn't require: "
-                )?;
-                write_ids(f, ids)?;
-                write!(f, "; remove the plugins for other services")
-            }
             BuildErrorKind::CustomizationTransformFailed {
                 transform, service, ..
             } => {
@@ -324,7 +306,6 @@ impl Error for BuildError {
             BuildErrorKind::InvalidEndpointParam { source, .. } => Some(source),
             BuildErrorKind::InvalidEndpointUrl { source } => Some(source),
             BuildErrorKind::UnclaimedCustomizations { .. } => None,
-            BuildErrorKind::UnexpectedCustomizationClaims { .. } => None,
             BuildErrorKind::CustomizationTransformFailed { source, .. } => Some(source),
         }
     }

@@ -92,8 +92,7 @@ impl DynamicClientBuilder {
     ///   resolver.
     ///   An `endpoint_url` with no scheme or host also fails.
     /// - **Customizations.** The service requires a customization that no runtime plugin
-    ///   claims, or a runtime plugin claims a customization the service doesn't require.
-    ///   `build()` reads each claim from
+    ///   claims. `build()` reads each claim from
     ///   [`ClaimedCustomization`](config::ClaimedCustomization).
     pub fn build(self) -> Result<DynamicClient, BuildError> {
         let DynamicClientBuilder {
