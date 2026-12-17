@@ -5,6 +5,7 @@
 
 #![cfg(feature = "s3")]
 
+use aws_credential_types::provider::{future, ProvideCredentials};
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
     sign, PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings,
@@ -17,12 +18,18 @@ use aws_smithy_dynamic_client::config::{
     RetryConfig,
 };
 use aws_smithy_dynamic_client::DynamicClient;
+use aws_smithy_dynamic_client_api::customization::{
+    ModelTransformerError, SharedModelTransformer, TransformModel,
+};
 use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
+use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
 use aws_smithy_runtime_api::client::http::HttpClient;
 use aws_smithy_runtime_api::client::identity::Identity;
+use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::ByteStream;
+use aws_smithy_types::config_bag::Layer;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::{DateTime, DocumentV2};
 use std::path::PathBuf;
@@ -932,6 +939,110 @@ async fn a_per_call_config_reaches_the_child_without_user_interceptors() {
         interceptor_calls.load(Ordering::SeqCst),
         "the user interceptor runs for GetObject only"
     );
+}
+
+// Returns an HTTP client that answers a `CreateSession` call with a session, and any other call
+// with an empty body.
+fn session_http_client() -> impl HttpClient + 'static {
+    infallible_client_fn(|request| {
+        let body = if request.uri().to_string().ends_with("?session") {
+            SESSION
+        } else {
+            ""
+        };
+        http::Response::builder()
+            .status(200)
+            .body(SdkBody::from(body))
+            .unwrap()
+    })
+}
+
+// Counts the times a client applies this transform to its model.
+#[derive(Debug)]
+struct CountTransforms(Arc<AtomicUsize>);
+
+impl TransformModel for CountTransforms {
+    fn name(&self) -> &'static str {
+        "count transforms"
+    }
+
+    fn apply(&self, model: Model, _service: &ShapeId) -> Result<Model, ModelTransformerError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(model)
+    }
+}
+
+// `build()` runs a plugin's transform once. Each `CreateSession` call for a new bucket uses the
+// client's transformed model.
+#[tokio::test]
+async fn create_session_reuses_the_transformed_model() {
+    let transforms = Arc::new(AtomicUsize::new(0));
+    let mut layer = Layer::new("CountTransforms");
+    layer.store_append(SharedModelTransformer::new(CountTransforms(
+        transforms.clone(),
+    )));
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(session_http_client())
+                .region(Region::new("us-west-2"))
+                .credentials_provider(Credentials::for_tests())
+                .runtime_plugin(aws_customizations::s3::plugin())
+                .runtime_plugin(StaticRuntimePlugin::new().with_config(layer.freeze())),
+        )
+        .build()
+        .unwrap();
+    for bucket in ["a--usw2-az1--x-s3", "b--usw2-az1--x-s3"] {
+        s3.call("GetObject")
+            .input(object(&[("Bucket", bucket), ("Key", "beans.txt")]))
+            .send()
+            .await
+            .unwrap();
+    }
+    assert_eq!(1, transforms.load(Ordering::SeqCst));
+}
+
+// Counts the calls to this credentials provider.
+#[derive(Debug)]
+struct CountCredentials(Arc<AtomicUsize>);
+
+impl ProvideCredentials for CountCredentials {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        future::ProvideCredentials::ready(Ok(Credentials::for_tests()))
+    }
+}
+
+// The client and its `CreateSession` calls share one identity cache, so the client resolves its
+// regular credentials once.
+#[tokio::test]
+async fn create_session_shares_the_identity_cache_of_its_client() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(session_http_client())
+                .region(Region::new("us-west-2"))
+                .credentials_provider(CountCredentials(calls.clone()))
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    for bucket in ["cafe", "a--usw2-az1--x-s3", "b--usw2-az1--x-s3"] {
+        s3.call("GetObject")
+            .input(object(&[("Bucket", bucket), ("Key", "beans.txt")]))
+            .send()
+            .await
+            .unwrap();
+    }
+    assert_eq!(1, calls.load(Ordering::SeqCst));
 }
 
 #[tokio::test]

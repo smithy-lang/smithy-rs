@@ -129,17 +129,17 @@ impl CallBuilder {
     pub async fn send(self) -> CallResult {
         let index = self.operation.map_err(SdkError::construction_failure)?;
         let client = self.client;
-        let operation = &client.operations[index];
+        let operation = &client.state.operations[index];
         let input = DynamicInput::new(
             self.input,
             self.payload,
             self.events,
-            client.schemas.clone(),
+            client.state.schemas.clone(),
             operation.clone(),
         );
         // The input is checked before any interceptor runs, so every interceptor sees an input
         // that matches the input schema.
-        check_input(&client.schemas, input.schema(), input.members())
+        check_input(&client.state.schemas, input.schema(), input.members())
             .map_err(SdkError::construction_failure)?;
         if input.has_payload() && streaming_blob(input.schema()).is_none() {
             return Err(SdkError::construction_failure(UnexpectedPayload(
@@ -168,7 +168,7 @@ impl CallBuilder {
                 runtime_plugins = runtime_plugins.with_operation_plugin(plugin);
             }
         }
-        let service = client.sdk_id.as_ref();
+        let service = client.state.sdk_id.as_ref();
         let name = operation.name();
         let output = invoke(service, name, Input::erase(input), &runtime_plugins)
             // Generated clients put the same span around each operation.
@@ -200,7 +200,7 @@ impl fmt::Debug for CallBuilder {
         let operation = self
             .operation
             .as_ref()
-            .map(|index| self.client.operations[*index].as_str());
+            .map(|index| self.client.state.operations[*index].as_str());
         f.debug_struct("CallBuilder")
             .field("operation", &operation)
             .finish_non_exhaustive()

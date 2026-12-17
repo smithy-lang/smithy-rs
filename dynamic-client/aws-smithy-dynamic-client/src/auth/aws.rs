@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn an_endpoint_based_auth_service_gets_sigv4a_last() {
         let (client, _) = endpoint_auth_client("smithy.example#EndpointBased", Config::builder());
-        let model = client.schemas.model();
+        let model = client.state.schemas.model();
         let operation = model
             .get_shape(&ShapeId::new("smithy.example#GetThing").unwrap())
             .and_then(|shape| shape.as_shape())

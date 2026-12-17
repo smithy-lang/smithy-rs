@@ -187,9 +187,11 @@ impl DefaultS3ExpressIdentityProvider {
         let key = self.cache.key(&bucket, credentials);
         let now = runtime_components.time_source().unwrap_or_default().now();
         self.cache
-            .get_or_load(key, now, || async move {
-                create_session(&bucket, runtime_components, cfg).await
-            })
+            .get_or_load(
+                key,
+                now,
+                || async move { create_session(&bucket, cfg).await },
+            )
             .await
     }
 }
@@ -223,13 +225,9 @@ fn bucket_name(cfg: &ConfigBag) -> Result<String, BoxError> {
 
 // Calls `CreateSession` for `bucket` on a child client, and returns the session identity and its
 // expiry.
-async fn create_session(
-    bucket: &str,
-    runtime_components: &RuntimeComponents,
-    cfg: &ConfigBag,
-) -> Result<(Identity, SystemTime), BoxError> {
+async fn create_session(bucket: &str, cfg: &ConfigBag) -> Result<(Identity, SystemTime), BoxError> {
     let (client, per_call) =
-        aws_smithy_dynamic_client::DynamicClient::child_from_call_context(cfg, runtime_components)?;
+        aws_smithy_dynamic_client::DynamicClient::child_from_call_context(cfg)?;
     let mut call = client.call("CreateSession");
     if let Some(config) = per_call {
         call = call.config_override(config);

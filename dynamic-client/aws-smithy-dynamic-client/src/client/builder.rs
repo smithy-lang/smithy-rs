@@ -5,7 +5,8 @@
 
 // The builder for a dynamic client, and the steps of `build()`.
 
-use super::{modeled_sdk_id, sdk_id, DynamicClient};
+use super::child::ChildClient;
+use super::{modeled_sdk_id, sdk_id, DynamicClient, ServiceState};
 use crate::auth::DefaultAuthSchemeResolver;
 use crate::config::{self, puts_plugin, Applies, ConfigParts, Put};
 use crate::endpoint::{apply_endpoint_url, RuleParameter, ServiceEndpoints};
@@ -18,16 +19,19 @@ use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_runtime::client::defaults::{default_plugins, DefaultPluginParams};
 use aws_smithy_runtime::client::http::connection_poisoning::ConnectionPoisoningInterceptor;
+#[cfg(not(feature = "aws"))]
+use aws_smithy_runtime::client::identity::IdentityCache;
 use aws_smithy_runtime::client::orchestrator::AuthSchemeAndEndpointOrchestrationV2;
 use aws_smithy_runtime::client::retries::classifiers::HttpStatusCodeClassifier;
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
+use aws_smithy_runtime_api::client::identity::SharedIdentityCache;
 use aws_smithy_runtime_api::client::interceptors::SharedInterceptor;
 use aws_smithy_runtime_api::client::runtime_components::{
     RuntimeComponentsBuilder, SharedConfigValidator,
 };
 use aws_smithy_runtime_api::client::runtime_plugin::{
-    Order, RuntimePlugin, RuntimePlugins, StaticRuntimePlugin,
+    Order, RuntimePlugin, RuntimePlugins, SharedRuntimePlugin, StaticRuntimePlugin,
 };
 use aws_smithy_runtime_api::shared::IntoShared;
 use aws_smithy_schema::protocol::{
@@ -120,27 +124,13 @@ impl DynamicClientBuilder {
         Self::build_model(model, service_id, config, behavior_version)
     }
 
-    // Builds a child client from a model that a parent client already holds.
-    pub(crate) fn from_parts(model: Model, service: ShapeId, config: config::Builder) -> Self {
-        Self {
-            model_file: None,
-            model: Some(model),
-            service: Some(service),
-            config,
-        }
-    }
-
-    // Builds a client from an in-memory model. `config` may hold the runtime components copied
-    // from the operation that creates a child client.
+    // Builds a client from an in-memory model, and the client's child client.
     fn build_model(
         model: Model,
         service_id: ShapeId,
         mut config: config::Builder,
         behavior_version: BehaviorVersion,
     ) -> Result<DynamicClient, BuildError> {
-        // A child client re-runs the transforms on the raw model, so it gets the same model.
-        let child_parts =
-            super::child::ChildClientParts::new(model.clone(), service_id.clone(), config.clone());
         // Reads each plugin's config layer in plugin order, so the transforms apply in that
         // order.
         let mut transforms = Vec::new();
@@ -158,26 +148,60 @@ impl DynamicClientBuilder {
             .build()
             .map_err(BuildError::schema_build_failed)?;
         let puts = std::mem::take(&mut config.puts);
-        let (mut runtime_plugins, endpoints) =
-            client_plugins(config, behavior_version, &model, &service, &puts)?;
-        let endpoint_parameters = validate(&mut runtime_plugins, &service, endpoints)?;
+        // `build()` looks up the endpoint URL once, for the client and its child. The client and
+        // its child share one default identity cache, so the two resolve each identity once.
+        config.endpoint_url = config
+            .endpoint_url
+            .take()
+            .and_then(|url| url.resolve(modeled_sdk_id(&service)))
+            .map(config::EndpointUrl::Set);
+        #[cfg(feature = "aws")]
+        let identity_cache = aws_runtime::static_stability::StaticStabilityCache::builder().build();
+        #[cfg(not(feature = "aws"))]
+        let identity_cache = IdentityCache::lazy().build();
+        // The child's config is the client's config without the interceptors from
+        // `Config::interceptor`.
+        let mut child_config = config.clone();
+        child_config.interceptors.clear();
+        let (mut runtime_plugins, endpoints) = client_plugins(
+            config,
+            behavior_version,
+            &model,
+            &service,
+            &puts,
+            identity_cache.clone(),
+        )?;
+        let endpoints = validate(&mut runtime_plugins, &service, endpoints)?;
+        let (mut child_plugins, _) = client_plugins(
+            child_config,
+            behavior_version,
+            &model,
+            &service,
+            &puts,
+            identity_cache,
+        )?;
+        if let Some(resolver) = endpoints.resolver_plugin {
+            child_plugins = child_plugins.with_client_plugin(resolver);
+        }
+        let state = Arc::new(ServiceState::new(schemas, &service, endpoints.parameters));
+        let child = DynamicClient {
+            state: state.clone(),
+            runtime_plugins: child_plugins,
+        };
         let mut child_layer = Layer::new("DynamicChildClient");
-        child_layer.store_put(child_parts.clone());
+        child_layer.store_put(ChildClient(child));
         runtime_plugins = runtime_plugins
             .with_client_plugin(StaticRuntimePlugin::new().with_config(child_layer.freeze()));
-        let client = DynamicClient::new(
-            schemas,
-            &service,
-            endpoint_parameters,
+        let client = DynamicClient {
+            state,
             runtime_plugins,
-            child_parts,
-        );
+        };
         // Runs after the last step that can fail, so a failed build logs no warning.
         warn_unused_keys(
             &service,
-            client.endpoint_parameters.as_deref(),
+            client.state.endpoint_parameters.as_deref(),
             &puts,
-            &client.unused_keys,
+            &client.state.unused_keys,
         );
         Ok(client)
     }
@@ -192,6 +216,7 @@ fn client_plugins(
     model: &Model,
     service: &ServiceView<'_>,
     puts: &[Put],
+    default_identity_cache: SharedIdentityCache,
 ) -> Result<(RuntimePlugins, Option<ServiceEndpoints>), BuildError> {
     let protocol = protocol::resolve(config.protocol.take(), model, service)?;
     // Without a resolver in the config, each call tries its operation's auth schemes from the
@@ -229,12 +254,9 @@ fn client_plugins(
         ConnectionPoisoningInterceptor::new(),
     ));
     components.push_retry_classifier(HttpStatusCodeClassifier::default());
-    // With the `aws` feature, use the identity cache of an AWS SDK client. The config plugin
-    // runs later, so a cache set with `identity_cache(..)` still wins.
-    #[cfg(feature = "aws")]
-    components.set_identity_cache(Some(
-        aws_runtime::static_stability::StaticStabilityCache::builder().build(),
-    ));
+    // The config plugin runs later, so a cache set with `identity_cache(..)` still wins over the
+    // default cache.
+    components.set_identity_cache(Some(default_identity_cache));
     layer.store_put(protocol);
     // Each attempt resolves the auth scheme, then the identity, then the endpoint, as in
     // generated clients. So the endpoint resolver gets the identity's account ID.
@@ -325,15 +347,23 @@ fn static_service_id(service_id: String) -> &'static str {
     }
 }
 
+// Holds what `validate` returns about the service's endpoints.
+struct ValidatedEndpoints {
+    // Holds the parameters of the endpoint rules, or `None` when the service has no rules.
+    parameters: Option<Arc<[RuleParameter]>>,
+    // Holds the plugin with the default endpoint resolver, when the service's rules make one.
+    resolver_plugin: Option<SharedRuntimePlugin>,
+}
+
 // Applies the runtime plugins, then runs the checks generated clients run when they are created.
 // Then checks the customization claims, and runs the endpoint checks. Adds the default endpoint
-// resolver to `runtime_plugins` when the service's rules make one, and returns the parameters of
-// the endpoint rules.
+// resolver to `runtime_plugins` when the service's rules make one, and returns the resolver's
+// plugin with the rule parameters.
 fn validate(
     runtime_plugins: &mut RuntimePlugins,
     service_view: &ServiceView<'_>,
     endpoints: Option<ServiceEndpoints>,
-) -> Result<Option<Arc<[RuleParameter]>>, BuildError> {
+) -> Result<ValidatedEndpoints, BuildError> {
     let service = service_view.id();
     let mut cfg = ConfigBag::base();
     let mut components = runtime_plugins
@@ -348,17 +378,25 @@ fn validate(
         super::customization::REQUIRED_CUSTOMIZATIONS,
     )?;
     let Some(mut endpoints) = endpoints else {
-        return Ok(None);
+        return Ok(ValidatedEndpoints {
+            parameters: None,
+            resolver_plugin: None,
+        });
     };
     let resolver = endpoints.install_resolver(service, &mut components)?;
     endpoints.validate(service, &components, &cfg)?;
-    if let Some(resolver) = resolver {
+    let resolver_plugin = resolver.map(|resolver| {
         let resolver = RuntimeComponentsBuilder::new("DynamicEndpointResolver")
             .with_endpoint_resolver(Some(resolver));
-        *runtime_plugins = std::mem::take(runtime_plugins)
-            .with_client_plugin(StaticRuntimePlugin::new().with_runtime_components(resolver));
+        SharedRuntimePlugin::new(StaticRuntimePlugin::new().with_runtime_components(resolver))
+    });
+    if let Some(plugin) = &resolver_plugin {
+        *runtime_plugins = std::mem::take(runtime_plugins).with_client_plugin(plugin.clone());
     }
-    Ok(Some(endpoints.parameters))
+    Ok(ValidatedEndpoints {
+        parameters: Some(endpoints.parameters),
+        resolver_plugin,
+    })
 }
 
 // Logs one warning for each key set by `put` that the service never uses. Whether the service
@@ -672,12 +710,16 @@ mod tests {
     #[test]
     fn builds_schemas_lazily_for_dynamodb() {
         let client = dynamodb().build().unwrap();
-        assert_eq!(Materialization::Lazy, client.schemas.materialization());
+        assert_eq!(
+            Materialization::Lazy,
+            client.state.schemas.materialization()
+        );
         assert_eq!(
             "com.amazonaws.dynamodb#DynamoDB_20120810",
             client.service().as_str()
         );
         assert!(client
+            .state
             .schemas
             .operation_ids()
             .any(|op| op.as_str() == "com.amazonaws.dynamodb#ListTables"));

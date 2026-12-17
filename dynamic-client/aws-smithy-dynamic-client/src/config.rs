@@ -122,9 +122,6 @@ pub struct Builder {
     pub(crate) app_name: Option<AppName>,
     #[cfg(feature = "aws")]
     pub(crate) framework_metadata: Vec<FrameworkMetadata>,
-    // Runtime components that a child client copies from the operation that creates it.
-    // `into_parts` uses this in place of the components built from the fields above.
-    pub(crate) runtime_components: Option<RuntimeComponentsBuilder>,
 }
 
 impl Builder {
@@ -554,42 +551,33 @@ impl Builder {
             app_name: later.app_name.or(self.app_name),
             #[cfg(feature = "aws")]
             framework_metadata: self.framework_metadata,
-            runtime_components: later.runtime_components.or(self.runtime_components),
         }
     }
 
     // Splits the config into the parts generated clients store the config in. The behavior
     // version and the `put` values are left out, because a client stores them apart. A
     // protocol, when one is set, is stored in the layer.
-    pub(crate) fn into_parts(mut self, name: &'static str) -> ConfigParts {
-        // A child client copies the runtime components of the operation that creates it. Other
-        // clients build their components from the config fields.
-        let components = match self.runtime_components.take() {
-            Some(components) => components,
-            None => {
-                let mut components = RuntimeComponentsBuilder::new(name);
-                components.set_http_client(self.http_client.clone());
-                components.set_sleep_impl(self.sleep_impl.clone());
-                components.set_time_source(self.time_source.clone());
-                components.set_identity_cache(self.identity_cache.clone());
-                components.set_auth_scheme_option_resolver(self.auth_scheme_resolver.clone());
-                components.set_endpoint_resolver(self.endpoint_resolver.clone());
-                for retry_classifier in &self.retry_classifiers {
-                    components.push_retry_classifier(retry_classifier.clone());
-                }
-                for interceptor in &self.interceptors {
-                    components.push_interceptor(interceptor.clone());
-                }
-                // Set in order, so the last resolver for a scheme wins.
-                for (scheme_id, identity_resolver) in &self.identity_resolvers {
-                    components.set_identity_resolver(scheme_id.clone(), identity_resolver.clone());
-                }
-                for auth_scheme in &self.auth_schemes {
-                    components.push_auth_scheme(auth_scheme.clone());
-                }
-                components
-            }
-        };
+    pub(crate) fn into_parts(self, name: &'static str) -> ConfigParts {
+        let mut components = RuntimeComponentsBuilder::new(name);
+        components.set_http_client(self.http_client.clone());
+        components.set_sleep_impl(self.sleep_impl.clone());
+        components.set_time_source(self.time_source.clone());
+        components.set_identity_cache(self.identity_cache.clone());
+        components.set_auth_scheme_option_resolver(self.auth_scheme_resolver.clone());
+        components.set_endpoint_resolver(self.endpoint_resolver.clone());
+        for retry_classifier in &self.retry_classifiers {
+            components.push_retry_classifier(retry_classifier.clone());
+        }
+        for interceptor in &self.interceptors {
+            components.push_interceptor(interceptor.clone());
+        }
+        // Set in order, so the last resolver for a scheme wins.
+        for (scheme_id, identity_resolver) in &self.identity_resolvers {
+            components.set_identity_resolver(scheme_id.clone(), identity_resolver.clone());
+        }
+        for auth_scheme in &self.auth_schemes {
+            components.push_auth_scheme(auth_scheme.clone());
+        }
         let mut layer = Layer::new(name);
         if let Some(protocol) = self.protocol {
             layer.store_put(protocol);
