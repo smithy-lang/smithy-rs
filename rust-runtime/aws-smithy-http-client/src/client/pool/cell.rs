@@ -81,7 +81,7 @@ impl CellId {
     }
 }
 
-/// Stable state shared by requests for one partition and canonical origin.
+/// State shared by requests for one partition and canonical origin.
 pub(in crate::client::pool) struct OriginCell {
     /// Complete identity used by partition and admission indexes.
     id: CellId,
@@ -511,7 +511,7 @@ impl OriginCell {
         &self.eligibility_group
     }
 
-    #[cfg(test)]
+    /// Returns the origin-wide admission authority of a bounded cell.
     pub(in crate::client::pool) fn admission(&self) -> Option<&Arc<OriginAdmission>> {
         self.admission.as_ref()
     }

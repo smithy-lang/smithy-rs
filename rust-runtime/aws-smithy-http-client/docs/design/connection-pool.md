@@ -2541,8 +2541,10 @@ state there, and no other partition references it. Before it publishes a new cel
 unbounded cells that no request, waiter, establishment, connection, or handle references. Publication holds
 the origin map's write lock, so no lookup hands out a new reference while the cells are examined, and the
 released cells are dropped after unlock. A scan runs when the cell count reaches twice what the previous scan
-kept, and at least 64, so its cost is amortized constant per publication. Idle maintenance holds one cell at a
-time, so a publication during a scan can still release the others.
+kept, and at least 64, so its cost is amortized constant per publication and a partition retains at most that
+many cells. The scan also shrinks the host maps and maintenance registrations it leaves mostly empty. A pool
+with a per-origin limit has only bounded cells, so its partitions never scan. Idle maintenance holds one cell
+at a time, so a publication during a scan can still release the others.
 
 Release runs on publication rather than in idle maintenance. Maintenance does not run without an idle
 timeout, and a connection's driver releases its cell references only when its task ends, after the scan that

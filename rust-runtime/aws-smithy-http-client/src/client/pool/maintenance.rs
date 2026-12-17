@@ -82,14 +82,18 @@ impl PartitionMaintenance {
             return;
         }
         let mut state = self.state.lock();
+        let cells = &mut state.cells;
         for cell in released {
-            if state
-                .cells
+            if cells
                 .get(cell.id())
                 .is_some_and(|registered| registered.refers_to(cell))
             {
-                state.cells.remove(cell.id());
+                cells.remove(cell.id());
             }
+        }
+        // Removal never shrinks a map, so shrink it once it is mostly empty.
+        if cells.capacity() > 4 * cells.len() {
+            cells.shrink_to(2 * cells.len());
         }
     }
 
@@ -241,6 +245,12 @@ impl PartitionMaintenance {
     #[cfg(test)]
     pub(super) fn registered_cell_count_for_test(&self) -> usize {
         self.state.lock().cells.len()
+    }
+
+    /// Returns how many cell registrations the scan set can hold without growing.
+    #[cfg(test)]
+    pub(super) fn registered_cell_capacity_for_test(&self) -> usize {
+        self.state.lock().cells.capacity()
     }
 
     #[cfg(all(test, smithy_http_client_loom))]
