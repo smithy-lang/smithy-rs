@@ -122,6 +122,41 @@ async fn body_waiting_on_its_producer_does_not_time_out() {
     harness.shutdown().await.expect("clean harness shutdown");
 }
 
+/// Scenario: The body waits on its producer twice, each time for longer than the grace period,
+///           and the stall check's log lines are counted. The check runs ten times a second for
+///           as long as the body waits.
+/// Expected: the check logs each excused wait once, not on every check.
+#[tokio::test]
+async fn body_waiting_on_its_producer_is_logged_once_per_wait() {
+    let (_logs, logs_rx) = aws_smithy_runtime::test_util::capture_test_logs::capture_test_logs();
+    let harness = ConnectionTestHarness::builder()
+        .endpoint(LOCALHOST, Http1Script::serve(Http1Response::ok()))
+        .build()
+        .await
+        .expect("harness should start");
+
+    let (body, body_sender) = channel_body();
+    let _streamer = tokio::spawn(async move {
+        body_sender.send(NEAT_DATA).await.unwrap();
+        tokio::time::sleep(LONGER_THAN_GRACE).await;
+        body_sender.send(NEAT_DATA).await.unwrap();
+        tokio::time::sleep(LONGER_THAN_GRACE).await;
+        body_sender.send(NEAT_DATA).await.unwrap();
+    });
+    let upload = Upload {
+        body,
+        content_length: Some(3 * NEAT_DATA.len() as u64),
+    };
+
+    let status = invoke(harness.endpoint_url(), upload)
+        .await
+        .expect("success");
+    assert_eq!(200, status.as_u16());
+    let logged = logs_rx.contents().matches("the user has stalled").count();
+    assert_eq!(2, logged, "should log each of the two excused waits once");
+    harness.shutdown().await.expect("clean harness shutdown");
+}
+
 /// Scenario: The server reads the start of the body and then stops reading, so the socket fills
 ///           and hyper stops polling a body that has data ready.
 /// Expected: MUST timeout.

@@ -228,12 +228,8 @@ impl UploadReport for ThroughputReport {
             }
             // If most of the datapoints are Poll::Pending, then the user has stalled.
             // In this case, we don't want to say minimum throughput was violated.
-            ThroughputReport::Pending => {
-                tracing::debug!(
-                    "the user has stalled; this will not become a minimum throughput violation"
-                );
-                return (false, ZERO_THROUGHPUT);
-            }
+            // `UploadThroughputCheckFuture` logs when a wait starts.
+            ThroughputReport::Pending => return (false, ZERO_THROUGHPUT),
             // If there has been no polling, then the server has stalled. Alternatively,
             // if we're transferring data, but it's too slow, then we also want to say
             // that the minimum throughput has been violated.
@@ -269,6 +265,9 @@ pin_project_lite::pin_project! {
         options: MinimumThroughputBodyOptions,
 
         failing_throughput: Option<Throughput>,
+        // Whether the last check reported the body as pending, so that a wait is logged once
+        // when it starts instead of on every check for as long as it lasts.
+        reported_pending: bool,
     }
 }
 
@@ -291,6 +290,7 @@ impl UploadThroughputCheckFuture {
             resolution,
             options,
             failing_throughput: None,
+            reported_pending: false,
         }
     }
 }
@@ -326,6 +326,13 @@ impl Future for UploadThroughputCheckFuture {
             if should_check {
                 let now = this.time_source.now();
                 let report = this.upload_throughput.report(now);
+                let pending = matches!(report, ThroughputReport::Pending);
+                if pending && !*this.reported_pending {
+                    tracing::debug!(
+                        "the user has stalled; this will not become a minimum throughput violation"
+                    );
+                }
+                *this.reported_pending = pending;
                 let (violated, current_throughput) =
                     report.minimum_throughput_violated(this.options.minimum_throughput());
                 below_minimum_throughput = violated;
