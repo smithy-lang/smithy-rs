@@ -14,8 +14,8 @@ use aws_sigv4::http_request::{
 use aws_sigv4::sign::v4;
 use aws_smithy_async::time::StaticTimeSource;
 use aws_smithy_dynamic_client::config::{
-    BehaviorVersion, Config, EndpointParam, EndpointParams, Region, RequestChecksumCalculation,
-    RetryConfig,
+    AppName, BehaviorVersion, Config, EndpointParam, EndpointParams, Region,
+    RequestChecksumCalculation, RetryConfig,
 };
 use aws_smithy_dynamic_client::DynamicClient;
 use aws_smithy_dynamic_client_api::customization::{
@@ -24,17 +24,23 @@ use aws_smithy_dynamic_client_api::customization::{
 use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
 use aws_smithy_lang::{Model, ShapeId};
 use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
+use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_runtime_api::client::http::HttpClient;
 use aws_smithy_runtime_api::client::identity::Identity;
+use aws_smithy_runtime_api::client::interceptors::context::BeforeTransmitInterceptorContextRef;
+use aws_smithy_runtime_api::client::interceptors::{Intercept, SharedInterceptor};
+use aws_smithy_runtime_api::client::runtime_components::{
+    RuntimeComponents, RuntimeComponentsBuilder,
+};
 use aws_smithy_runtime_api::client::runtime_plugin::StaticRuntimePlugin;
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::ByteStream;
-use aws_smithy_types::config_bag::Layer;
+use aws_smithy_types::config_bag::{ConfigBag, Layer};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::{DateTime, DocumentV2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 fn s3_model() -> PathBuf {
@@ -1043,6 +1049,138 @@ async fn create_session_shares_the_identity_cache_of_its_client() {
             .unwrap();
     }
     assert_eq!(1, calls.load(Ordering::SeqCst));
+}
+
+// Records the URI of each request that the interceptor sees.
+#[derive(Debug)]
+struct RecordUris(Arc<Mutex<Vec<String>>>);
+
+impl Intercept for RecordUris {
+    fn name(&self) -> &'static str {
+        "RecordUris"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        _cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(context.request().uri().to_owned());
+        Ok(())
+    }
+}
+
+// Returns a runtime plugin that claims no customization and adds `interceptor`.
+fn user_plugin(interceptor: impl Intercept + 'static) -> StaticRuntimePlugin {
+    StaticRuntimePlugin::new().with_runtime_components(
+        RuntimeComponentsBuilder::new("UserPlugin")
+            .with_interceptor(SharedInterceptor::new(interceptor)),
+    )
+}
+
+// `CreateSession` is a call the client makes for itself. The interceptor of a runtime plugin
+// that claims no customization sees only the user's `GetObject`.
+#[tokio::test]
+async fn create_session_runs_without_the_interceptors_of_user_plugins() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(session_http_client())
+                .region(Region::new("us-west-2"))
+                .credentials_provider(Credentials::for_tests())
+                .runtime_plugin(user_plugin(RecordUris(seen.clone())))
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    s3.call("GetObject")
+        .input(object(&[
+            ("Bucket", "bucket--usw2-az1--x-s3"),
+            ("Key", "beans.txt"),
+        ]))
+        .send()
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(1, seen.len(), "{seen:?}");
+    assert!(seen[0].ends_with("/beans.txt?x-id=GetObject"), "{seen:?}");
+}
+
+// A call's config override adds a runtime plugin that claims no customization. The plugin's
+// interceptor sees only that call.
+#[tokio::test]
+async fn create_session_runs_without_the_interceptors_of_per_call_plugins() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    s3_express(session_http_client())
+        .call("GetObject")
+        .input(object(&[
+            ("Bucket", "bucket--usw2-az1--x-s3"),
+            ("Key", "beans.txt"),
+        ]))
+        .config_override(Config::builder().runtime_plugin(user_plugin(RecordUris(seen.clone()))))
+        .send()
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(1, seen.len(), "{seen:?}");
+    assert!(seen[0].ends_with("/beans.txt?x-id=GetObject"), "{seen:?}");
+}
+
+// The config layer of a runtime plugin that claims no customization still reaches
+// `CreateSession`. Here the layer holds an app name, and the `CreateSession` user agent carries
+// that app name.
+#[tokio::test]
+async fn create_session_sees_the_config_layers_of_user_plugins() {
+    let user_agents = Arc::new(Mutex::new(Vec::new()));
+    let recorded = user_agents.clone();
+    let http_client = infallible_client_fn(move |request| {
+        let is_session = request.uri().to_string().ends_with("?session");
+        if is_session {
+            let user_agent = request
+                .headers()
+                .get("x-amz-user-agent")
+                .map(|value| value.to_str().unwrap().to_owned());
+            recorded.lock().unwrap().push(user_agent);
+        }
+        http::Response::builder()
+            .status(200)
+            .body(SdkBody::from(if is_session { SESSION } else { "" }))
+            .unwrap()
+    });
+    let mut layer = Layer::new("UserPlugin");
+    layer.store_put(AppName::new("probe_app").unwrap());
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .region(Region::new("us-west-2"))
+                .credentials_provider(Credentials::for_tests())
+                .runtime_plugin(StaticRuntimePlugin::new().with_config(layer.freeze()))
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    s3.call("GetObject")
+        .input(object(&[
+            ("Bucket", "bucket--usw2-az1--x-s3"),
+            ("Key", "beans.txt"),
+        ]))
+        .send()
+        .await
+        .unwrap();
+    let user_agents = user_agents.lock().unwrap();
+    assert_eq!(1, user_agents.len(), "one CreateSession");
+    let user_agent = user_agents[0].as_deref().unwrap_or_default();
+    assert!(user_agent.contains("app/probe_app"), "{user_agent}");
 }
 
 #[tokio::test]

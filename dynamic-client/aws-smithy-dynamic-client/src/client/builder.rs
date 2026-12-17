@@ -159,10 +159,12 @@ impl DynamicClientBuilder {
         let identity_cache = aws_runtime::static_stability::StaticStabilityCache::builder().build();
         #[cfg(not(feature = "aws"))]
         let identity_cache = IdentityCache::lazy().build();
-        // The child's config is the client's config without the interceptors from
-        // `Config::interceptor`.
+        // The child's config keeps only the interceptors of customizations. It drops the
+        // interceptors from `Config::interceptor` and from each runtime plugin that claims no
+        // customization.
         let mut child_config = config.clone();
         child_config.interceptors.clear();
+        super::child::keep_customization_interceptors(&mut child_config.runtime_plugins);
         let (mut runtime_plugins, endpoints) = client_plugins(
             config,
             behavior_version,
