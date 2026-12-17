@@ -34,11 +34,13 @@ const SCENARIO_TIMEOUT: Duration = Duration::from_secs(30);
 
 const OK_RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
 
-/// An upload request with an explicit `content-length`, which the scripted server requires.
+/// An upload request. With a `content_length`, the request has a `content-length` header, which
+/// `Http1Script` requires. Without one, hyper sets `content-length` itself for a body of known
+/// size, and sends a body of unknown size with chunked encoding.
 #[derive(Debug)]
 struct Upload {
     body: SdkBody,
-    content_length: u64,
+    content_length: Option<u64>,
 }
 
 fn operation(url: String) -> Operation<Upload, StatusCode, Infallible> {
@@ -53,9 +55,11 @@ fn operation(url: String) -> Operation<Upload, StatusCode, Infallible> {
         .serializer(|upload: Upload| {
             let mut request = HttpRequest::new(upload.body);
             request.set_method("POST").expect("valid method");
-            request
-                .headers_mut()
-                .insert("content-length", upload.content_length.to_string());
+            if let Some(content_length) = upload.content_length {
+                request
+                    .headers_mut()
+                    .insert("content-length", content_length.to_string());
+            }
             Ok(request)
         })
         .deserializer::<_, Infallible>(|response| Ok(response.status()))
@@ -108,7 +112,7 @@ async fn body_waiting_on_its_producer_does_not_time_out() {
     });
     let upload = Upload {
         body,
-        content_length: 2 * NEAT_DATA.len() as u64,
+        content_length: Some(2 * NEAT_DATA.len() as u64),
     };
 
     let status = invoke(harness.endpoint_url(), upload)
@@ -139,7 +143,7 @@ async fn server_that_stops_reading_times_out() {
 
     const CHUNK: usize = 16 * 1024;
     // Far more than the loopback socket buffers hold, so the body cannot finish.
-    let content_length = 1024 * 1024 * 1024;
+    let content_length = Some(1024 * 1024 * 1024);
     let (body, body_sender) = channel_body();
     let _streamer = tokio::spawn(async move {
         let chunk = Bytes::from(vec![b'x'; CHUNK]);
@@ -178,7 +182,7 @@ async fn server_that_stops_reading_while_the_body_waits_times_out() {
 
     const CHUNK: usize = 16 * 1024;
     // Far more than the loopback socket buffers hold, so the body cannot finish.
-    let content_length = 1024 * 1024 * 1024;
+    let content_length = Some(1024 * 1024 * 1024);
     let (body, body_sender) = channel_body();
     let _streamer = tokio::spawn(async move {
         let chunk = Bytes::from(vec![b'x'; CHUNK]);
@@ -224,7 +228,51 @@ async fn response_after_complete_body_does_not_time_out() {
 
     let upload = Upload {
         body: SdkBody::from(NEAT_DATA),
-        content_length: NEAT_DATA.len() as u64,
+        content_length: Some(NEAT_DATA.len() as u64),
+    };
+
+    let status = invoke(harness.endpoint_url(), upload)
+        .await
+        .expect("success");
+    assert_eq!(200, status.as_u16());
+    harness.shutdown().await.expect("clean harness shutdown");
+}
+
+/// Scenario: A body of unknown length ends with a trailers frame, and the server responds later
+///           than the grace period. hyper polls the trailers frame and then does not poll the body
+///           again, so the trailers frame is how the check learns the upload is complete.
+/// Expected: MUST NOT timeout.
+#[tokio::test]
+async fn body_ending_with_trailers_and_a_delayed_response_does_not_time_out() {
+    let _logs = show_test_logs();
+    let harness = ConnectionTestHarness::builder()
+        .endpoint(
+            LOCALHOST,
+            SocketScript::new()
+                // The request head.
+                .read_until(b"\r\n\r\n", 16 * 1024)
+                // The chunked body, through its last chunk. hyper writes no trailer section
+                // because the request has no `trailer` header, but it still polls the trailers
+                // frame.
+                .read_until(b"\r\n\r\n", 16 * 1024)
+                .delay(LONGER_THAN_GRACE)
+                .write_all(OK_RESPONSE),
+        )
+        .build()
+        .await
+        .expect("harness should start");
+
+    let mut trailers = http_1x::HeaderMap::new();
+    trailers.insert("x-checksum", http_1x::HeaderValue::from_static("abc"));
+    let frames: Vec<Result<http_body_1x::Frame<Bytes>, Infallible>> = vec![
+        Ok(http_body_1x::Frame::data(NEAT_DATA)),
+        Ok(http_body_1x::Frame::trailers(trailers)),
+    ];
+    let upload = Upload {
+        body: SdkBody::from_body_1_x(http_body_util::StreamBody::new(futures_util::stream::iter(
+            frames,
+        ))),
+        content_length: None,
     };
 
     let status = invoke(harness.endpoint_url(), upload)
@@ -255,7 +303,7 @@ async fn empty_body_with_delayed_response_does_not_time_out() {
 
     let upload = Upload {
         body: SdkBody::empty(),
-        content_length: 0,
+        content_length: Some(0),
     };
 
     let status = invoke(harness.endpoint_url(), upload)
@@ -286,7 +334,7 @@ async fn slow_body_above_minimum_throughput_does_not_time_out() {
     });
     let upload = Upload {
         body,
-        content_length: PIECES * NEAT_DATA.len() as u64,
+        content_length: Some(PIECES * NEAT_DATA.len() as u64),
     };
 
     let status = invoke(harness.endpoint_url(), upload)
