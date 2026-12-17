@@ -265,8 +265,8 @@ impl TraitMap {
     /// The static entry with shape ID `id`, if it is a `T`.
     ///
     /// Returns `None` if there is no static entry with that ID or it is a different type.
-    /// One type, such as [`AnnotationTrait`](crate::AnnotationTrait) or
-    /// [`StringTrait`](crate::StringTrait), can hold many traits, each found by its own ID:
+    /// One type, such as [`AnnotationTrait`](crate::AnnotationTrait) or [`StringTrait`], can
+    /// hold many traits, each found by its own ID:
     ///
     /// ```
     /// use aws_smithy_schema::{shape_id, StringTrait, TraitMap};
