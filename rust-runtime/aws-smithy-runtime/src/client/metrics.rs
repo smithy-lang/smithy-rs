@@ -25,7 +25,6 @@ use aws_smithy_types::config_bag::{FrozenLayer, Layer, Storable, StoreReplace};
 use aws_smithy_types::telemetry::{CapturedTelemetryAttributes, RequestedTelemetryAttributes};
 use std::{
     borrow::Cow,
-    mem,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     time::SystemTime,
 };
@@ -185,16 +184,13 @@ impl MetricsInterceptor {
     pub(crate) fn get_measurements_and_instruments<'a>(
         &self,
         cfg: &'a aws_smithy_types::config_bag::ConfigBag,
-    ) -> (&'a MeasurementsContainer, &'a OperationTelemetry) {
-        let measurements = cfg
-            .load::<MeasurementsContainer>()
-            .expect("set in `read_before_execution`");
-
-        let instruments = cfg
-            .load::<OperationTelemetry>()
-            .expect("set in RuntimePlugin");
-
-        (measurements, instruments)
+    ) -> Option<(&'a MeasurementsContainer, &'a OperationTelemetry)> {
+        // Both are absent when the plugin left the instruments out (the no-op telemetry
+        // provider), in which case there is nothing to record.
+        Some((
+            cfg.load::<MeasurementsContainer>()?,
+            cfg.load::<OperationTelemetry>()?,
+        ))
     }
 }
 
@@ -209,6 +205,11 @@ impl Intercept for MetricsInterceptor {
         _context: &aws_smithy_runtime_api::client::interceptors::context::BeforeSerializationInterceptorContextRef<'_>,
         cfg: &mut aws_smithy_types::config_bag::ConfigBag,
     ) -> Result<(), aws_smithy_runtime_api::box_error::BoxError> {
+        // No instruments means metrics are off for this request. The other hooks key off the
+        // `MeasurementsContainer`, so not storing it turns them into no-ops as well.
+        if cfg.load::<OperationTelemetry>().is_none() {
+            return Ok(());
+        }
         cfg.interceptor_state().store_put(MeasurementsContainer {
             call_start: self.time_source.now(),
             attempts: 0,
@@ -225,7 +226,9 @@ impl Intercept for MetricsInterceptor {
         _runtime_components: &aws_smithy_runtime_api::client::runtime_components::RuntimeComponents,
         cfg: &mut aws_smithy_types::config_bag::ConfigBag,
     ) -> Result<(), aws_smithy_runtime_api::box_error::BoxError> {
-        let (measurements, instruments) = self.get_measurements_and_instruments(cfg);
+        let Some((measurements, instruments)) = self.get_measurements_and_instruments(cfg) else {
+            return Ok(());
+        };
 
         let attributes = self.get_attrs_from_cfg(cfg);
 
@@ -255,9 +258,9 @@ impl Intercept for MetricsInterceptor {
         _runtime_components: &aws_smithy_runtime_api::client::runtime_components::RuntimeComponents,
         cfg: &mut aws_smithy_types::config_bag::ConfigBag,
     ) -> Result<(), aws_smithy_runtime_api::box_error::BoxError> {
-        let measurements = cfg
-            .get_mut::<MeasurementsContainer>()
-            .expect("set in `read_before_execution`");
+        let Some(measurements) = cfg.get_mut::<MeasurementsContainer>() else {
+            return Ok(());
+        };
 
         measurements.attempts += 1;
         measurements.attempt_start = self.time_source.now();
@@ -272,6 +275,8 @@ impl Intercept for MetricsInterceptor {
         _runtime_components: &aws_smithy_runtime_api::client::runtime_components::RuntimeComponents,
         _cfg: &mut aws_smithy_types::config_bag::ConfigBag,
     ) -> Result<(), aws_smithy_runtime_api::box_error::BoxError> {
+        // Installed even when metrics are off: the capture is provider-neutral, and other
+        // interceptors may read what the HTTP client records in it.
         if context
             .request()
             .extension::<CaptureHttpAttemptTelemetry>()
@@ -290,13 +295,13 @@ impl Intercept for MetricsInterceptor {
         _runtime_components: &aws_smithy_runtime_api::client::runtime_components::RuntimeComponents,
         cfg: &mut aws_smithy_types::config_bag::ConfigBag,
     ) -> Result<(), aws_smithy_runtime_api::box_error::BoxError> {
-        let capture = context
+        let Some(measurements) = cfg.get_mut::<MeasurementsContainer>() else {
+            return Ok(());
+        };
+        measurements.attempt_capture = context
             .request()
             .extension::<CaptureHttpAttemptTelemetry>()
             .cloned();
-        cfg.get_mut::<MeasurementsContainer>()
-            .expect("set in `read_before_execution`")
-            .attempt_capture = capture;
         Ok(())
     }
 
@@ -307,9 +312,9 @@ impl Intercept for MetricsInterceptor {
         cfg: &mut aws_smithy_types::config_bag::ConfigBag,
     ) -> Result<(), aws_smithy_runtime_api::box_error::BoxError> {
         let (attempts, attempt_start, http_telemetry) = {
-            let measurements = cfg
-                .get_mut::<MeasurementsContainer>()
-                .expect("set in `read_before_execution`");
+            let Some(measurements) = cfg.get_mut::<MeasurementsContainer>() else {
+                return Ok(());
+            };
             (
                 measurements.attempts,
                 measurements.attempt_start,
@@ -319,9 +324,9 @@ impl Intercept for MetricsInterceptor {
                     .map(|capture| capture.get()),
             )
         };
-        let instruments = cfg
-            .load::<OperationTelemetry>()
-            .expect("set in RuntimePlugin");
+        let Some(instruments) = cfg.load::<OperationTelemetry>() else {
+            return Ok(());
+        };
 
         let attempt_end = self.time_source.now();
         let attempt_duration = attempt_end.duration_since(attempt_start);
@@ -342,6 +347,11 @@ impl Intercept for MetricsInterceptor {
     }
 }
 
+/// `provider_name()` of the meter provider behind the default (no-op) [`TelemetryProvider`].
+/// A provider reporting this name discards every measurement, so no metrics are collected for it
+/// (see [`ProvideMeter::provider_name`](aws_smithy_observability::meter::ProvideMeter::provider_name)).
+const NOOP_METER_PROVIDER_NAME: &str = "noop";
+
 /// Runtime plugin that adds an interceptor for collecting metrics
 #[derive(Debug)]
 pub struct MetricsRuntimePlugin {
@@ -354,6 +364,8 @@ pub struct MetricsRuntimePlugin {
     // applied on every request, and OTel instruments are meant to be created once, so the
     // layer is rebuilt only when the global provider is replaced.
     config_cache: ConfigCache,
+    // What `config` returns when the global provider is the no-op one: the metadata alone.
+    metadata_only_config: Option<FrozenLayer>,
 }
 
 impl Default for MetricsRuntimePlugin {
@@ -377,11 +389,17 @@ impl MetricsRuntimePlugin {
             .with_interceptor(SharedInterceptor::permanent(
                 crate::client::telemetry_bytes::TelemetryBytesInterceptor,
             ));
+        let metadata_only_config = metadata.as_ref().map(|metadata| {
+            let mut cfg = Layer::new("Metrics");
+            cfg.store_put(metadata.clone());
+            cfg.freeze()
+        });
         Self {
             scope,
             metadata,
             runtime_components,
             config_cache: ConfigCache::default(),
+            metadata_only_config,
         }
     }
 
@@ -397,43 +415,55 @@ impl MetricsRuntimePlugin {
     }
 }
 
-/// A layer, and a [`Weak`] to the provider it was built from.
+/// What `config` returns for a provider, and a [`Weak`] to that provider.
 ///
 /// The `Weak` does not keep the provider alive. It keeps the provider's allocation, so no later
 /// provider can share its address and [`is_current_telemetry_provider`] cannot mistake one for
 /// the other.
 struct Entry {
     provider: Weak<TelemetryProvider>,
-    layer: FrozenLayer,
+    /// `None` for the no-op provider: no instruments.
+    layer: Option<FrozenLayer>,
 }
 
 impl Entry {
-    fn new(provider: &Arc<TelemetryProvider>, layer: FrozenLayer) -> Self {
+    fn new(provider: &Arc<TelemetryProvider>, layer: Option<FrozenLayer>) -> Self {
         Self {
             provider: Arc::downgrade(provider),
             layer,
         }
     }
 
-    fn current(&self) -> Option<FrozenLayer> {
-        is_current_telemetry_provider(&self.provider).then(|| self.layer.clone())
+    fn is_current(&self) -> bool {
+        is_current_telemetry_provider(&self.provider)
     }
 }
 
-/// The instruments layers `config` has built.
+/// A cache hit.
+enum Cached {
+    /// The current provider is the no-op one.
+    Noop,
+    /// The instruments layer for the current provider.
+    Instruments(FrozenLayer),
+}
+
+/// What `config` has learned about the providers it has seen.
 ///
 /// Every request reads this, so a hit must not take a lock: under contention, even an
 /// uncontended-looking mutex or read lock here costs more than the rest of the plugin.
-/// - `first` holds the layer for the first provider this plugin built for. Once set, it is read
-///   with a single atomic load. This is the steady state for an application that installs its
-///   provider once.
-/// - `latest` holds the layer for a later provider, behind a mutex. Only clients whose provider is
-///   replaced after they built a layer use it.
+/// - `first_noop` is the first no-op provider this plugin saw, normally the default provider.
+/// - `first` holds the instruments layer for the first real provider this plugin built for.
+/// - Both are set once, then read with a single atomic load. A hit on either is that load plus
+///   [`is_current_telemetry_provider`]. This is the steady state for an application that installs
+///   its provider once, whether before or after its first request.
+/// - `latest` holds any later provider, behind a mutex. Only clients whose provider is replaced
+///   again after that use it.
 ///
 /// After a swap, `first` keeps the old provider's instrument handles until the plugin is dropped,
 /// but never records into them, and it does not keep the provider alive.
 #[derive(Default)]
 struct ConfigCache {
+    first_noop: OnceLock<Weak<TelemetryProvider>>,
     first: OnceLock<Entry>,
     latest: Mutex<Option<Entry>>,
 }
@@ -449,23 +479,52 @@ impl ConfigCache {
         self.latest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn get(&self) -> Option<FrozenLayer> {
-        // `latest` is only written once `first` is set.
-        let first = self.first.get()?;
-        first
-            .current()
-            .or_else(|| self.lock().as_ref().and_then(Entry::current))
+    fn get(&self) -> Option<Cached> {
+        let first_noop = self.first_noop.get();
+        if first_noop.is_some_and(is_current_telemetry_provider) {
+            return Some(Cached::Noop);
+        }
+        let first = self.first.get();
+        if let Some(Entry {
+            layer: Some(layer), ..
+        }) = first.filter(|first| first.is_current())
+        {
+            return Some(Cached::Instruments(layer.clone()));
+        }
+        // `latest` is only written once `first_noop` or `first` is set.
+        if first_noop.is_none() && first.is_none() {
+            return None;
+        }
+        match self.lock().as_ref().filter(|latest| latest.is_current())? {
+            Entry { layer: None, .. } => Some(Cached::Noop),
+            Entry {
+                layer: Some(layer), ..
+            } => Some(Cached::Instruments(layer.clone())),
+        }
+    }
+
+    fn set_noop(&self, provider: &Arc<TelemetryProvider>) {
+        let weak = Arc::downgrade(provider);
+        if Weak::ptr_eq(self.first_noop.get_or_init(|| weak.clone()), &weak) {
+            return;
+        }
+        self.set_latest(Entry::new(provider, None));
     }
 
     fn set(&self, provider: &Arc<TelemetryProvider>, layer: FrozenLayer) {
-        let mut entry = Some(Entry::new(provider, layer));
+        let mut entry = Some(Entry::new(provider, Some(layer)));
         let first = self
             .first
             .get_or_init(|| entry.take().expect("not taken yet"));
-        if entry.is_none() || Weak::ptr_eq(&first.provider, &Arc::downgrade(provider)) {
-            return;
+        match entry {
+            None => {}
+            Some(entry) if Weak::ptr_eq(&first.provider, &entry.provider) => {}
+            Some(entry) => self.set_latest(entry),
         }
-        let replaced = mem::replace(&mut *self.lock(), entry);
+    }
+
+    fn set_latest(&self, entry: Entry) {
+        let replaced = self.lock().replace(entry);
         // The previous provider's instruments are dropped here, after the lock is released.
         drop(replaced);
     }
@@ -480,10 +539,28 @@ impl RuntimePlugin for MetricsRuntimePlugin {
     }
 
     fn config(&self) -> Option<FrozenLayer> {
-        if let Some(layer) = self.config_cache.get() {
-            return Some(layer);
+        match self.config_cache.get() {
+            Some(Cached::Noop) => self.metadata_only_config.clone(),
+            Some(Cached::Instruments(layer)) => Some(layer),
+            None => self.refresh_config(),
         }
-        let provider = get_telemetry_provider().ok()?;
+    }
+}
+
+impl MetricsRuntimePlugin {
+    #[cold]
+    fn refresh_config(&self) -> Option<FrozenLayer> {
+        let Ok(provider) = get_telemetry_provider() else {
+            // The global provider is being replaced right now. Skip metrics for this request.
+            return self.metadata_only_config.clone();
+        };
+        // Everything recorded through the default no-op provider is discarded. Leaving the
+        // instruments out of the bag makes the metrics interceptors skip the request: no
+        // timestamps, no attribute maps, no request and response body wrappers.
+        if provider.meter_provider().provider_name() == NOOP_METER_PROVIDER_NAME {
+            self.config_cache.set_noop(&provider);
+            return self.metadata_only_config.clone();
+        }
         let layer = self.build_config(&provider);
         self.config_cache.set(&provider, layer.clone());
         Some(layer)
@@ -906,5 +983,87 @@ mod test {
         // No response reached us, so there is no HTTP status code to record.
         assert!(attrs.get("http.status_code").is_none());
         assert_eq!(Some("connector"), string_attr(&attrs, "error.type"));
+    }
+
+    #[test]
+    fn hooks_do_nothing_without_instruments() {
+        // The layout the plugin produces under the no-op provider: metadata, no instruments.
+        let runtime_components = RuntimeComponentsBuilder::for_tests().build().unwrap();
+        let mut layer = Layer::new("test");
+        layer.store_put(Metadata::new("GetObject", "S3"));
+        let mut cfg = cfg_with(layer);
+        let mut context = InterceptorContext::new(Input::doesnt_matter());
+        context.set_request(HttpRequest::empty());
+        let metrics = interceptor();
+
+        metrics
+            .read_before_execution(&(&context).into(), &mut cfg)
+            .unwrap();
+        metrics
+            .read_before_attempt(&(&context).into(), &runtime_components, &mut cfg)
+            .unwrap();
+        metrics
+            .modify_before_transmit(&mut (&mut context).into(), &runtime_components, &mut cfg)
+            .unwrap();
+        metrics
+            .read_before_transmit(&(&context).into(), &runtime_components, &mut cfg)
+            .unwrap();
+        metrics
+            .read_after_attempt(&(&context).into(), &runtime_components, &mut cfg)
+            .unwrap();
+        metrics
+            .read_after_execution(&(&context).into(), &runtime_components, &mut cfg)
+            .unwrap();
+
+        assert!(cfg.load::<MeasurementsContainer>().is_none());
+        // The provider-neutral attempt capture is still installed for other readers.
+        assert!(context
+            .request()
+            .unwrap()
+            .extension::<CaptureHttpAttemptTelemetry>()
+            .is_some());
+    }
+
+    #[test]
+    fn noop_provider_config_keeps_metadata_and_leaves_out_instruments() {
+        // Nothing in this crate's unit tests replaces the global provider, so it is the no-op one.
+        let plugin = MetricsRuntimePlugin::builder()
+            .with_scope("test")
+            .with_metadata(Metadata::new("GetObject", "S3"))
+            .build()
+            .unwrap();
+        let mut cfg = ConfigBag::base();
+        cfg.push_shared_layer(plugin.config().expect("metadata layer"));
+        assert!(cfg.load::<OperationTelemetry>().is_none());
+        assert_eq!(
+            Some("GetObject"),
+            cfg.load::<Metadata>().map(|md| md.name())
+        );
+
+        let plugin = MetricsRuntimePlugin::builder()
+            .with_scope("test")
+            .build()
+            .unwrap();
+        assert!(plugin.config().is_none());
+    }
+
+    #[test]
+    fn config_cache_answers_for_the_current_provider_only() {
+        // Nothing in this crate's unit tests replaces the global provider, so it is the no-op one.
+        let current = get_telemetry_provider().unwrap();
+        let other = Arc::new(TelemetryProvider::default());
+        let cache = ConfigCache::default();
+        assert!(cache.get().is_none());
+
+        // A layer built for a provider that is not the global one is never returned.
+        cache.set(&other, Layer::new("other").freeze());
+        assert!(cache.get().is_none());
+
+        cache.set_noop(&current);
+        assert!(matches!(cache.get(), Some(Cached::Noop)));
+
+        // Dropping the other provider does not let its cache entry match anything.
+        drop(other);
+        assert!(matches!(cache.get(), Some(Cached::Noop)));
     }
 }
