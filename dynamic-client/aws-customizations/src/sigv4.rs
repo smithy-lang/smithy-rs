@@ -10,35 +10,18 @@ use aws_smithy_runtime_api::client::interceptors::Intercept;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::config_bag::ConfigBag;
 
-// Adds `x-amz-content-sha256` to every SigV4-signed request.
+// Sets the SigV4 signing options that differ by service. An endpoint auth scheme with
+// `disableDoubleEncoding` or `disableNormalizePath` still wins at signing time.
 #[derive(Debug)]
-pub(crate) struct ContentSha256Interceptor;
-
-impl Intercept for ContentSha256Interceptor {
-    fn name(&self) -> &'static str {
-        "S3ContentSha256Interceptor"
-    }
-
-    fn modify_before_signing(
-        &self,
-        _context: &mut BeforeTransmitInterceptorContextMut<'_>,
-        _runtime_components: &RuntimeComponents,
-        cfg: &mut ConfigBag,
-    ) -> Result<(), BoxError> {
-        if let Some(config) = cfg.get_mut::<SigV4OperationSigningConfig>() {
-            config.signing_options.content_sha256_header = true;
-        }
-        Ok(())
-    }
+pub(crate) struct SigningOptionsInterceptor {
+    pub(crate) content_sha256_header: bool,
+    pub(crate) double_uri_encode: bool,
+    pub(crate) normalize_uri_path: bool,
 }
 
-// Disables URI path normalization for S3, which signs the path as sent.
-#[derive(Debug)]
-pub(crate) struct NormalizeUriPathInterceptor;
-
-impl Intercept for NormalizeUriPathInterceptor {
+impl Intercept for SigningOptionsInterceptor {
     fn name(&self) -> &'static str {
-        "S3NormalizeUriPathInterceptor"
+        "SigningOptionsInterceptor"
     }
 
     fn modify_before_signing(
@@ -48,7 +31,9 @@ impl Intercept for NormalizeUriPathInterceptor {
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
         if let Some(config) = cfg.get_mut::<SigV4OperationSigningConfig>() {
-            config.signing_options.normalize_uri_path = false;
+            config.signing_options.content_sha256_header = self.content_sha256_header;
+            config.signing_options.double_uri_encode = self.double_uri_encode;
+            config.signing_options.normalize_uri_path = self.normalize_uri_path;
         }
         Ok(())
     }

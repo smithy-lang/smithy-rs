@@ -5,7 +5,7 @@
 
 //! The Amazon S3 Control customization.
 
-use crate::sigv4::ContentSha256Interceptor;
+use crate::sigv4::SigningOptionsInterceptor;
 use aws_smithy_dynamic_client_api::customization::{
     ClaimedCustomization, ModelTransformerError, SharedModelTransformer, TransformModel,
 };
@@ -40,8 +40,13 @@ pub fn plugin() -> impl RuntimePlugin {
     StaticRuntimePlugin::new()
         .with_config(layer.freeze())
         .with_runtime_components(
-            RuntimeComponentsBuilder::new("S3ControlCustomization")
-                .with_interceptor(SharedInterceptor::permanent(ContentSha256Interceptor)),
+            RuntimeComponentsBuilder::new("S3ControlCustomization").with_interceptor(
+                SharedInterceptor::permanent(SigningOptionsInterceptor {
+                    content_sha256_header: true,
+                    double_uri_encode: true,
+                    normalize_uri_path: true,
+                }),
+            ),
         )
 }
 

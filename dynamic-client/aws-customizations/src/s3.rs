@@ -42,7 +42,7 @@ mod errors;
 pub(crate) mod express;
 mod model;
 
-use crate::sigv4::{ContentSha256Interceptor, NormalizeUriPathInterceptor};
+use crate::sigv4::SigningOptionsInterceptor;
 use errors::S3ErrorRules;
 use model::S3ModelTransformer;
 
@@ -120,8 +120,12 @@ impl RuntimePlugin for S3Plugin {
         let mut transient_errors = TRANSIENT_ERRORS.to_vec();
         transient_errors.push("InternalError");
         let components = RuntimeComponentsBuilder::new("S3Customization")
-            .with_interceptor(SharedInterceptor::permanent(ContentSha256Interceptor))
-            .with_interceptor(SharedInterceptor::permanent(NormalizeUriPathInterceptor))
+            // S3 signs the path as sent. It skips path normalization and the second URI encoding.
+            .with_interceptor(SharedInterceptor::permanent(SigningOptionsInterceptor {
+                content_sha256_header: true,
+                double_uri_encode: false,
+                normalize_uri_path: false,
+            }))
             .with_interceptor(SharedInterceptor::permanent(ExpiresInterceptor))
             .with_retry_classifier(
                 AwsErrorCodeClassifier::<DynamicOperationError>::builder()

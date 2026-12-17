@@ -18,6 +18,7 @@ use aws_smithy_dynamic_client::config::{
 };
 use aws_smithy_dynamic_client::DynamicClient;
 use aws_smithy_http_client::test_util::{capture_request, infallible_client_fn};
+use aws_smithy_runtime::client::orchestrator::endpoints::StaticUriEndpointResolver;
 use aws_smithy_runtime_api::client::http::HttpClient;
 use aws_smithy_runtime_api::client::identity::Identity;
 use aws_smithy_types::body::SdkBody;
@@ -586,6 +587,40 @@ async fn s3_signs_the_path_as_sent() {
         assert_eq!(signature(&request, false), sent, "key: {key}");
         assert_ne!(signature(&request, true), sent, "key: {key}");
     }
+}
+
+// A custom endpoint resolver returns an endpoint with no auth schemes. The S3 plugin turns off
+// double URI encoding itself, so the signed path for the key `a b.txt` is `/a%20b.txt`.
+#[tokio::test]
+async fn a_custom_endpoint_resolver_keeps_single_uri_encoding() {
+    let (http_client, request) = capture_request(None);
+    let s3 = DynamicClient::builder()
+        .model_file(s3_model())
+        .config(
+            Config::builder()
+                .behavior_version(BehaviorVersion::latest())
+                .http_client(http_client)
+                .time_source(StaticTimeSource::new(
+                    UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                ))
+                .region(Region::new("us-east-1"))
+                .credentials_provider(Credentials::new("AKID", "SECRET", None, None, "test"))
+                .endpoint_resolver(StaticUriEndpointResolver::uri(
+                    "https://cafe.s3.us-east-1.amazonaws.com",
+                ))
+                .runtime_plugin(aws_customizations::s3::plugin()),
+        )
+        .build()
+        .unwrap();
+    let _ = s3
+        .call("GetObject")
+        .input(object(&[("Bucket", "cafe"), ("Key", "a b.txt")]))
+        .send()
+        .await;
+    let request = request.expect_request();
+    let authorization = request.headers().get("authorization").unwrap().to_owned();
+    let sent = authorization.rsplit("Signature=").next().unwrap();
+    assert_eq!(signature(&request, false), sent, "uri: {}", request.uri());
 }
 
 #[tokio::test]
