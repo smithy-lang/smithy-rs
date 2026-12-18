@@ -47,7 +47,7 @@ class ServerResponseBindingGenerator(
         )
 
     fun generateAddHeadersFn(shape: Shape): RuntimeType? =
-        httpBindingGenerator.generateAddHeadersFn(shape, HttpMessageType.RESPONSE)
+        httpBindingGenerator.generateAddHeadersFn(shape, HttpMessageType.RESPONSE, serializeEmptyHeaders = true)
 }
 
 /**
