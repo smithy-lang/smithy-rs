@@ -35,6 +35,9 @@
 //! installation crosses those steps and settles it on drop.
 //! [`H2CapacityReclaim`] provides the fallback for idle-generation reclaim.
 
+#[cfg(all(test, not(smithy_http_client_loom)))]
+mod test_util;
+
 use super::{
     AdmissionAction, DemandAssignment, DemandAssignmentId, DemandAssignmentOutcome, DemandId,
     DemandSchedule, IntrusiveLinks, IntrusiveOrder, OriginAdmission, SupplyRevision,
@@ -551,7 +554,7 @@ impl H2Supply {
         self.index.has_route_ready_group()
     }
 
-    fn apply_revision(
+    pub(super) fn apply_revision(
         &mut self,
         supplier: PartitionId,
         eligibility_group: EligibilityGroup,
@@ -569,7 +572,7 @@ impl H2Supply {
         self.assert_consistent(demand);
     }
 
-    fn remove_exact_generation(
+    pub(super) fn remove_exact_generation(
         &mut self,
         supplier: &PartitionId,
         generation: H2GenerationId,
@@ -629,7 +632,7 @@ impl H2Supply {
         Some(prepared)
     }
 
-    fn settle_reclaim(
+    pub(super) fn settle_reclaim(
         &mut self,
         prepared: &PreparedH2Reclaim,
         revision: Option<SupplyRevision<H2SupplyStatus>>,
