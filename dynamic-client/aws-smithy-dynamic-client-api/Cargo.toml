@@ -15,6 +15,7 @@ aws = ["dep:aws-types"]
 
 [dependencies]
 aws-smithy-lang = { path = "../../rust-runtime/aws-smithy-lang" }
+aws-smithy-runtime-api = { path = "../../rust-runtime/aws-smithy-runtime-api" }
 aws-smithy-types = { path = "../../rust-runtime/aws-smithy-types" }
 aws-types = { path = "../../aws/rust-runtime/aws-types", optional = true }
 

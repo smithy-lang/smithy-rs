@@ -6,6 +6,7 @@
 //! Configuration for a dynamic client.
 
 pub use aws_smithy_dynamic_client_api::config_key::{Applies, ConfigKey, EndpointBuiltIn};
+pub use aws_smithy_dynamic_client_api::customization::ClaimedCustomization;
 pub use aws_smithy_dynamic_client_api::endpoint::{
     EndpointParam, EndpointParamValue, EndpointParams, ParamValue,
 };
@@ -18,6 +19,10 @@ pub use aws_smithy_runtime::client::retries::RetryPartition;
 pub use aws_smithy_runtime_api::client::auth::{AuthSchemeId, AuthSchemePreference};
 pub use aws_smithy_runtime_api::client::behavior_version::BehaviorVersion;
 pub use aws_smithy_runtime_api::client::stalled_stream_protection::StalledStreamProtectionConfig;
+#[cfg(feature = "aws")]
+pub use aws_smithy_types::checksum_config::{
+    RequestChecksumCalculation, ResponseChecksumValidation,
+};
 pub use aws_smithy_types::retry::RetryConfig;
 pub use aws_smithy_types::timeout::TimeoutConfig;
 #[cfg(feature = "aws")]
@@ -554,24 +559,24 @@ impl Builder {
     // protocol, when one is set, is stored in the layer.
     pub(crate) fn into_parts(self, name: &'static str) -> ConfigParts {
         let mut components = RuntimeComponentsBuilder::new(name);
-        components.set_http_client(self.http_client);
-        components.set_sleep_impl(self.sleep_impl);
-        components.set_time_source(self.time_source);
-        components.set_identity_cache(self.identity_cache);
-        components.set_auth_scheme_option_resolver(self.auth_scheme_resolver);
-        components.set_endpoint_resolver(self.endpoint_resolver);
-        for retry_classifier in self.retry_classifiers {
-            components.push_retry_classifier(retry_classifier);
+        components.set_http_client(self.http_client.clone());
+        components.set_sleep_impl(self.sleep_impl.clone());
+        components.set_time_source(self.time_source.clone());
+        components.set_identity_cache(self.identity_cache.clone());
+        components.set_auth_scheme_option_resolver(self.auth_scheme_resolver.clone());
+        components.set_endpoint_resolver(self.endpoint_resolver.clone());
+        for retry_classifier in &self.retry_classifiers {
+            components.push_retry_classifier(retry_classifier.clone());
         }
-        for interceptor in self.interceptors {
-            components.push_interceptor(interceptor);
+        for interceptor in &self.interceptors {
+            components.push_interceptor(interceptor.clone());
         }
         // Set in order, so the last resolver for a scheme wins.
-        for (scheme_id, identity_resolver) in self.identity_resolvers {
-            components.set_identity_resolver(scheme_id, identity_resolver);
+        for (scheme_id, identity_resolver) in &self.identity_resolvers {
+            components.set_identity_resolver(scheme_id.clone(), identity_resolver.clone());
         }
-        for auth_scheme in self.auth_schemes {
-            components.push_auth_scheme(auth_scheme);
+        for auth_scheme in &self.auth_schemes {
+            components.push_auth_scheme(auth_scheme.clone());
         }
         let mut layer = Layer::new(name);
         if let Some(protocol) = self.protocol {
@@ -823,6 +828,12 @@ impl From<&SdkConfig> for Builder {
         }
         if let Some(disable) = sdk_config.disable_request_compression() {
             builder = builder.put(DisableRequestCompression(disable));
+        }
+        if let Some(calculation) = sdk_config.request_checksum_calculation() {
+            builder = builder.put(calculation);
+        }
+        if let Some(validation) = sdk_config.response_checksum_validation() {
+            builder = builder.put(validation);
         }
         // As in generated clients, the request compression interceptor checks this minimum, and an
         // invalid minimum fails each call with `@requestCompression`.

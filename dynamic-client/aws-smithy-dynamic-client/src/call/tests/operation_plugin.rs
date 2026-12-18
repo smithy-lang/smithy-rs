@@ -49,7 +49,10 @@ fn model_client(model: &str, service: &str) -> DynamicClient {
             Config::builder()
                 .behavior_version(BehaviorVersion::latest())
                 .http_client(NeverClient::new())
-                .endpoint_url("https://example.com"),
+                .endpoint_url("https://example.com")
+                .runtime_plugin(crate::client::customization::test_claims(
+                    &ShapeId::new(service).unwrap(),
+                )),
         )
         .build()
         .unwrap()
@@ -173,15 +176,15 @@ async fn an_operation_plugin_is_built_on_the_first_call_and_kept() {
     let client = client_with(Config::builder());
     let get = client.operation_index("GetSprocket").unwrap();
     let create = client.operation_index("CreateSprocket").unwrap();
-    assert!(client.operation_plugins[get].get().is_none());
+    assert!(client.state.operation_plugins[get].get().is_none());
     client
         .call("GetSprocket")
         .input(sprocket("1"))
         .send()
         .await
         .unwrap();
-    assert!(client.operation_plugins[get].get().is_some());
-    assert!(client.operation_plugins[create].get().is_none());
+    assert!(client.state.operation_plugins[get].get().is_some());
+    assert!(client.state.operation_plugins[create].get().is_none());
 }
 
 #[test]

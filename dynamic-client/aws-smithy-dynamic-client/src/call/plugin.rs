@@ -46,14 +46,14 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     let mut layer = Layer::new("DynamicOperation");
     layer.store_put(SharedRequestSerializer::new(DocumentSerializer));
     layer.store_put(SharedResponseDeserializer::new(DocumentDeserializer::new(
-        client.schemas.clone(),
+        client.state.schemas.clone(),
         operation.clone(),
     )));
     layer.store_put(Metadata::new(
         operation.name().to_owned(),
-        client.sdk_id.to_string(),
+        client.state.sdk_id.to_string(),
     ));
-    let model = client.schemas.model();
+    let model = client.state.schemas.model();
     let operation_view = model
         .get_shape(operation)
         .and_then(|shape| shape.as_shape())
@@ -84,7 +84,10 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
     layer.store_put(AuthSchemeOptionResolverParams::new(auth_params));
     let mut components = RuntimeComponentsBuilder::new("DynamicOperation")
         .with_interceptor(SharedInterceptor::permanent(
-            EndpointParamsInterceptor::new(client.endpoint_parameters.clone(), &operation_view),
+            EndpointParamsInterceptor::new(
+                client.state.endpoint_parameters.clone(),
+                &operation_view,
+            ),
         ))
         .with_retry_classifier(TransientErrorClassifier::<DynamicOperationError>::new())
         .with_retry_classifier(ModeledAsRetryableClassifier::<DynamicOperationError>::new())
@@ -98,12 +101,33 @@ pub(crate) fn operation_plugin(client: &DynamicClient, operation: &ShapeId) -> S
             IdempotencyTokenInterceptor::new(member),
         ));
     }
+    #[cfg(feature = "aws")]
+    if let Some(interceptor) = crate::checksum::request_checksum_interceptor(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(interceptor));
+        // The checksum interceptor sets the trailer of the encoded body, so the client adds it
+        // first.
+        if crate::aws_chunked::has_streaming_input(&operation_view) {
+            components.push_interceptor(SharedInterceptor::permanent(
+                crate::aws_chunked::AwsChunkedContentEncodingInterceptor,
+            ));
+        }
+    }
+    if let Some(interceptor) =
+        crate::checksum_required::http_checksum_required_interceptor(&operation_view)
+    {
+        components.push_interceptor(SharedInterceptor::permanent(interceptor));
+    }
+    #[cfg(feature = "aws")]
+    if let Some(interceptor) = crate::checksum::response_checksum_interceptor(&operation_view) {
+        components.push_interceptor(SharedInterceptor::permanent(interceptor));
+    }
     if compression::uses_gzip(&operation_view) {
         components.push_interceptor(SharedInterceptor::permanent(RequestCompressionInterceptor));
     }
     // An event stream needs no stalled-stream protection. The operations in the opt-out list can
     // run longer than the grace period without transferring data.
     let operation_schema = client
+        .state
         .schemas
         .operation(operation)
         .expect("the client's operations are operation shapes of the model");
@@ -142,13 +166,17 @@ pub(super) fn per_call_plugins(
     client: &DynamicClient,
     mut config_override: config::Builder,
 ) -> Result<Vec<SharedRuntimePlugin>, InvalidEndpointUrl> {
+    let mut child_config = config_override.clone();
+    child_config.interceptors.clear();
+    let mut child_layer = Layer::new("DynamicChildCallConfig");
+    child_layer.store_put(crate::client::child::PerCallConfig(child_config));
     let puts = std::mem::take(&mut config_override.puts);
     let endpoint_url = config_override.endpoint_url.take();
     warn_unused_keys(
         &client.service_view(),
-        client.endpoint_parameters.as_deref(),
+        client.state.endpoint_parameters.as_deref(),
         &puts,
-        &client.unused_keys,
+        &client.state.unused_keys,
     );
     let ConfigParts {
         mut layer,
@@ -157,7 +185,7 @@ pub(super) fn per_call_plugins(
     } = config_override.into_parts("DynamicConfigOverride");
     let service = client.service_view();
     if let Some(url) = endpoint_url.and_then(|url| url.resolve(modeled_sdk_id(&service))) {
-        let parameters = client.endpoint_parameters.as_deref();
+        let parameters = client.state.endpoint_parameters.as_deref();
         apply_endpoint_url(url, parameters, &mut layer, &mut components)?;
     }
     // An override with its own identity resolver gets a short-lived identity cache, so the
@@ -177,5 +205,8 @@ pub(super) fn per_call_plugins(
             .with_runtime_components(components),
     ));
     plugins.extend(puts_plugin(&puts).map(SharedRuntimePlugin::new));
+    plugins.push(SharedRuntimePlugin::new(
+        StaticRuntimePlugin::new().with_config(child_layer.freeze()),
+    ));
     Ok(plugins)
 }

@@ -385,7 +385,8 @@ mod operation_inputs {
                 Config::builder()
                     .behavior_version(BehaviorVersion::latest())
                     .http_client(http_client)
-                    .interceptor(see),
+                    .interceptor(see)
+                    .runtime_plugin(crate::client::customization::test_claims(service.id())),
             )
             .build()
             .unwrap();

@@ -3,4 +3,5 @@ resolver = "3"
 members = [
     "aws-smithy-dynamic-client",
     "aws-smithy-dynamic-client-api",
+    "aws-customizations",
 ]

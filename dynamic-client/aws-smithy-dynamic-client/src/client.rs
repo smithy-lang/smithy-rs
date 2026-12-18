@@ -25,6 +25,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use struct_value::StructValue;
 
 mod builder;
+pub(crate) mod child;
+pub(crate) mod customization;
 mod struct_value;
 
 pub(crate) use builder::warn_unused_keys;
@@ -46,12 +48,25 @@ pub use builder::DynamicClientBuilder;
 /// ```
 #[derive(Clone, Debug)]
 pub struct DynamicClient {
+    // The client shares its `ServiceState` with its child client.
+    pub(crate) state: Arc<ServiceState>,
+    // The default plugins, then the plugin for the client's config, in the order generated
+    // clients apply them. The protocol and the service facts are stored in the config plugin's
+    // layer.
+    pub(crate) runtime_plugins: RuntimePlugins,
+}
+
+// Holds the state of a client that comes from its model. A client and its child client share one
+// `ServiceState`. The client's runtime plugins hold the child, and the state holds no runtime
+// plugins, so sharing the state makes no reference cycle.
+#[derive(Debug)]
+pub(crate) struct ServiceState {
     // The schemas of the selected service, built on first use. The set also holds the model
     // and the service ID.
     pub(crate) schemas: Arc<RuntimeSchemaSet>,
     // The service's operations are sorted by name, so a call finds its operation by binary
     // search.
-    pub(crate) operations: Arc<[ShapeId]>,
+    pub(crate) operations: Box<[ShapeId]>,
     // The operation plugin of each operation, at the same index as in `operations`. Each plugin
     // is built on the operation's first call, and later calls share it.
     // TODO(dynamic-client): Also build what the client knows about the operation once, in the
@@ -60,33 +75,23 @@ pub struct DynamicClient {
     // with a `KnowledgeIndex` over the model, once
     // https://github.com/smithy-lang/smithy-rs/pull/5061 merges. Then `serde` reads that
     // once-built data, and stops walking the model on each call.
-    pub(crate) operation_plugins: Arc<[OnceLock<SharedRuntimePlugin>]>,
+    pub(crate) operation_plugins: Box<[OnceLock<SharedRuntimePlugin>]>,
     // The service name is the service's SDK ID, or the service's shape name when the model has
     // no SDK ID. Generated clients use the same service name.
-    pub(crate) sdk_id: Arc<str>,
+    pub(crate) sdk_id: Box<str>,
     // Whether the service never uses each config key set by `put`, keyed by the key's type.
     // Each key is looked up on its first use, at `build()` or in a call's config override.
-    pub(crate) unused_keys: Arc<Mutex<HashMap<TypeId, bool>>>,
+    pub(crate) unused_keys: Mutex<HashMap<TypeId, bool>>,
     // The parameters of the service's endpoint rules. `None` when the service has no rules.
     pub(crate) endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
-    // The default plugins, then the plugin for the client's config, in the order generated
-    // clients apply them. The protocol and the service facts are stored in the config plugin's
-    // layer.
-    pub(crate) runtime_plugins: RuntimePlugins,
 }
 
-impl DynamicClient {
-    /// Returns a builder for a dynamic client.
-    pub fn builder() -> DynamicClientBuilder {
-        DynamicClientBuilder::default()
-    }
-
-    // Creates the client of `service`, and sorts the client's operations by shape name.
+impl ServiceState {
+    // Creates the state of `service`, and sorts the service's operations by shape name.
     pub(crate) fn new(
         schemas: RuntimeSchemaSet,
         service: &ServiceView<'_>,
         endpoint_parameters: Option<Arc<[crate::endpoint::RuleParameter]>>,
-        runtime_plugins: RuntimePlugins,
     ) -> Self {
         let mut operations: Vec<ShapeId> = schemas.operation_ids().cloned().collect();
         operations.sort_by(|a, b| a.name().cmp(b.name()));
@@ -95,10 +100,16 @@ impl DynamicClient {
             operation_plugins: operations.iter().map(|_| OnceLock::new()).collect(),
             operations: operations.into(),
             sdk_id: sdk_id(service).into(),
-            unused_keys: Arc::default(),
+            unused_keys: Mutex::default(),
             endpoint_parameters,
-            runtime_plugins,
         }
+    }
+}
+
+impl DynamicClient {
+    /// Returns a builder for a dynamic client.
+    pub fn builder() -> DynamicClientBuilder {
+        DynamicClientBuilder::default()
     }
 
     /// Returns a call to the operation with the shape name `operation`, such as `"GetForecast"`.
@@ -136,8 +147,9 @@ impl DynamicClient {
     ///
     /// Fails with [`OperationNotFound`] when the service has no operation with that name.
     pub fn operation(&self, operation: &str) -> Result<OperationSchema<'_>, OperationNotFound> {
-        let id = &self.operations[self.operation_index(operation)?];
+        let id = &self.state.operations[self.operation_index(operation)?];
         Ok(self
+            .state
             .schemas
             .operation(id)
             .expect("the schema set has every operation of the service"))
@@ -177,42 +189,49 @@ impl DynamicClient {
     ) -> Result<impl SerializableStruct + Send + Sync + 'static, InputError> {
         let not_found =
             || InputError::for_shape(shape.as_str().to_owned(), InputErrorKind::UnknownShape);
-        let schema = self.schemas.schema(shape).ok_or_else(not_found)?;
+        let schema = self.state.schemas.schema(shape).ok_or_else(not_found)?;
         if !schema.is_structure() && !schema.is_union() {
             return Err(InputError::for_shape(
                 shape.as_str().to_owned(),
                 InputErrorKind::NotAStructureOrUnion,
             ));
         }
-        check_input(&self.schemas, schema, &value)?;
-        Ok(StructValue::new(value, self.schemas.clone(), shape.clone()))
+        check_input(&self.state.schemas, schema, &value)?;
+        Ok(StructValue::new(
+            value,
+            self.state.schemas.clone(),
+            shape.clone(),
+        ))
     }
 
     // Returns the operation plugin of the operation at `index`, built on the operation's first
     // call.
     pub(crate) fn operation_plugin(&self, index: usize) -> SharedRuntimePlugin {
-        self.operation_plugins[index]
+        self.state.operation_plugins[index]
             .get_or_init(|| {
-                SharedRuntimePlugin::new(operation_plugin(self, &self.operations[index]))
+                SharedRuntimePlugin::new(operation_plugin(self, &self.state.operations[index]))
             })
             .clone()
     }
 
     // Finds the index of an operation of the service by its shape name.
     pub(crate) fn operation_index(&self, operation: &str) -> Result<usize, OperationNotFound> {
-        self.operations
+        self.state
+            .operations
             .binary_search_by(|id| id.name().cmp(operation))
             .map_err(|_| OperationNotFound::new(operation.to_owned(), self.service().clone()))
     }
 
     fn service(&self) -> &ShapeId {
-        self.schemas
+        self.state
+            .schemas
             .service()
             .expect("the set is built for a service")
     }
 
     pub(crate) fn service_view(&self) -> ServiceView<'_> {
-        self.schemas
+        self.state
+            .schemas
             .model()
             .get_shape(self.service())
             .and_then(|shape| shape.as_shape())

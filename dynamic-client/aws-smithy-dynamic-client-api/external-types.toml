@@ -1,5 +1,8 @@
 allowed_external_types = [
+    "aws_smithy_lang::model::Model",
     "aws_smithy_lang::shape_id::ShapeId",
+    "aws_smithy_runtime_api::http::response::Response",
     "aws_smithy_types::config_bag::storable::Storable",
     "aws_smithy_types::config_bag::storable::StoreAppend",
+    "aws_smithy_types::error::metadata::Builder",
 ]

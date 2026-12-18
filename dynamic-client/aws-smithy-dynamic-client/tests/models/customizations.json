@@ -1,0 +1,32 @@
+{
+    "smithy": "2.0",
+    "shapes": {
+        "example.customizations#Sprockets": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "example.customizations#GetSprocket"
+                }
+            ],
+            "traits": {
+                "smithy.protocols#rpcv2Cbor": {}
+            }
+        },
+        "example.customizations#NoRequirement": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {
+                    "target": "example.customizations#GetSprocket"
+                }
+            ],
+            "traits": {
+                "smithy.protocols#rpcv2Cbor": {}
+            }
+        },
+        "example.customizations#GetSprocket": {
+            "type": "operation"
+        }
+    }
+}

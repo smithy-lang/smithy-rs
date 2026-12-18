@@ -304,7 +304,7 @@ async fn the_use_of_an_override_key_is_found_once_per_client() {
             .await
             .unwrap();
     }
-    let unused = client.unused_keys.lock().unwrap().clone();
+    let unused = client.state.unused_keys.lock().unwrap().clone();
     assert_eq!(
         [(std::any::TypeId::of::<UnusedKey>(), true)]
             .into_iter()
