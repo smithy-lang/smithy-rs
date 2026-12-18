@@ -1282,6 +1282,28 @@ fn new_conn_builder(
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn expect_continue_timeout_setters_store_and_clear_the_value() {
+        let wait = std::time::Duration::from_secs(3);
+        assert_eq!(None, super::Connector::builder().expect_continue_timeout);
+        let mut connector = super::Connector::builder().expect_continue_timeout(wait);
+        assert_eq!(Some(wait), connector.expect_continue_timeout);
+        assert_eq!(
+            None,
+            connector
+                .set_expect_continue_timeout(None)
+                .expect_continue_timeout
+        );
+        let mut client = super::Builder::new().expect_continue_timeout(wait);
+        assert_eq!(Some(wait), client.expect_continue_timeout);
+        assert_eq!(
+            None,
+            client
+                .set_expect_continue_timeout(None)
+                .expect_continue_timeout
+        );
+    }
+
     use std::io::{Error, ErrorKind};
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU32, Ordering};

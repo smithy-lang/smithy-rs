@@ -294,4 +294,74 @@ mod test {
             );
         }
     }
+
+    /// A body yielding fixed frames, with an exact size.
+    struct Frames(Vec<&'static [u8]>);
+
+    impl Body for Frames {
+        type Data = Bytes;
+        type Error = BoxError;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+            let next = (!self.0.is_empty()).then(|| Ok(Frame::data(Bytes::from(self.0.remove(0)))));
+            Poll::Ready(next)
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_empty()
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(self.0.iter().map(|frame| frame.len() as u64).sum())
+        }
+    }
+
+    async fn next_frame(body: &mut SdkBody) -> Option<Bytes> {
+        // Checked first so that the deadline's own wake-up cannot re-poll a stalled body.
+        let frame = tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("the released body was not woken"),
+            frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)) => frame,
+        };
+        frame.map(|frame| frame.expect("no error").into_data().ok().unwrap())
+    }
+
+    /// Once `100 Continue` or the wait released the body, a final response and its drop
+    /// neither stall nor fail it.
+    #[tokio::test]
+    async fn released_body_streams_in_full_when_the_response_ends_first() {
+        for (released_by, timeout) in [
+            ("100 Continue", Duration::from_secs(60)),
+            ("expired wait", Duration::from_millis(10)),
+        ] {
+            let sleep = SharedAsyncSleep::new(TokioSleep::new());
+            let mut request = request(Some("100-continue"), b"", Version::HTTP_11);
+            *request.body_mut() = SdkBody::from_body_1_x(Frames(vec![b"ab", b"cd"]));
+            let gate = hold_body(&mut request, timeout, Some(&sleep), None);
+            let mut body = std::mem::replace(request.body_mut(), SdkBody::taken());
+            assert_eq!(body.size_hint().exact(), Some(4), "{released_by}");
+            // Polled before the release, so only the release's wake can make it progress.
+            let reader = tokio::spawn(async move { (next_frame(&mut body).await, body) });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if released_by == "100 Continue" {
+                gate.as_ref()
+                    .unwrap()
+                    .transition(State::Continue, |state| matches!(state, State::Waiting(_)));
+            }
+            let (first, mut body) = reader.await.unwrap();
+            drop(on_response(gate, Response::new(SdkBody::empty())));
+
+            assert_eq!(first.as_deref(), Some(b"ab".as_slice()), "{released_by}");
+            assert_eq!(
+                next_frame(&mut body).await.as_deref(),
+                Some(b"cd".as_slice()),
+                "{released_by}"
+            );
+            assert_eq!(next_frame(&mut body).await, None, "{released_by}");
+            assert!(body.is_end_stream(), "{released_by}");
+        }
+    }
 }

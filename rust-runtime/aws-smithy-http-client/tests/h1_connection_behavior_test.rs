@@ -2399,6 +2399,8 @@ mod expect_continue {
                 IP1,
                 SocketScript::new()
                     .read_until(b"\r\n\r\n", HEAD_LIMIT)
+                    // Only `100 Continue` releases the body, not another interim response.
+                    .write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n")
                     .write_all(
                         b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nslow!",
                     )

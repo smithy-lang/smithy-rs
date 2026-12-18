@@ -819,6 +819,20 @@ fn set_default_connector_interface<R>(_connector: &mut HttpConnector<R>, _interf
 #[cfg(all(test, not(smithy_http_client_loom)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expect_continue_timeout_setters_store_and_clear_the_value() {
+        let wait = Duration::from_secs(3);
+        assert_eq!(None, Builder::default().expect_continue_timeout);
+        let mut builder = Builder::default().expect_continue_timeout(wait);
+        assert_eq!(Some(wait), builder.expect_continue_timeout);
+        assert_eq!(
+            None,
+            builder
+                .set_expect_continue_timeout(None)
+                .expect_continue_timeout
+        );
+    }
     use crate::client::pool::partition::Spawn;
     use crate::client::pool::{DriverSpawner, PartitionId};
     use std::future::Future;
