@@ -341,7 +341,7 @@ impl<Any> ConnectorBuilder<Any> {
     }
 
     /// Set how long a request carrying `Expect: 100-continue` waits for `100 Continue`
-    /// before it fails with a timeout error. Defaults to one second.
+    /// before it sends the body anyway. Defaults to one second.
     ///
     /// The request body is held until the server sends `100 Continue`. If a final response
     /// arrives first, the body is never sent and the connection is closed.
@@ -886,6 +886,7 @@ pub struct Builder<Tls = TlsUnset> {
     client_builder: Option<hyper_util::client::legacy::Builder>,
     pool_idle_timeout: Option<Option<Duration>>,
     pool_max_idle_per_host: Option<usize>,
+    expect_continue_timeout: Option<Duration>,
     #[allow(unused)]
     tls_provider: Tls,
 }
@@ -969,8 +970,13 @@ cfg_tls! {
                 self.pool_idle_timeout,
                 self.pool_max_idle_per_host,
                 move |client_builder, settings, runtime_components| {
-                    let builder = new_conn_builder(client_builder, settings, runtime_components)
-                        .tls_provider(self.tls_provider.provider.clone())
+                    let builder = new_conn_builder(
+                        client_builder,
+                        settings,
+                        runtime_components,
+                        self.expect_continue_timeout,
+                    )
+                    .tls_provider(self.tls_provider.provider.clone())
                         .tls_context(self.tls_provider.context.clone());
                     builder.build()
                 },
@@ -987,8 +993,13 @@ cfg_tls! {
                 self.pool_idle_timeout,
                 self.pool_max_idle_per_host,
                 move |client_builder, settings, runtime_components| {
-                    let builder = new_conn_builder(client_builder, settings, runtime_components)
-                        .tls_provider(self.tls_provider.provider.clone())
+                    let builder = new_conn_builder(
+                        client_builder,
+                        settings,
+                        runtime_components,
+                        self.expect_continue_timeout,
+                    )
+                    .tls_provider(self.tls_provider.provider.clone())
                         .tls_context(self.tls_provider.context.clone());
                     builder.build_with_resolver(resolver.clone())
                 },
@@ -1096,6 +1107,41 @@ impl<Any> Builder<Any> {
         self.pool_max_idle_per_host = val;
         self
     }
+
+    /// Sets how long a request carrying `Expect: 100-continue` waits for `100 Continue`
+    /// before it sends the body anyway. Defaults to one second.
+    ///
+    /// The request body is held until the server sends `100 Continue`. If a final response
+    /// arrives first, the body is never sent and the connection is closed.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # #[cfg(feature = "rustls-aws-lc")]
+    /// # {
+    /// use aws_smithy_http_client::{Builder, tls};
+    /// use std::time::Duration;
+    ///
+    /// let client = Builder::new()
+    ///     .expect_continue_timeout(Duration::from_secs(2))
+    ///     .tls_provider(tls::Provider::Rustls(tls::rustls_provider::CryptoMode::AwsLc))
+    ///     .build_https();
+    /// # }
+    /// ```
+    pub fn expect_continue_timeout(mut self, timeout: Duration) -> Self {
+        self.expect_continue_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets how long a request carrying `Expect: 100-continue` waits for `100 Continue`.
+    ///
+    /// Pass `None` to use the default of one second.
+    ///
+    /// This is the mutable version of [`expect_continue_timeout`](Self::expect_continue_timeout).
+    pub fn set_expect_continue_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
+        self.expect_continue_timeout = timeout;
+        self
+    }
 }
 
 impl Builder<TlsUnset> {
@@ -1131,7 +1177,12 @@ impl Builder<TlsUnset> {
             self.pool_idle_timeout,
             self.pool_max_idle_per_host,
             move |client_builder, settings, runtime_components| {
-                let builder = new_conn_builder(client_builder, settings, runtime_components);
+                let builder = new_conn_builder(
+                    client_builder,
+                    settings,
+                    runtime_components,
+                    self.expect_continue_timeout,
+                );
                 builder.build_http()
             },
         )
@@ -1143,6 +1194,7 @@ impl Builder<TlsUnset> {
             client_builder: self.client_builder,
             pool_idle_timeout: self.pool_idle_timeout,
             pool_max_idle_per_host: self.pool_max_idle_per_host,
+            expect_continue_timeout: self.expect_continue_timeout,
             tls_provider: TlsProviderSelected {
                 provider,
                 context: TlsContext::default(),
@@ -1197,7 +1249,7 @@ where
         pool_idle_timeout,
         pool_max_idle_per_host,
         move |client_builder, settings, runtime_components| {
-            let builder = new_conn_builder(client_builder, settings, runtime_components);
+            let builder = new_conn_builder(client_builder, settings, runtime_components, None);
             builder.wrap_connector(tcp_connector_fn())
         },
     )
@@ -1207,9 +1259,11 @@ fn new_conn_builder(
     client_builder: hyper_util::client::legacy::Builder,
     settings: Option<&HttpConnectorSettings>,
     runtime_components: Option<&RuntimeComponents>,
+    expect_continue_timeout: Option<Duration>,
 ) -> ConnectorBuilder {
     let mut builder = Connector::builder().hyper_builder(client_builder);
     builder.set_connector_settings(settings.cloned());
+    builder.set_expect_continue_timeout(expect_continue_timeout);
     if let Some(components) = runtime_components {
         builder.set_sleep_impl(components.sleep_impl());
         if let Some(time_source) = components.time_source() {

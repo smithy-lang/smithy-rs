@@ -61,11 +61,12 @@ impl HttpClientBackend for HyperUtilLegacyPool {
             dns_resolver,
             expect_continue_timeout,
         } = config;
-        if proxy_config.is_none() && dns_resolver.is_none() && expect_continue_timeout.is_none() {
+        if proxy_config.is_none() && dns_resolver.is_none() {
             let mut builder = Builder::new();
             if let Some(pool_idle_timeout) = pool_idle_timeout {
                 builder = builder.pool_idle_timeout(pool_idle_timeout);
             }
+            builder.set_expect_continue_timeout(expect_continue_timeout);
             return builder.build_http();
         }
 
@@ -182,13 +183,14 @@ impl HttpsClientBackend for HyperUtilLegacyPool {
             pool_idle_timeout,
             proxy_config,
             dns_resolver,
-            ..
+            expect_continue_timeout,
         } = config;
         if proxy_config.is_none() && dns_resolver.is_none() {
             let mut builder = Builder::new();
             if let Some(pool_idle_timeout) = pool_idle_timeout {
                 builder = builder.pool_idle_timeout(pool_idle_timeout);
             }
+            builder.set_expect_continue_timeout(expect_continue_timeout);
             return builder
                 .tls_provider(provider)
                 .tls_context(tls_context)
@@ -206,6 +208,7 @@ impl HttpsClientBackend for HyperUtilLegacyPool {
             if let Some(pool_idle_timeout) = pool_idle_timeout {
                 builder = builder.pool_idle_timeout(Some(pool_idle_timeout));
             }
+            builder.set_expect_continue_timeout(expect_continue_timeout);
             match &dns_resolver {
                 Some(resolver) => {
                     SharedHttpConnector::new(builder.build_with_resolver(resolver.clone()))
@@ -234,6 +237,7 @@ impl HttpsClientBackend for PartitionedConnectionPool {
         if let Some(proxy_config) = config.proxy_config {
             builder = builder.proxy_config(proxy_config);
         }
+        builder.set_expect_continue_timeout(config.expect_continue_timeout);
         let pool = builder
             .tls_provider(provider)
             .tls_context(tls_context)

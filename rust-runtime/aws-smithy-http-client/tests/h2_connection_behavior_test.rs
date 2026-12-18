@@ -1934,9 +1934,24 @@ mod expect_continue {
     use super::*;
     use aws_smithy_types::body::SdkBody;
 
-    /// `Expect: 100-continue` cannot be honored over HTTP/2, so a request to an HTTP/2-only
-    /// origin that waits for the body fails instead of sending the body unconfirmed.
-    async fn expect_continue_fails_against_http2_only_origin(backend: &dyn HttpsClientBackend) {
+    const BODY: &str = "held request body";
+
+    fn expect_continue_request(url: String) -> HttpRequest {
+        let mut request = HttpRequest::new(SdkBody::from(BODY));
+        request.set_method("PUT").expect("valid HTTP method");
+        request.set_uri(url).expect("valid HTTP URI");
+        request
+            .headers_mut()
+            .insert("content-length", BODY.len().to_string());
+        request.headers_mut().insert("expect", "100-continue");
+        request
+    }
+
+    /// The connection pool dispatches `Expect: 100-continue` requests over HTTP/1 only, so a
+    /// request to an HTTP/2-only origin fails instead of sending its body unconfirmed.
+    #[tokio::test]
+    async fn test_expect_continue_fails_against_http2_only_origin_with_partitioned_connection_pool()
+    {
         let never = ManualGate::new();
         let server = H2TestServer::builder()
             .connections(H2ConnectionPlan::queue([H2ConnectionScript::new()
@@ -1948,15 +1963,10 @@ mod expect_continue {
             .start()
             .await
             .expect("H2 server should start");
-        let client = h2_client(backend);
+        let client = h2_client(&PartitionedConnectionPool);
         let connector = test_client::connector(&client);
 
-        let mut request = HttpRequest::new(SdkBody::from("held request body"));
-        request.set_method("PUT").expect("valid HTTP method");
-        request.set_uri(server.url("/")).expect("valid HTTP URI");
-        request.headers_mut().insert("content-length", "17");
-        request.headers_mut().insert("expect", "100-continue");
-        test_client::send_request(&connector, request)
+        test_client::send_request(&connector, expect_continue_request(server.url("/")))
             .await
             .expect_err("the request should fail rather than send its body unconfirmed");
         never.release();
@@ -1964,16 +1974,5 @@ mod expect_continue {
         drop(connector);
         drop(client);
         server.shutdown().await.expect("clean H2 server shutdown");
-    }
-
-    #[tokio::test]
-    async fn test_expect_continue_fails_against_http2_only_origin_with_hyper_util_legacy_pool() {
-        expect_continue_fails_against_http2_only_origin(&HyperUtilLegacyPool).await;
-    }
-
-    #[tokio::test]
-    async fn test_expect_continue_fails_against_http2_only_origin_with_partitioned_connection_pool()
-    {
-        expect_continue_fails_against_http2_only_origin(&PartitionedConnectionPool).await;
     }
 }

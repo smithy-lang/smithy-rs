@@ -257,7 +257,7 @@ impl<Tls> Builder<Tls> {
     }
 
     /// Configures how long a request carrying `Expect: 100-continue` waits for
-    /// `100 Continue` before it fails with a timeout error. Defaults to one second.
+    /// `100 Continue` before it sends the body anyway. Defaults to one second.
     ///
     /// The request body is held until the server sends `100 Continue`, and the
     /// request is only dispatched over HTTP/1. If a final response arrives first,

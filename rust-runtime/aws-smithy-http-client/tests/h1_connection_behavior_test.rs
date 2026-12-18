@@ -2466,15 +2466,16 @@ mod expect_continue {
         .await;
     }
 
-    /// A server that never answers fails the request with a timeout error at the configured
-    /// wait, without the body being sent.
-    async fn missing_100_continue_is_timeout_error(backend: &dyn HttpClientBackend) {
+    /// A server that never answers gets the body once the configured wait has passed.
+    async fn missing_100_continue_sends_body_after_wait(backend: &dyn HttpClientBackend) {
         let wait = Duration::from_millis(300);
         let harness = ConnectionTestHarness::builder()
             .endpoint(
                 IP1,
                 SocketScript::new()
                     .read_until(b"\r\n\r\n", HEAD_LIMIT)
+                    .expect_bytes(BODY)
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                     .await_client_close(),
             )
             .build()
@@ -2487,14 +2488,12 @@ mod expect_continue {
         let connector = test_client::connector(&client);
 
         let start = tokio::time::Instant::now();
-        let error =
-            test_client::send_request(&connector, expect_continue_request(&harness.endpoint_url()))
-                .await
-                .expect_err("a missing `100 Continue` should fail the request");
-        assert!(
-            error.is_timeout(),
-            "expected ConnectorError::timeout, got {error:?}"
-        );
+        let (status, body) = test_client::send_and_collect(
+            &connector,
+            expect_continue_request(&harness.endpoint_url()),
+        )
+        .await;
+        assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
         assert_elapsed!(start, wait, Duration::from_millis(200));
 
         shutdown_harness(harness, connector, client)
@@ -2503,12 +2502,12 @@ mod expect_continue {
     }
 
     #[tokio::test]
-    async fn test_missing_100_continue_is_timeout_error_with_hyper_util_legacy_pool() {
-        missing_100_continue_is_timeout_error(&HyperUtilLegacyPool).await;
+    async fn test_missing_100_continue_sends_body_after_wait_with_hyper_util_legacy_pool() {
+        missing_100_continue_sends_body_after_wait(&HyperUtilLegacyPool).await;
     }
 
     #[tokio::test]
-    async fn test_missing_100_continue_is_timeout_error_with_partitioned_connection_pool() {
-        missing_100_continue_is_timeout_error(&PartitionedConnectionPool).await;
+    async fn test_missing_100_continue_sends_body_after_wait_with_partitioned_connection_pool() {
+        missing_100_continue_sends_body_after_wait(&PartitionedConnectionPool).await;
     }
 }

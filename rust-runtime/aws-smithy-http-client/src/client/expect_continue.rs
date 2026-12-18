@@ -8,10 +8,10 @@
 //! A request carrying the header has its body held until the server sends
 //! `100 Continue`. A final response that arrives first means the body is never
 //! sent: once that response's body is dropped, the held body fails,
-//! which makes Hyper close the connection instead of reusing it. Hyper reports
-//! interim responses only for HTTP/1.
+//! which makes Hyper close the connection instead of reusing it. If neither
+//! arrives within the wait, the body is sent anyway, as RFC 9110 section 10.1.1
+//! allows. Hyper reports interim responses only for HTTP/1.
 
-use aws_smithy_async::future::timeout::TimedOutError;
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep, Sleep};
 use aws_smithy_runtime_api::box_error::BoxError;
 use aws_smithy_types::body::SdkBody;
@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-/// Default time to wait for `100 Continue` before failing the request.
+/// Default time to wait for `100 Continue` before sending the body anyway.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Returns whether `request` asks the server to confirm before its body is sent.
@@ -90,7 +90,7 @@ pub(crate) fn on_response(gate: Option<Gate>, response: Response<SdkBody>) -> Re
 enum State {
     /// No interim or final response yet; the waker belongs to the held body.
     Waiting(Option<Waker>),
-    /// The server sent `100 Continue`.
+    /// The server sent `100 Continue`, or the wait expired; the body is sent.
     Continue,
     /// A final response arrived first; the body waits for that response to be dropped.
     Responded(Option<Waker>),
@@ -154,8 +154,10 @@ impl Body for HeldBody {
                     .timer
                     .get_or_insert_with(|| this.sleep.sleep(this.timeout));
                 if Pin::new(timer).poll(cx).is_ready() {
-                    tracing::debug!(timeout = ?this.timeout, "timed out waiting for `100 Continue`");
-                    return Poll::Ready(Some(Err(TimedOutError.into())));
+                    tracing::debug!(timeout = ?this.timeout, "timed out waiting for `100 Continue`; sending the body");
+                    *state = State::Continue;
+                    drop(state);
+                    return Pin::new(&mut this.inner).poll_frame(cx);
                 }
                 *waker = Some(cx.waker().clone());
                 Poll::Pending
