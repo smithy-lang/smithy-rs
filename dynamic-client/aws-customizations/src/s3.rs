@@ -27,7 +27,6 @@ use aws_smithy_dynamic_client_api::customization::{
 };
 use aws_smithy_lang::ShapeId;
 use aws_smithy_runtime_api::box_error::BoxError;
-use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
 use aws_smithy_runtime_api::client::interceptors::context::BeforeDeserializationInterceptorContextMut;
 use aws_smithy_runtime_api::client::interceptors::{Intercept, SharedInterceptor};
 use aws_smithy_runtime_api::client::runtime_components::{
@@ -37,6 +36,7 @@ use aws_smithy_runtime_api::client::runtime_plugin::{Order, RuntimePlugin};
 use aws_smithy_types::config_bag::{ConfigBag, FrozenLayer, Layer};
 use aws_smithy_types::date_time::{DateTime, Format};
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 mod errors;
 pub(crate) mod express;
@@ -58,12 +58,24 @@ const S3: ShapeId = ShapeId::from_static("aws.customizations#s3");
 /// `DisableS3ExpressSessionAuth` value set with `EndpointParams` takes precedence over the
 /// environment variable.
 pub fn plugin() -> S3Plugin {
+    let mut transient_errors = TRANSIENT_ERRORS.to_vec();
+    transient_errors.push("InternalError");
+    let components = RuntimeComponentsBuilder::new("S3Customization")
+        // S3 signs the path as sent. It skips path normalization and the second URI encoding.
+        .with_interceptor(SharedInterceptor::permanent(SigningOptionsInterceptor {
+            content_sha256_header: true,
+            double_uri_encode: false,
+            normalize_uri_path: false,
+        }))
+        .with_interceptor(SharedInterceptor::permanent(ExpiresInterceptor))
+        .with_retry_classifier(
+            AwsErrorCodeClassifier::<DynamicOperationError>::builder()
+                .transient_errors(transient_errors)
+                .build(),
+        );
     S3Plugin {
-        express_credentials_provider: None,
-        default_identity_resolver: SharedIdentityResolver::new(
-            express::DefaultS3ExpressIdentityProvider::new(),
-        ),
-        env_disabled: std::sync::OnceLock::new(),
+        config: OnceLock::new(),
+        runtime_components: components.merge_from(&express::runtime_components()),
     }
 }
 
@@ -74,16 +86,13 @@ pub fn plugin() -> S3Plugin {
 /// replace that credentials provider.
 #[derive(Clone, Debug)]
 pub struct S3Plugin {
-    pub(super) express_credentials_provider: Option<SharedCredentialsProvider>,
-    pub(super) default_identity_resolver: SharedIdentityResolver,
-    pub(super) env_disabled: std::sync::OnceLock<Option<bool>>,
+    // The first `config()` call builds the layer and reads
+    // `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`. `DynamicClientBuilder::build()` makes that call.
+    config: OnceLock<FrozenLayer>,
+    runtime_components: RuntimeComponentsBuilder,
 }
 
 impl S3Plugin {
-    pub(super) fn env_disabled(&self) -> Option<bool> {
-        *self.env_disabled.get_or_init(express::env_disabled)
-    }
-
     /// Sets the credentials provider for S3 Express One Zone.
     ///
     /// By default, the plugin gets session credentials from S3 `CreateSession`.
@@ -91,10 +100,23 @@ impl S3Plugin {
         mut self,
         credentials_provider: impl ProvideCredentials + 'static,
     ) -> Self {
-        self.express_credentials_provider =
-            Some(SharedCredentialsProvider::new(credentials_provider));
+        self.runtime_components.set_identity_resolver(
+            express::SCHEME_ID,
+            SharedCredentialsProvider::new(credentials_provider),
+        );
         self
     }
+}
+
+// Returns the plugin's config layer. `env_disabled` is the `DisableS3ExpressSessionAuth` value
+// from the environment.
+fn layer(env_disabled: Option<bool>) -> FrozenLayer {
+    let mut layer = Layer::new("S3Customization");
+    layer.store_append(ClaimedCustomization::new(S3));
+    layer.store_append(SharedModelTransformer::new(S3ModelTransformer));
+    layer.store_append(SharedResponseInterpreter::new(S3ErrorRules));
+    express::config(env_disabled, &mut layer);
+    layer.freeze()
 }
 
 impl RuntimePlugin for S3Plugin {
@@ -105,34 +127,18 @@ impl RuntimePlugin for S3Plugin {
     }
 
     fn config(&self) -> Option<FrozenLayer> {
-        let mut layer = Layer::new("S3Customization");
-        layer.store_append(ClaimedCustomization::new(S3));
-        layer.store_append(SharedModelTransformer::new(S3ModelTransformer));
-        layer.store_append(SharedResponseInterpreter::new(S3ErrorRules));
-        express::config(self, &mut layer);
-        Some(layer.freeze())
+        Some(
+            self.config
+                .get_or_init(|| layer(express::env_disabled()))
+                .clone(),
+        )
     }
 
     fn runtime_components(
         &self,
-        current: &RuntimeComponentsBuilder,
+        _current: &RuntimeComponentsBuilder,
     ) -> Cow<'_, RuntimeComponentsBuilder> {
-        let mut transient_errors = TRANSIENT_ERRORS.to_vec();
-        transient_errors.push("InternalError");
-        let components = RuntimeComponentsBuilder::new("S3Customization")
-            // S3 signs the path as sent. It skips path normalization and the second URI encoding.
-            .with_interceptor(SharedInterceptor::permanent(SigningOptionsInterceptor {
-                content_sha256_header: true,
-                double_uri_encode: false,
-                normalize_uri_path: false,
-            }))
-            .with_interceptor(SharedInterceptor::permanent(ExpiresInterceptor))
-            .with_retry_classifier(
-                AwsErrorCodeClassifier::<DynamicOperationError>::builder()
-                    .transient_errors(transient_errors)
-                    .build(),
-            );
-        Cow::Owned(components.merge_from(&express::runtime_components(self, current)))
+        Cow::Borrowed(&self.runtime_components)
     }
 }
 
@@ -166,15 +172,17 @@ impl Intercept for ExpiresInterceptor {
 
 #[cfg(test)]
 mod tests {
-    use super::{express, S3Plugin};
+    use super::S3Plugin;
     use aws_credential_types::Credentials;
     use aws_smithy_dynamic_client::config::{
         BehaviorVersion, Config, EndpointParam, EndpointParams, Region,
     };
     use aws_smithy_dynamic_client::DynamicClient;
     use aws_smithy_http_client::test_util::infallible_client_fn;
-    use aws_smithy_runtime_api::client::identity::SharedIdentityResolver;
+    use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
+    use aws_smithy_runtime_api::client::runtime_plugin::RuntimePlugin;
     use aws_smithy_types::body::SdkBody;
+    use std::borrow::Cow;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -187,13 +195,9 @@ mod tests {
     const DISABLE: EndpointParam<bool> = EndpointParam::from_static("DisableS3ExpressSessionAuth");
 
     fn plugin_with_env(disabled: bool) -> S3Plugin {
-        S3Plugin {
-            express_credentials_provider: None,
-            default_identity_resolver: SharedIdentityResolver::new(
-                express::DefaultS3ExpressIdentityProvider::new(),
-            ),
-            env_disabled: std::sync::OnceLock::from(Some(disabled)),
-        }
+        let plugin = super::plugin();
+        plugin.config.set(super::layer(Some(disabled))).unwrap();
+        plugin
     }
 
     fn client(
@@ -230,6 +234,28 @@ mod tests {
             ]
             .into(),
         )
+    }
+
+    #[test]
+    fn the_plugin_builds_its_layer_and_components_once() {
+        let current = RuntimeComponentsBuilder::new("test");
+        for (name, plugin) in [
+            ("plugin()", super::plugin()),
+            (
+                "an express credentials provider",
+                super::plugin().express_credentials_provider(Credentials::for_tests()),
+            ),
+        ] {
+            let (first, second) = (plugin.config().unwrap(), plugin.config().unwrap());
+            assert!(
+                std::ptr::eq(&*first, &*second),
+                "{name}: two config() calls return one layer"
+            );
+            assert!(
+                matches!(plugin.runtime_components(&current), Cow::Borrowed(_)),
+                "{name}: runtime_components() borrows the stored components"
+            );
+        }
     }
 
     #[tokio::test]

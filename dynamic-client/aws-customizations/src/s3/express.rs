@@ -6,7 +6,6 @@
 // S3 Express One Zone: the `sigv4-s3express` auth scheme, session credentials from
 // `CreateSession`, and the `x-amz-s3session-token` header.
 
-use super::S3Plugin;
 use aws_credential_types::credential_feature::AwsCredentialFeature;
 use aws_credential_types::Credentials;
 use aws_runtime::auth::sigv4::{SigV4Signer, SCHEME_ID as SIGV4_SCHEME_ID};
@@ -51,6 +50,9 @@ const DEFAULT_BUFFER_TIME: Duration = Duration::from_secs(10);
 // Returns the `DisableS3ExpressSessionAuth` value from the environment, or `None` when the
 // variable is unset or has a value other than `true` or `false`.
 pub(super) fn env_disabled() -> Option<bool> {
+    // TODO(dynamic-client): Remove this read of the environment. The environment variable must be
+    // read by the time the `SdkConfig` is created. The dynamic client must not look up values from
+    // the environment or any other external source.
     let value = std::env::var(ENV_DISABLE_S3_EXPRESS_SESSION_AUTH).ok()?;
     let parsed = parse_env_value(&value);
     if parsed.is_none() {
@@ -74,9 +76,10 @@ fn parse_env_value(value: &str) -> Option<bool> {
     }
 }
 
-// Adds the S3 Express settings of `plugin` to its config layer.
-pub(super) fn config(plugin: &S3Plugin, layer: &mut aws_smithy_types::config_bag::Layer) {
-    if let Some(disabled) = plugin.env_disabled() {
+// Adds the S3 Express settings to the plugin's config layer. `env_disabled` is the
+// `DisableS3ExpressSessionAuth` value from the environment.
+pub(super) fn config(env_disabled: Option<bool>, layer: &mut aws_smithy_types::config_bag::Layer) {
+    if let Some(disabled) = env_disabled {
         layer.store_append(EndpointParams::new().set(&DISABLE_S3_EXPRESS_SESSION_AUTH, disabled));
     }
     layer.store_put(SigV4SessionTokenNameOverride::new(
@@ -98,18 +101,12 @@ pub(super) fn config(plugin: &S3Plugin, layer: &mut aws_smithy_types::config_bag
     ));
 }
 
-// Adds the S3 Express auth scheme and its identity resolver.
-pub(super) fn runtime_components(
-    plugin: &S3Plugin,
-    _current: &RuntimeComponentsBuilder,
-) -> RuntimeComponentsBuilder {
+// Returns the S3 Express auth scheme and its default identity resolver. The resolver gets
+// session credentials from `CreateSession`.
+pub(super) fn runtime_components() -> RuntimeComponentsBuilder {
     let mut components = RuntimeComponentsBuilder::new("S3ExpressRuntimePlugin")
         .with_auth_scheme(S3ExpressAuthScheme::new());
-    let resolver = match &plugin.express_credentials_provider {
-        Some(provider) => SharedIdentityResolver::new(provider.clone()),
-        None => plugin.default_identity_resolver.clone(),
-    };
-    components.set_identity_resolver(SCHEME_ID, resolver);
+    components.set_identity_resolver(SCHEME_ID, DefaultS3ExpressIdentityProvider::new());
     components
 }
 
@@ -157,12 +154,12 @@ impl AuthScheme for S3ExpressAuthScheme {
 // The identity provider that gets session credentials from `CreateSession`, and caches them per
 // base credentials and bucket.
 #[derive(Debug)]
-pub(super) struct DefaultS3ExpressIdentityProvider {
+struct DefaultS3ExpressIdentityProvider {
     cache: S3ExpressIdentityCache,
 }
 
 impl DefaultS3ExpressIdentityProvider {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self {
             cache: S3ExpressIdentityCache::new(DEFAULT_MAX_CACHE_CAPACITY, DEFAULT_BUFFER_TIME),
         }
