@@ -1532,6 +1532,96 @@ mod test {
         }
     }
 
+    /// Hands a duplex stream to the client as a connection that negotiated HTTP/2.
+    #[derive(Clone)]
+    struct NegotiatedH2(Arc<Mutex<hyper_util::rt::TokioIo<tokio::io::DuplexStream>>>);
+
+    impl Connection for NegotiatedH2 {
+        fn connected(&self) -> Connected {
+            Connected::new().negotiated_h2()
+        }
+    }
+
+    impl Read for NegotiatedH2 {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: ReadBufCursor<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_read(cx, buf)
+        }
+    }
+
+    impl Write for NegotiatedH2 {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<Result<usize, Error>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, buf)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_shutdown(cx)
+        }
+    }
+
+    /// Hyper never reports `100 Continue` over HTTP/2, so the body must not wait for it.
+    #[tokio::test]
+    async fn expect_continue_body_is_sent_at_once_over_negotiated_http2() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::body::Bytes;
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let received = Arc::new(Mutex::new(None));
+        let sink = received.clone();
+        tokio::spawn(
+            hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(
+                TokioIo::new(server_io),
+                hyper::service::service_fn(
+                    move |request: http_1x::Request<hyper::body::Incoming>| {
+                        let sink = sink.clone();
+                        async move {
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            *sink.lock().unwrap() = Some(body);
+                            Ok::<_, std::convert::Infallible>(http_1x::Response::new(Full::new(
+                                Bytes::new(),
+                            )))
+                        }
+                    },
+                ),
+            ),
+        );
+        let connector = TestConnection {
+            inner: NegotiatedH2(Arc::new(Mutex::new(TokioIo::new(client_io)))),
+        };
+        let adapter = Connector::builder()
+            .sleep_impl(SharedAsyncSleep::new(TokioSleep::new()))
+            .expect_continue_timeout(Duration::from_secs(60))
+            .wrap_connector(connector)
+            .adapter;
+        let mut request = HttpRequest::new(SdkBody::from("held body"));
+        request.set_method("PUT").unwrap();
+        request.set_uri("http://example.com/").unwrap();
+        request.headers_mut().insert("content-length", "9");
+        request.headers_mut().insert("expect", "100-continue");
+
+        let response = tokio::time::timeout(Duration::from_secs(10), adapter.call(request))
+            .await
+            .expect("the body waited for `100 Continue`")
+            .expect("the request succeeds");
+        assert_eq!(200, response.status().as_u16());
+        assert_eq!(
+            Some(Bytes::from_static(b"held body")),
+            received.lock().unwrap().take()
+        );
+    }
+
     #[tokio::test]
     async fn http_connect_timeout_works() {
         let tcp_connector = NeverConnects::default();

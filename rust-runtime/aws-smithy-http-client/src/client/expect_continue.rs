@@ -287,33 +287,6 @@ mod test {
         assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(1));
     }
 
-    /// Over a connection that negotiated HTTP/2 the held body is released at once, since
-    /// Hyper never reports `100 Continue` there; over HTTP/1 it stays held.
-    #[tokio::test]
-    async fn body_waits_only_on_http1_connections() {
-        use http_body_util::BodyExt;
-        let sleep = SharedAsyncSleep::new(TokioSleep::new());
-        for (negotiated_http2, released) in [(true, true), (false, false)] {
-            let mut request = request(Some("100-continue"), b"body", Version::HTTP_11);
-            let is_http2: IsHttp2 = Arc::new(move || negotiated_http2);
-            let gate = hold_body(
-                &mut request,
-                Duration::from_secs(60),
-                Some(&sleep),
-                Some(is_http2),
-            );
-            assert!(gate.is_some());
-            let body =
-                tokio::time::timeout(Duration::from_millis(100), request.into_body().collect())
-                    .await;
-            assert_eq!(
-                body.ok().map(|body| body.unwrap().to_bytes()),
-                released.then(|| Bytes::from_static(b"body")),
-                "negotiated HTTP/2: {negotiated_http2}"
-            );
-        }
-    }
-
     /// A body yielding fixed frames, with an exact size.
     struct Frames(Vec<&'static [u8]>);
 
@@ -346,6 +319,44 @@ mod test {
             frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)) => frame,
         };
         frame.map(|frame| frame.expect("no error").into_data().ok().unwrap())
+    }
+
+    /// Over a connection that negotiated HTTP/2 the held body is released at once, since
+    /// Hyper never reports `100 Continue` there, and a final response arriving mid-body does
+    /// not hold the rest back; over HTTP/1 it stays held.
+    #[tokio::test]
+    async fn body_waits_only_on_http1_connections() {
+        let sleep = SharedAsyncSleep::new(TokioSleep::new());
+        for (negotiated_http2, released) in [(true, true), (false, false)] {
+            let mut request = request(Some("100-continue"), b"", Version::HTTP_11);
+            *request.body_mut() = SdkBody::from_body_1_x(Frames(vec![b"ab", b"cd"]));
+            let is_http2: IsHttp2 = Arc::new(move || negotiated_http2);
+            let gate = hold_body(
+                &mut request,
+                Duration::from_secs(60),
+                Some(&sleep),
+                Some(is_http2),
+            );
+            let mut body = request.into_body();
+            // Checked first so that the deadline's own wake-up cannot re-poll a stalled body.
+            let first = tokio::select! {
+                biased;
+                _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+                frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)) => frame,
+            };
+            assert_eq!(
+                first.map(|frame| frame.unwrap().into_data().ok().unwrap()),
+                released.then(|| Bytes::from_static(b"ab")),
+                "negotiated HTTP/2: {negotiated_http2}"
+            );
+            if released {
+                let _response = on_response(gate, Response::new(SdkBody::empty()));
+                assert_eq!(
+                    next_frame(&mut body).await.as_deref(),
+                    Some(b"cd".as_slice())
+                );
+            }
+        }
     }
 
     /// Once `100 Continue` or the wait released the body, a final response and its drop
