@@ -39,6 +39,25 @@ pub(crate) fn is_requested<B>(request: &Request<B>) -> bool {
 /// Returns whether the request was sent over a connection that negotiated HTTP/2.
 pub(crate) type IsHttp2 = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Request extension the connection pool sets when it dispatches the request over HTTP/2.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DispatchedOverHttp2(pub(crate) Arc<std::sync::atomic::AtomicBool>);
+
+impl DispatchedOverHttp2 {
+    /// Records the protocol the request is about to be dispatched on.
+    pub(crate) fn record(request: &Request<SdkBody>, http2: bool) {
+        if let Some(flag) = request.extensions().get::<Self>() {
+            flag.0.store(http2, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Returns an [`IsHttp2`] check reading this flag.
+    pub(crate) fn is_http2(&self) -> IsHttp2 {
+        let flag = self.0.clone();
+        Arc::new(move || flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
 /// Holds the body of a request carrying `Expect: 100-continue`.
 ///
 /// Returns `None`, sending the body without waiting, when the request does not
@@ -123,9 +142,9 @@ impl Gate {
         if !from(&state) {
             return false;
         }
-        if let State::Waiting(Some(waker)) | State::Responded(Some(waker)) =
-            std::mem::replace(&mut *state, next)
-        {
+        let previous = std::mem::replace(&mut *state, next);
+        drop(state);
+        if let State::Waiting(Some(waker)) | State::Responded(Some(waker)) = previous {
             waker.wake();
         }
         true

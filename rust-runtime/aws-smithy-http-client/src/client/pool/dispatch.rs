@@ -279,12 +279,14 @@ async fn acquire_and_dispatch(
     loop {
         match acquire_for_dispatch(&context, requirement).await? {
             DispatchTarget::H1(selection) => {
+                crate::client::expect_continue::DispatchedOverHttp2::record(&request, false);
                 match h1::dispatch(&context, request, selection).await? {
                     H1DispatchOutcome::Response(response) => return Ok(response),
                     H1DispatchOutcome::NotAccepted(returned) => request = returned,
                 }
             }
             DispatchTarget::H2(activation) => {
+                crate::client::expect_continue::DispatchedOverHttp2::record(&request, true);
                 match h2::dispatch(&context, request, activation).await? {
                     H2DispatchOutcome::Response(response) => return Ok(response),
                     H2DispatchOutcome::NotAccepted(unaccepted) => {
@@ -550,7 +552,6 @@ fn protocol_requirement(request: &Request<SdkBody>) -> ProtocolRequirement {
     } else if request.version() == Version::HTTP_10
         || request.method() == Method::CONNECT
         || has_upgrade_semantics(request)
-        || crate::client::expect_continue::is_requested(request)
     {
         ProtocolRequirement::H1Required
     } else {
@@ -664,15 +665,6 @@ mod tests {
         assert_eq!(
             ProtocolRequirement::H1Required,
             protocol_requirement(&upgrade)
-        );
-
-        let mut expect_continue = request(Method::PUT, Version::HTTP_11);
-        expect_continue
-            .headers_mut()
-            .insert(header::EXPECT, "100-continue".parse().unwrap());
-        assert_eq!(
-            ProtocolRequirement::H1Required,
-            protocol_requirement(&expect_continue)
         );
     }
 

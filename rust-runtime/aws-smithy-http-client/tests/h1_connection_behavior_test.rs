@@ -2496,7 +2496,11 @@ mod expect_continue {
         )
         .await;
         assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
-        assert_elapsed!(start, wait, Duration::from_millis(200));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= wait && elapsed < 3 * wait,
+            "body should be sent once the {wait:?} wait passes, took {elapsed:?}"
+        );
 
         shutdown_harness(harness, connector, client)
             .await

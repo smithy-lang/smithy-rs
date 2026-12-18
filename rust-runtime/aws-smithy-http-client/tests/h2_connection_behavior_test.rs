@@ -1933,6 +1933,7 @@ mod request_body_polling {
 mod expect_continue {
     use super::*;
     use aws_smithy_types::body::SdkBody;
+    use std::time::Duration;
 
     const BODY: &str = "held request body";
 
@@ -1947,32 +1948,44 @@ mod expect_continue {
         request
     }
 
-    /// The connection pool dispatches `Expect: 100-continue` requests over HTTP/1 only, so a
-    /// request to an HTTP/2-only origin fails instead of sending its body unconfirmed.
-    #[tokio::test]
-    async fn test_expect_continue_fails_against_http2_only_origin_with_partitioned_connection_pool()
-    {
-        let never = ManualGate::new();
+    /// Hyper reports `100 Continue` only over HTTP/1, so a request to an HTTP/2 origin sends
+    /// its body without waiting and gets the response.
+    async fn expect_continue_over_http2_is_sent_without_waiting(backend: &dyn HttpsClientBackend) {
         let server = H2TestServer::builder()
             .connections(H2ConnectionPlan::queue([H2ConnectionScript::new()
-                .allow_handshake_abandonment()
-                .fallback(H2StreamScript::respond_after(
-                    H2Response::ok("hello"),
-                    never.waiter(),
-                ))]))
+                .fallback(H2StreamScript::respond(H2Response::ok("hello")))]))
             .start()
             .await
             .expect("H2 server should start");
-        let client = h2_client(&PartitionedConnectionPool);
+        let client = backend.build_https(
+            BackendConfig {
+                // Far beyond the request deadline, so a held body would fail the request.
+                expect_continue_timeout: Some(Duration::from_secs(60)),
+                ..Default::default()
+            },
+            rustls_aws_lc(),
+            test_tls::SERVER_IDENTITY.client_context(),
+        );
         let connector = test_client::connector(&client);
 
-        test_client::send_request(&connector, expect_continue_request(server.url("/")))
-            .await
-            .expect_err("the request should fail rather than send its body unconfirmed");
-        never.release();
+        let (status, body) =
+            test_client::send_and_collect(&connector, expect_continue_request(server.url("/")))
+                .await;
+        assert_eq!((status, body.as_slice()), (200, b"hello".as_slice()));
 
         drop(connector);
         drop(client);
         server.shutdown().await.expect("clean H2 server shutdown");
+    }
+
+    #[tokio::test]
+    async fn test_expect_continue_over_http2_is_sent_without_waiting_with_hyper_util_legacy_pool() {
+        expect_continue_over_http2_is_sent_without_waiting(&HyperUtilLegacyPool).await;
+    }
+
+    #[tokio::test]
+    async fn test_expect_continue_over_http2_is_sent_without_waiting_with_partitioned_connection_pool(
+    ) {
+        expect_continue_over_http2_is_sent_without_waiting(&PartitionedConnectionPool).await;
     }
 }
