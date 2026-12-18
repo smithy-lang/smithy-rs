@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use http::header::{AUTHORIZATION, TRANSFER_ENCODING, USER_AGENT};
+use http::header::{AUTHORIZATION, EXPECT, TRANSFER_ENCODING, USER_AGENT};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -128,6 +128,8 @@ impl Default for SigningSettings {
                 Cow::Borrowed(HEADER_NAME_X_RAY_TRACE_ID),
                 // Hop by hop header, can be erased by Cloudfront
                 Cow::Borrowed(TRANSFER_ENCODING.as_str()),
+                // Answered or removed by proxies and some servers (`100-continue`)
+                Cow::Borrowed(EXPECT.as_str()),
             ]
             .to_vec(),
         );
