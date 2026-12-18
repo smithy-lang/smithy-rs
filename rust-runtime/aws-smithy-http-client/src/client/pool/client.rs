@@ -223,12 +223,13 @@ async fn send_pool_request(
     let mut request = request
         .try_into_http1x()
         .map_err(|error| ConnectorError::user(error.into()))?;
+    // The pool routes these requests to HTTP/1 (`protocol_requirement`), so no HTTP/2 check.
     let gate = expect_continue::hold_body(
         &mut request,
         pool.inner.config.expect_continue_timeout,
         sleep.as_ref(),
-    )
-    .map_err(ConnectorError::user)?;
+        None,
+    );
     let options = super::dispatch::RequestOptions::new(
         connect_timeout
             .zip(sleep.clone())

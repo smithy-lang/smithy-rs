@@ -344,7 +344,8 @@ impl<Any> ConnectorBuilder<Any> {
     /// before it sends the body anyway. Defaults to one second.
     ///
     /// The request body is held until the server sends `100 Continue`. If a final response
-    /// arrives first, the body is never sent and the connection is closed.
+    /// arrives first, the body is never sent and the connection is closed. Over HTTP/2 the
+    /// body is sent without waiting.
     pub fn expect_continue_timeout(mut self, timeout: Duration) -> Self {
         self.expect_continue_timeout = Some(timeout);
         self
@@ -677,16 +678,20 @@ where
         };
 
         self.add_proxy_auth_header(&mut request);
-        let gate = match expect_continue::hold_body(
+        let capture_connection = capture_connection(&mut request);
+        let negotiated = capture_connection.clone();
+        let gate = expect_continue::hold_body(
             &mut request,
             self.expect_continue_timeout,
             self.sleep_impl.as_ref(),
-        ) {
-            Ok(gate) => gate,
-            Err(err) => return HttpConnectorFuture::ready(Err(ConnectorError::user(err))),
-        };
+            Some(std::sync::Arc::new(move || {
+                negotiated
+                    .connection_metadata()
+                    .as_ref()
+                    .is_some_and(|connected| connected.is_negotiated_h2())
+            })),
+        );
 
-        let capture_connection = capture_connection(&mut request);
         if let Some(capture_smithy_connection) =
             request.extensions().get::<CaptureSmithyConnection>()
         {
@@ -1112,7 +1117,9 @@ impl<Any> Builder<Any> {
     /// before it sends the body anyway. Defaults to one second.
     ///
     /// The request body is held until the server sends `100 Continue`. If a final response
-    /// arrives first, the body is never sent and the connection is closed.
+    /// arrives first, the body is never sent and the connection is closed. Over HTTP/2 the
+    /// body is sent without waiting. Not applied by `build_with_connector_fn`, whose function
+    /// builds its own connector.
     ///
     /// # Examples
     ///

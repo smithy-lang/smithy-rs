@@ -10,7 +10,8 @@
 //! sent: once that response's body is dropped, the held body fails,
 //! which makes Hyper close the connection instead of reusing it. If neither
 //! arrives within the wait, the body is sent anyway, as RFC 9110 section 10.1.1
-//! allows. Hyper reports interim responses only for HTTP/1.
+//! allows. Hyper reports interim responses only for HTTP/1, so over HTTP/2 the
+//! body is sent without waiting.
 
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep, Sleep};
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -35,21 +36,33 @@ pub(crate) fn is_requested<B>(request: &Request<B>) -> bool {
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"))
 }
 
+/// Returns whether the request was sent over a connection that negotiated HTTP/2.
+pub(crate) type IsHttp2 = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Holds the body of a request carrying `Expect: 100-continue`.
 ///
-/// Returns `None` when the request does not carry the header or has no body.
+/// Returns `None`, sending the body without waiting, when the request does not
+/// carry the header, has no body, is HTTP/2, or there is no sleep implementation.
+/// `is_http2` is checked when the body is first polled, after the connection is chosen.
 pub(crate) fn hold_body(
     request: &mut Request<SdkBody>,
     timeout: Duration,
     sleep: Option<&SharedAsyncSleep>,
-) -> Result<Option<Gate>, BoxError> {
+    is_http2: Option<IsHttp2>,
+) -> Option<Gate> {
     if !is_requested(request) || request.body().is_end_stream() {
-        return Ok(None);
+        return None;
     }
     if request.version() == Version::HTTP_2 {
-        return Err("`Expect: 100-continue` is only supported over HTTP/1.1".into());
+        tracing::debug!("`Expect: 100-continue` is not honored over HTTP/2; sending the body");
+        return None;
     }
-    let sleep = sleep.ok_or("`Expect: 100-continue` requires an async sleep implementation")?;
+    let Some(sleep) = sleep else {
+        tracing::debug!(
+            "no async sleep implementation to wait for `100 Continue`; sending the body"
+        );
+        return None;
+    };
     let gate = Gate(Arc::new(Mutex::new(State::Waiting(None))));
     let callback = gate.clone();
     hyper::ext::on_informational(request, move |response| {
@@ -64,8 +77,9 @@ pub(crate) fn hold_body(
         timeout,
         sleep: sleep.clone(),
         timer: None,
+        is_http2,
     });
-    Ok(Some(gate))
+    Some(gate)
 }
 
 /// Records that a final response arrived for a request returned by [`hold_body`].
@@ -125,6 +139,7 @@ struct HeldBody {
     sleep: SharedAsyncSleep,
     /// Started when Hyper first asks for body data, after the request head is written.
     timer: Option<Sleep>,
+    is_http2: Option<IsHttp2>,
 }
 
 impl Body for HeldBody {
@@ -148,6 +163,12 @@ impl Body for HeldBody {
             State::Responded(waker) => {
                 *waker = Some(cx.waker().clone());
                 Poll::Pending
+            }
+            State::Waiting(_) if this.is_http2.as_ref().is_some_and(|is_http2| is_http2()) => {
+                tracing::debug!("connection negotiated HTTP/2; sending the body without waiting");
+                *state = State::Continue;
+                drop(state);
+                Pin::new(&mut this.inner).poll_frame(cx)
             }
             State::Waiting(waker) => {
                 let timer = this
@@ -224,32 +245,53 @@ mod test {
     fn only_http1_requests_with_the_header_and_a_body_are_held() {
         let sleep = SharedAsyncSleep::new(TokioSleep::new());
         let held = |mut request: Request<SdkBody>, sleep: Option<&SharedAsyncSleep>| {
-            hold_body(&mut request, DEFAULT_TIMEOUT, sleep).map(|gate| gate.is_some())
+            hold_body(&mut request, DEFAULT_TIMEOUT, sleep, None).is_some()
         };
         let cases = [
             (
                 request(Some("100-Continue"), b"body", Version::HTTP_11),
-                Some(true),
+                true,
             ),
-            (request(None, b"body", Version::HTTP_11), Some(false)),
-            (
-                request(Some("other"), b"body", Version::HTTP_11),
-                Some(false),
-            ),
-            (
-                request(Some("100-continue"), b"", Version::HTTP_11),
-                Some(false),
-            ),
+            (request(None, b"body", Version::HTTP_11), false),
+            (request(Some("other"), b"body", Version::HTTP_11), false),
+            (request(Some("100-continue"), b"", Version::HTTP_11), false),
             (
                 request(Some("100-continue"), b"body", Version::HTTP_2),
-                None,
+                false,
             ),
         ];
         for (index, (request, expected)) in cases.into_iter().enumerate() {
-            assert_eq!(held(request, Some(&sleep)).ok(), expected, "case {index}");
+            assert_eq!(held(request, Some(&sleep)), expected, "case {index}");
         }
         let request = request(Some("100-continue"), b"body", Version::HTTP_11);
-        assert!(held(request, None).is_err(), "no sleep implementation");
+        assert!(!held(request, None), "no sleep implementation");
         assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(1));
+    }
+
+    /// Over a connection that negotiated HTTP/2 the held body is released at once, since
+    /// Hyper never reports `100 Continue` there; over HTTP/1 it stays held.
+    #[tokio::test]
+    async fn body_waits_only_on_http1_connections() {
+        use http_body_util::BodyExt;
+        let sleep = SharedAsyncSleep::new(TokioSleep::new());
+        for (negotiated_http2, released) in [(true, true), (false, false)] {
+            let mut request = request(Some("100-continue"), b"body", Version::HTTP_11);
+            let is_http2: IsHttp2 = Arc::new(move || negotiated_http2);
+            let gate = hold_body(
+                &mut request,
+                Duration::from_secs(60),
+                Some(&sleep),
+                Some(is_http2),
+            );
+            assert!(gate.is_some());
+            let body =
+                tokio::time::timeout(Duration::from_millis(100), request.into_body().collect())
+                    .await;
+            assert_eq!(
+                body.ok().map(|body| body.unwrap().to_bytes()),
+                released.then(|| Bytes::from_static(b"body")),
+                "negotiated HTTP/2: {negotiated_http2}"
+            );
+        }
     }
 }
