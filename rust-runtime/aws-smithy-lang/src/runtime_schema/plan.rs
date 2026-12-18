@@ -15,6 +15,7 @@
 
 use super::facts::{OperationFacts, TraitFacts};
 use super::owner::{SchemaHandle, SchemaSlot, SliceHandle};
+use super::retention::TraitPolicy;
 use super::SchemaBuildError;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticSet};
 use crate::model::ModelData;
@@ -66,6 +67,8 @@ pub(super) struct Options {
     pub(super) max_plan_entries: u32,
     /// When to build schemas.
     pub(super) materialization: super::Materialization,
+    /// Which traits without a dedicated `Schema` field the schemas keep.
+    pub(super) traits: TraitPolicy,
 }
 
 /// What a set contains. Borrows nothing; refers to model shapes by position.
@@ -85,6 +88,8 @@ pub(super) struct Plan {
     /// Selected operations in selection order: model order, or sorted by shape ID for a
     /// service.
     pub(super) operations: IndexMap<ShapeId, OperationPlan>,
+    /// Which traits without a dedicated `Schema` field the schemas keep.
+    pub(super) traits: TraitPolicy,
 }
 
 /// A selected data shape: where it is in the model, which [`Plan::members`] are its members,
@@ -747,6 +752,7 @@ pub(super) fn plan<'m>(
         root_index: by_position.into(),
         members: members.into(),
         operations,
+        traits: options.traits.clone(),
     };
     Ok((plan, prepared))
 }

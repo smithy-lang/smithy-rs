@@ -21,13 +21,14 @@
 
 use super::owner::tests::{count_allocations, with_panic_after, Sentinel};
 use super::plan::Slot;
-use super::{Materialization, RuntimeSchemaSet, SchemaBuildError};
+use super::{Materialization, RuntimeSchemaSet, SchemaBuildError, TraitRetention};
 use crate::diagnostic::DiagnosticCode;
 use crate::{Model, ShapeId};
 use aws_smithy_schema::extension::SchemaExtensionKey;
 use aws_smithy_schema::traits::TimestampFormat;
 use aws_smithy_schema::ShapeId as SchemaShapeId;
 use aws_smithy_schema::{PayloadHint, Schema, ShapeType};
+use aws_smithy_types::Document;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn id(value: &str) -> ShapeId {
@@ -68,8 +69,39 @@ fn build_in(model: &Model, materialization: Materialization) -> RuntimeSchemaSet
 /// it matches the eager set: operations first (their closures and input overlays), then every
 /// selected root, so both lazy paths that decode traits again are covered.
 fn assert_modes_agree(model: &Model) {
-    let eager = build(model);
-    let lazy = build_in(model, Materialization::Lazy);
+    assert_modes_agree_retaining(model, TraitRetention::SchemaDefaults);
+}
+
+/// An all-shapes set of `model`, built with `materialization` and `retention`.
+fn build_retaining(
+    model: &Model,
+    materialization: Materialization,
+    retention: TraitRetention,
+) -> RuntimeSchemaSet {
+    RuntimeSchemaSet::builder(model)
+        .materialization(materialization)
+        .trait_retention(retention)
+        .build()
+        .unwrap_or_else(|err| panic!("{err}"))
+}
+
+/// [`assert_modes_agree`] for sets built with `retention`.
+fn assert_modes_agree_retaining(model: &Model, retention: TraitRetention) {
+    assert_modes_agree_configured(model, |builder| builder.trait_retention(retention));
+}
+
+/// [`assert_modes_agree`] for all-shapes sets that `configure` sets up.
+fn assert_modes_agree_configured<'m>(
+    model: &'m Model,
+    configure: impl Fn(super::RuntimeSchemaSetBuilder<'m>) -> super::RuntimeSchemaSetBuilder<'m>,
+) {
+    let build = |materialization| {
+        configure(RuntimeSchemaSet::builder(model).materialization(materialization))
+            .build()
+            .unwrap_or_else(|err| panic!("{err}"))
+    };
+    let eager = build(Materialization::Eager);
+    let lazy = build(Materialization::Lazy);
     let operations: Vec<ShapeId> = lazy.operation_ids().cloned().collect();
     for operation in &operations {
         lazy.operation(operation).unwrap();
@@ -458,8 +490,20 @@ fn member_traits_and_target_propagation() {
         let input = set.operation(&id("ex#Op")).unwrap().input();
         assert!(std::ptr::eq(input.members(), s.members()));
 
-        // Like generated code, a scalar root carries no traits.
-        assert!(schema(&set, "ex#Time").timestamp_format().is_none());
+        // Other roots carry their own traits too.
+        assert_eq!(
+            schema(&set, "ex#Time")
+                .timestamp_format()
+                .map(|f| f.format()),
+            Some(TimestampFormat::EpochSeconds)
+        );
+        assert_eq!(
+            schema(&set, "ex#Json").media_type().unwrap().value(),
+            "application/json"
+        );
+        assert!(schema(&set, "ex#Stream").streaming());
+        assert!(schema(&set, "ex#Secret").sensitive().is_some());
+        assert!(schema(&set, "ex#Secret").traits().is_none());
     }
     assert_modes_agree(&model);
 }
@@ -506,6 +550,425 @@ fn structure_roots_carry_traits() {
         );
     }
     assert_modes_agree(&model);
+}
+
+/// Traits with and without dedicated fields on every kind of schema, for retention tests.
+const RETAINED: &str = r#"
+    "ex#Busy": {"type": "structure", "members": {
+        "message": {"target": "ex#String", "traits": {
+            "smithy.api#required": {},
+            "smithy.api#default": "",
+            "smithy.api#jsonName": "Message",
+            "smithy.api#documentation": "Why."
+        }},
+        "count": {"target": "ex#Count", "traits": {
+            "smithy.api#default": 0,
+            "smithy.api#addedDefault": {},
+            "smithy.api#clientOptional": {},
+            "smithy.rules#contextParam": {"name": "Count"}
+        }},
+        "names": {"target": "ex#Names"}
+    }, "traits": {
+        "smithy.api#error": "server",
+        "smithy.api#retryable": {"throttling": true},
+        "aws.protocols#awsQueryError": {"code": "Busy", "httpResponseCode": 503},
+        "smithy.api#xmlName": "BusyError",
+        "smithy.api#documentation": "Try again.",
+        "com.acme#owner": "team"
+    }},
+    "ex#Count": {"type": "integer", "traits": {
+        "smithy.api#default": 0,
+        "smithy.api#range": {"min": 0}
+    }},
+    "ex#Names": {"type": "list",
+        "member": {"target": "ex#String", "traits": {"smithy.api#documentation": "A name."}},
+        "traits": {"smithy.api#sparse": {}, "smithy.api#length": {"max": 3}}},
+    "ex#Op": {"type": "operation", "input": {"target": "ex#Input"},
+        "errors": [{"target": "ex#Busy"}]},
+    "ex#Input": {"type": "structure", "members": {}, "traits": {
+        "smithy.api#input": {},
+        "com.acme#owner": "team"
+    }}
+"#;
+
+/// The fallback trait map of `schema`, which must have one.
+fn fallback<'a>(schema: &'a Schema<'_>) -> &'a aws_smithy_schema::TraitMap {
+    schema
+        .traits()
+        .unwrap_or_else(|| panic!("`{}` has no trait map", schema.shape_id().as_str()))
+}
+
+/// A `Document::Object` of `members`.
+fn object(members: &[(&str, Document)]) -> Document {
+    Document::Object(
+        members
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn schema_defaults_keep_core_traits() {
+    let model = model(RETAINED);
+    for materialization in MODES {
+        // Shown if an assertion below fails.
+        eprintln!("materialization: {materialization:?}");
+        let set = build_in(&model, materialization);
+        assert_eq!(set.trait_retention(), TraitRetention::SchemaDefaults);
+
+        let busy = schema(&set, "ex#Busy");
+        let traits = fallback(busy);
+        assert_eq!(traits.len(), 3);
+        assert_eq!(traits.string_fqn("smithy.api#error"), Some("server"));
+        assert_eq!(
+            traits.document_fqn("smithy.api#retryable"),
+            Some(&object(&[("throttling", Document::Bool(true))]))
+        );
+        let query_error = traits.document_fqn("aws.protocols#awsQueryError").unwrap();
+        assert_eq!(
+            query_error.as_object().unwrap()["code"].as_string(),
+            Some("Busy")
+        );
+        // A dedicated trait is a field, not a fallback trait.
+        assert_eq!(busy.xml_name().unwrap().value(), "BusyError");
+        assert!(!traits.contains_fqn("smithy.api#xmlName"));
+
+        let message = fallback(busy.member_schema("message").unwrap());
+        assert_eq!(message.len(), 2);
+        assert!(message.contains_fqn("smithy.api#required"));
+        assert_eq!(
+            message.document_fqn("smithy.api#default"),
+            Some(&Document::String(String::new()))
+        );
+        let count = fallback(busy.member_schema("count").unwrap());
+        assert_eq!(count.len(), 4);
+        assert_eq!(
+            count.document_fqn("smithy.api#default"),
+            Some(&Document::Number(aws_smithy_types::Number::PosInt(0)))
+        );
+        assert!(count.contains_fqn("smithy.api#addedDefault"));
+        assert!(count.contains_fqn("smithy.api#clientOptional"));
+        assert_eq!(
+            count.document_fqn("smithy.rules#contextParam"),
+            Some(&object(&[("name", Document::String("Count".into()))]))
+        );
+
+        // A member keeps only its own traits; its target keeps the target's.
+        let names = busy.member_schema("names").unwrap();
+        assert!(names.traits().is_none());
+        let target = set.member_target(names).unwrap();
+        assert_eq!(fallback(target).len(), 1);
+        assert!(fallback(target).contains_fqn("smithy.api#sparse"));
+        assert!(target.member().unwrap().traits().is_none());
+        assert_eq!(fallback(schema(&set, "ex#Count")).len(), 1);
+
+        // Neither the input nor its operation overlay retains anything by default.
+        assert!(schema(&set, "ex#Input").traits().is_none());
+        let operation = set.operation(&id("ex#Op")).unwrap();
+        assert!(operation.input().traits().is_none());
+        assert!(std::ptr::eq(operation.errors()[0], busy));
+        assert!(schema(&set, "ex#String").traits().is_none());
+    }
+    assert_modes_agree(&model);
+}
+
+#[test]
+fn all_keeps_every_trait_without_a_dedicated_field() {
+    let model = model(RETAINED);
+    for materialization in MODES {
+        // Shown if an assertion below fails.
+        eprintln!("materialization: {materialization:?}");
+        let set = build_retaining(&model, materialization, TraitRetention::All);
+        assert_eq!(set.trait_retention(), TraitRetention::All);
+
+        let busy = schema(&set, "ex#Busy");
+        let traits = fallback(busy);
+        assert_eq!(traits.len(), 5);
+        assert_eq!(
+            traits.string_fqn("smithy.api#documentation"),
+            Some("Try again.")
+        );
+        assert_eq!(traits.string_fqn("com.acme#owner"), Some("team"));
+        assert!(!traits.contains_fqn("smithy.api#xmlName"));
+
+        let message = fallback(busy.member_schema("message").unwrap());
+        assert_eq!(message.len(), 3);
+        assert_eq!(message.string_fqn("smithy.api#documentation"), Some("Why."));
+        assert!(!message.contains_fqn("smithy.api#jsonName"));
+
+        let names = schema(&set, "ex#Names");
+        assert_eq!(fallback(names).len(), 2);
+        assert_eq!(
+            fallback(names).document_fqn("smithy.api#length"),
+            Some(&object(&[(
+                "max",
+                Document::Number(aws_smithy_types::Number::PosInt(3))
+            )]))
+        );
+        let member = fallback(names.member().unwrap());
+        assert_eq!(
+            member.string_fqn("smithy.api#documentation"),
+            Some("A name.")
+        );
+        assert_eq!(fallback(schema(&set, "ex#Count")).len(), 2);
+
+        // An operation's input overlay has the input's traits.
+        let input = fallback(schema(&set, "ex#Input"));
+        let overlay = set.operation(&id("ex#Op")).unwrap().input();
+        for traits in [input, fallback(overlay)] {
+            assert_eq!(traits.len(), 2);
+            assert!(traits.contains_fqn("smithy.api#input"));
+            assert_eq!(traits.string_fqn("com.acme#owner"), Some("team"));
+        }
+        assert!(schema(&set, "ex#String").traits().is_none());
+    }
+    assert_modes_agree_retaining(&model, TraitRetention::All);
+}
+
+#[test]
+fn retain_trait_keeps_more_traits() {
+    let model = model(RETAINED);
+    for materialization in MODES {
+        let set = RuntimeSchemaSet::builder(&model)
+            .retain_trait(&id("com.acme#owner"))
+            .retain_trait(&id("smithy.api#length"))
+            // Dedicated traits stay on their fields.
+            .retain_trait(&id("smithy.api#xmlName"))
+            .materialization(materialization)
+            .build()
+            .unwrap();
+        assert_eq!(set.trait_retention(), TraitRetention::SchemaDefaults);
+        let busy = schema(&set, "ex#Busy");
+        assert_eq!(fallback(busy).len(), 4);
+        assert_eq!(fallback(busy).string_fqn("com.acme#owner"), Some("team"));
+        assert!(!fallback(busy).contains_fqn("smithy.api#xmlName"));
+        assert!(!fallback(busy).contains_fqn("smithy.api#documentation"));
+        assert_eq!(busy.xml_name().unwrap().value(), "BusyError");
+        assert_eq!(fallback(schema(&set, "ex#Names")).len(), 2);
+        let input = set.operation(&id("ex#Op")).unwrap().input();
+        assert_eq!(fallback(input).len(), 1);
+        assert!(fallback(input).contains_fqn("com.acme#owner"));
+
+        // `All` retains everything, so extra IDs change nothing.
+        let all = RuntimeSchemaSet::builder(&model)
+            .retain_trait(&id("com.acme#owner"))
+            .trait_retention(TraitRetention::All)
+            .materialization(materialization)
+            .build()
+            .unwrap();
+        assert_eq!(fallback(schema(&all, "ex#Busy")).len(), 5);
+    }
+}
+
+#[test]
+fn omit_trait_drops_traits() {
+    use super::RuntimeSchemaSetBuilder as Builder;
+    fn all_but_documentation(builder: Builder<'_>) -> Builder<'_> {
+        builder
+            .trait_retention(TraitRetention::All)
+            .omit_trait(&id("smithy.api#documentation"))
+            .omit_trait(&id("smithy.api#input"))
+            // Dedicated traits stay on their fields.
+            .omit_trait(&id("smithy.api#xmlName"))
+    }
+    // An omission wins over the defaults and over `retain_trait`, in either order.
+    fn fewer_defaults(builder: Builder<'_>) -> Builder<'_> {
+        builder
+            .omit_trait(&id("smithy.api#required"))
+            .retain_trait(&id("smithy.api#required"))
+            .retain_trait(&id("com.acme#owner"))
+            .omit_trait(&id("com.acme#owner"))
+    }
+    let model = model(RETAINED);
+    for materialization in MODES {
+        // Shown if an assertion below fails.
+        eprintln!("materialization: {materialization:?}");
+        let build = |configure: fn(Builder<'_>) -> Builder<'_>| {
+            configure(RuntimeSchemaSet::builder(&model).materialization(materialization))
+                .build()
+                .unwrap()
+        };
+
+        let set = build(all_but_documentation);
+        assert_eq!(set.trait_retention(), TraitRetention::All);
+        let busy = schema(&set, "ex#Busy");
+        assert_eq!(fallback(busy).len(), 4);
+        assert_eq!(fallback(busy).string_fqn("com.acme#owner"), Some("team"));
+        assert!(!fallback(busy).contains_fqn("smithy.api#documentation"));
+        assert_eq!(busy.xml_name().unwrap().value(), "BusyError");
+        let message = fallback(busy.member_schema("message").unwrap());
+        assert_eq!(message.len(), 2);
+        assert!(!message.contains_fqn("smithy.api#documentation"));
+        // `@documentation` was the list member's only trait.
+        let names = schema(&set, "ex#Names");
+        assert!(names.member().unwrap().traits().is_none());
+        assert_eq!(fallback(names).len(), 2);
+        // The operation's input overlay omits the same traits.
+        let overlay = set.operation(&id("ex#Op")).unwrap().input();
+        for input in [schema(&set, "ex#Input"), overlay] {
+            assert_eq!(fallback(input).len(), 1);
+            assert!(fallback(input).contains_fqn("com.acme#owner"));
+        }
+
+        let set = build(fewer_defaults);
+        assert_eq!(set.trait_retention(), TraitRetention::SchemaDefaults);
+        let busy = schema(&set, "ex#Busy");
+        assert_eq!(fallback(busy).len(), 3);
+        assert!(!fallback(busy).contains_fqn("com.acme#owner"));
+        let message = fallback(busy.member_schema("message").unwrap());
+        assert_eq!(message.len(), 1);
+        assert!(message.contains_fqn("smithy.api#default"));
+        assert!(schema(&set, "ex#Input").traits().is_none());
+        let overlay = set.operation(&id("ex#Op")).unwrap().input();
+        assert!(overlay.traits().is_none());
+    }
+    assert_modes_agree_configured(&model, all_but_documentation);
+    assert_modes_agree_configured(&model, fewer_defaults);
+}
+
+/// Trait maps share the model's interned trait IDs rather than copying them.
+#[test]
+fn retained_trait_ids_share_the_models_allocations() {
+    let model = model(RETAINED);
+    let documentation = model
+        .get_shape(&id("ex#Busy"))
+        .unwrap()
+        .traits()
+        .ids()
+        .find(|trait_id| trait_id.as_str() == "smithy.api#documentation")
+        .unwrap()
+        .shared_str()
+        .expect("loaded IDs are shared")
+        .clone();
+    let before = std::sync::Arc::strong_count(&documentation);
+    let set = build_retaining(&model, Materialization::Eager, TraitRetention::All);
+    // `ex#Busy`, `ex#Busy$message`, and `ex#Names$member`.
+    assert_eq!(std::sync::Arc::strong_count(&documentation), before + 3);
+    drop(set);
+    assert_eq!(std::sync::Arc::strong_count(&documentation), before);
+}
+
+/// Trait IDs a model was built with in code, which are static rather than shared, are
+/// retained too.
+#[test]
+fn static_trait_ids_are_retained() {
+    use crate::node::Node;
+    use crate::shape::SimpleShape;
+    let tag = ShapeId::from_static("com.acme#tag");
+    let shapes = ["ex#A", "ex#B"].map(|name| {
+        SimpleShape::builder(crate::ShapeType::String, name)
+            .add_trait(tag.clone(), Node::from(name))
+            .build()
+            .unwrap()
+    });
+    let model = Model::assembler()
+        .disable_prelude()
+        .add_shapes(shapes)
+        .assemble()
+        .into_result()
+        .unwrap();
+    for materialization in MODES {
+        let set = RuntimeSchemaSet::builder(&model)
+            .retain_trait(&tag)
+            .materialization(materialization)
+            .build()
+            .unwrap();
+        for name in ["ex#A", "ex#B"] {
+            assert_eq!(
+                fallback(schema(&set, name)).string_fqn("com.acme#tag"),
+                Some(name)
+            );
+        }
+    }
+}
+
+/// The retained defaults read the same way, through `TraitMap::contains`, `string`, and
+/// `document`, as the typed entries `SchemaGenerator.kt` emits for the same traits when they
+/// are included (server codegen includes `@error`, `@required`, and `@default`):
+/// `AnnotationTrait` for annotation traits, `StringTrait` for `@error`, and `DocumentTrait`
+/// for structured values.
+#[test]
+fn retained_defaults_read_like_generated_trait_maps() {
+    use aws_smithy_schema::{shape_id, AnnotationTrait, DocumentTrait, StringTrait, Trait};
+    let model = model(RETAINED);
+    let set = build(&model);
+    let generated = |traits: Vec<Box<dyn Trait>>| aws_smithy_schema::TraitMap::from_iter(traits);
+    let cases = [
+        (
+            "ex#Busy",
+            generated(vec![
+                Box::new(StringTrait::new(shape_id!("smithy.api", "error"), "server")),
+                Box::new(DocumentTrait::new(
+                    shape_id!("smithy.api", "retryable"),
+                    object(&[("throttling", Document::Bool(true))]),
+                )),
+                Box::new(DocumentTrait::new(
+                    shape_id!("aws.protocols", "awsQueryError"),
+                    object(&[
+                        ("code", Document::String("Busy".into())),
+                        (
+                            "httpResponseCode",
+                            Document::Number(aws_smithy_types::Number::PosInt(503)),
+                        ),
+                    ]),
+                )),
+            ]),
+        ),
+        (
+            "ex#Busy$count",
+            generated(vec![
+                Box::new(DocumentTrait::new(
+                    shape_id!("smithy.api", "default"),
+                    Document::Number(aws_smithy_types::Number::PosInt(0)),
+                )),
+                Box::new(AnnotationTrait::new(shape_id!(
+                    "smithy.api",
+                    "addedDefault"
+                ))),
+                Box::new(AnnotationTrait::new(shape_id!(
+                    "smithy.api",
+                    "clientOptional"
+                ))),
+                Box::new(DocumentTrait::new(
+                    shape_id!("smithy.rules", "contextParam"),
+                    object(&[("name", Document::String("Count".into()))]),
+                )),
+            ]),
+        ),
+        (
+            "ex#Busy$message",
+            generated(vec![
+                Box::new(AnnotationTrait::new(shape_id!("smithy.api", "required"))),
+                Box::new(DocumentTrait::new(
+                    shape_id!("smithy.api", "default"),
+                    Document::String(String::new()),
+                )),
+            ]),
+        ),
+    ];
+    for (shape, generated) in cases {
+        let runtime = fallback(schema(&set, shape));
+        assert_eq!(runtime.len(), generated.len(), "{shape}");
+        let shape_traits = model.get_shape(&id(shape)).unwrap().traits();
+        for trait_id in shape_traits.ids() {
+            let fqn = trait_id.as_str();
+            assert_eq!(
+                runtime.contains_fqn(fqn),
+                generated.contains_fqn(fqn),
+                "{fqn}"
+            );
+            assert_eq!(runtime.string_fqn(fqn), generated.string_fqn(fqn), "{fqn}");
+            // Annotation and string traits are read with `contains` and `string`.
+            if generated.get_as_fqn::<DocumentTrait>(fqn).is_some() {
+                assert_eq!(
+                    runtime.document_fqn(fqn).map(canonical),
+                    generated.document_fqn(fqn).map(canonical),
+                    "{fqn}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1131,7 +1594,7 @@ fn owned_and_borrowed_conversions_agree() {
     assert!(borrowed.model().equivalent(&model));
     assert_eq!(
         format!("{borrowed:?}"),
-        "RuntimeSchemaSet { service: None, materialization: Eager, roots: 3, operations: 4, built_schemas: 9, built_operations: 4, .. }"
+        "RuntimeSchemaSet { service: None, materialization: Eager, trait_retention: SchemaDefaults, roots: 3, operations: 4, built_schemas: 9, built_operations: 4, .. }"
     );
     let read = borrowed.operation(&id("ex#Read")).unwrap();
     assert_eq!(
@@ -1246,16 +1709,26 @@ enum Compare {
 /// references the published schemas of its members, and every materialized operation equals
 /// the eager operation.
 fn assert_matches_eager(lazy: &RuntimeSchemaSet, eager: &RuntimeSchemaSet, compare: Compare) {
+    let model = lazy.model();
     let same =
         |actual: &Schema<'_>, expected: &Schema<'_>, context: &dyn std::fmt::Debug| match compare {
-            Compare::Debug => assert_eq!(
-                format!("{actual:?}"),
-                format!("{expected:?}"),
+            Compare::Debug => {
+                assert_eq!(
+                    without_trait_maps(format!("{actual:?}")),
+                    without_trait_maps(format!("{expected:?}")),
+                    "{context:?}"
+                );
+                assert_eq!(
+                    retained_traits(model, actual),
+                    retained_traits(model, expected),
+                    "{context:?}"
+                );
+            }
+            Compare::Fingerprint => assert_eq!(
+                fingerprint(model, actual),
+                fingerprint(model, expected),
                 "{context:?}"
             ),
-            Compare::Fingerprint => {
-                assert_eq!(fingerprint(actual), fingerprint(expected), "{context:?}")
-            }
             Compare::Structure => {
                 assert_eq!(actual.shape_id().as_str(), expected.shape_id().as_str());
                 assert_eq!(actual.shape_type(), expected.shape_type(), "{context:?}");
@@ -1301,7 +1774,7 @@ fn lazy_sets_allocate_nothing_until_used() {
     // Debug neither materializes nor hides that nothing is materialized.
     assert_eq!(
         format!("{lazy:?}"),
-        "RuntimeSchemaSet { service: Some(ShapeId(\"ex#Service\")), materialization: Lazy, roots: 9, operations: 4, built_schemas: 0, built_operations: 0, .. }"
+        "RuntimeSchemaSet { service: Some(ShapeId(\"ex#Service\")), materialization: Lazy, trait_retention: SchemaDefaults, roots: 9, operations: 4, built_schemas: 0, built_operations: 0, .. }"
     );
     assert_eq!(lazy.storage.schema_count(), 0);
 
@@ -1322,7 +1795,8 @@ fn lazy_sets_allocate_nothing_until_used() {
         format!("{lazy:?}"),
         format!(
             "RuntimeSchemaSet {{ service: Some(ShapeId(\"ex#Service\")), materialization: Lazy, \
-             roots: 9, operations: 4, built_schemas: {built}, built_operations: 1, .. }}"
+             trait_retention: SchemaDefaults, roots: 9, operations: 4, built_schemas: {built}, \
+             built_operations: 1, .. }}"
         )
     );
     assert_eq!(lazy.storage.schema_count(), built);
@@ -1928,10 +2402,11 @@ fn plans_too_large_to_index_are_resource_limits() {
 
 /// A non-recursive summary of the wire-relevant parts of a schema, for comparing large sets.
 ///
-/// It reads every trait accessor `Schema` has, so that a trait lost on only one path
-/// (eager or lazy) changes it. Add new `Schema` trait accessors here. `host_label` has no
-/// accessor; tests that need it compare `Debug` output instead.
-fn fingerprint(schema: &Schema<'_>) -> String {
+/// It reads every trait accessor `Schema` has, and the fallback traits of the shape or member
+/// in `model`, so that a trait lost on only one path (eager or lazy) changes it. Add new
+/// `Schema` trait accessors here. `host_label` has no accessor; tests that need it compare
+/// `Debug` output instead.
+fn fingerprint(model: &Model, schema: &Schema<'_>) -> String {
     let members: Vec<_> = schema
         .members()
         .iter()
@@ -1972,8 +2447,67 @@ fn fingerprint(schema: &Schema<'_>) -> String {
         schema.has_body_members(),
         schema.xml_unwrapped_output(),
         schema.sensitive().is_some(),
-        schema.traits().is_some(),
+        retained_traits(model, schema),
     )
+}
+
+/// The fallback traits of `schema`: their number, then each trait applied to its shape or
+/// member in `model` that the map holds, in model order, with its value. A `Document`
+/// object is a `HashMap`, so values are formatted with sorted members.
+fn retained_traits(model: &Model, schema: &Schema<'_>) -> String {
+    let Some(traits) = schema.traits() else {
+        return "none".into();
+    };
+    let shape = model
+        .get_shape(&id(schema.shape_id().as_str()))
+        .expect("schemas have model shapes");
+    let values: Vec<_> = shape
+        .traits()
+        .ids()
+        .filter_map(|trait_id| {
+            let value = traits.document_fqn(trait_id.as_str())?;
+            Some(format!("{trait_id}={}", canonical(value)))
+        })
+        .collect();
+    format!("{} {values:?}", traits.len())
+}
+
+/// `document` formatted with object members sorted by name.
+fn canonical(document: &Document) -> String {
+    match document {
+        Document::Object(members) => {
+            let mut members: Vec<_> = members.iter().collect();
+            members.sort_by_key(|(name, _)| name.as_str());
+            let members: Vec<_> = members
+                .into_iter()
+                .map(|(name, value)| format!("{name:?}: {}", canonical(value)))
+                .collect();
+            format!("{{{}}}", members.join(", "))
+        }
+        Document::Array(items) => {
+            let items: Vec<_> = items.iter().map(canonical).collect();
+            format!("[{}]", items.join(", "))
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// `Debug` output of a schema without its fallback trait maps or those of the schemas it
+/// contains, which [`retained_traits`] compares instead: documents format their object
+/// members in an order that differs between equal maps.
+fn without_trait_maps(mut debug: String) -> String {
+    const START: &str = "traits: Some(LazyLock(";
+    const END: &str = ", extensions: ";
+    let mut from = 0;
+    while let Some(start) = debug[from..].find(START).map(|at| from + at) {
+        let end = start
+            + debug[start..]
+                .find(END)
+                .expect("`traits` precedes `extensions`");
+        debug.replace_range(start..end, "traits: Some(..)");
+        from = start + "traits: Some(..)".len();
+    }
+    debug
 }
 
 /// Materializing every service operation lazily, in an order unlike the eager one and
@@ -2040,8 +2574,8 @@ fn lazy_matches_eager_on_the_corpus() {
             let actual = lazy.materialized(slot).unwrap();
             let expected = eager.materialized(slot).unwrap();
             assert_eq!(
-                fingerprint(actual),
-                fingerprint(expected),
+                fingerprint(&model, actual),
+                fingerprint(&model, expected),
                 "{name}: {slot:?}"
             );
             // Roots reference the published member schemas.
@@ -2059,12 +2593,12 @@ fn lazy_matches_eager_on_the_corpus() {
                 (actual.input(), expected.input()),
                 (actual.output(), expected.output()),
             ] {
-                assert_eq!(fingerprint(a), fingerprint(e), "{name}");
+                assert_eq!(fingerprint(&model, a), fingerprint(&model, e), "{name}");
             }
             let errors = |o: &aws_smithy_schema::OperationSchema<'_>| {
                 o.errors()
                     .iter()
-                    .map(|e| fingerprint(e))
+                    .map(|e| fingerprint(&model, e))
                     .collect::<Vec<_>>()
             };
             assert_eq!(errors(&actual), errors(&expected), "{name}");

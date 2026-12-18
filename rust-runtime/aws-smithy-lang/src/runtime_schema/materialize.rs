@@ -21,10 +21,13 @@ use super::owner::{Builder, SchemaHandle};
 use super::plan::{
     has_member_schemas, member_id, root_id, schema_type, OperationRecord, Plan, Prepared, Slot,
 };
+use super::retention;
 use crate::diagnostic::DiagnosticSet;
-use crate::shape::{MemberView, ShapeView};
+use crate::shape::{MemberView, ShapeView, Traits};
 use crate::{Model, ShapeType};
-use aws_smithy_schema::{PayloadHint, Schema};
+use aws_smithy_schema::{PayloadHint, Schema, TraitMap};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 
 /// `aws-smithy-schema`'s shape type, as distinct from this crate's [`ShapeType`].
 type SchemaShapeType = aws_smithy_schema::ShapeType;
@@ -58,6 +61,11 @@ pub(super) struct Batch<'p, 'b> {
     visited: Vec<bool>,
     /// Scratch traversal stack, kept only to reuse its allocation; cleared before each use.
     stack: Vec<usize>,
+    /// One shared copy of each static trait ID this batch retained. Model loaders intern the
+    /// IDs they parse, so their trait maps share the model's allocations instead.
+    static_ids: HashMap<&'b str, Arc<str>>,
+    /// Scratch list of the retained traits of one schema, kept only to reuse its allocation.
+    retained: Vec<(Arc<str>, aws_smithy_types::Document)>,
 }
 
 impl<'p, 'b> Batch<'p, 'b> {
@@ -88,6 +96,8 @@ impl<'p, 'b> Batch<'p, 'b> {
             scratch: TraitFacts::default(),
             visited: Vec::new(),
             stack: Vec::new(),
+            static_ids: HashMap::new(),
+            retained: Vec::new(),
         }
     }
 
@@ -171,6 +181,36 @@ impl<'p, 'b> Batch<'p, 'b> {
                 OperationFacts::decode(shape.id(), shape.traits(), &mut self.diagnostics)
             }
         }
+    }
+
+    /// `schema` with a fallback trait map of the `traits` that the plan's policy retains, if
+    /// it retains any.
+    fn with_retained_traits(&mut self, schema: Schema<'b>, traits: Traits<'b>) -> Schema<'b> {
+        let policy = &self.plan.traits;
+        debug_assert!(self.retained.is_empty());
+        for applied in traits.iter() {
+            let id = applied.id();
+            if !policy.retains(id) {
+                continue;
+            }
+            let id = match id.shared_str() {
+                Some(shared) => shared.clone(),
+                None => self
+                    .static_ids
+                    .entry(id.as_str())
+                    .or_insert_with(|| Arc::from(id.as_str()))
+                    .clone(),
+            };
+            self.retained
+                .push((id, retention::document(applied.value())));
+        }
+        if self.retained.is_empty() {
+            return schema;
+        }
+        let mut map = LazyLock::<TraitMap>::default();
+        // `Drain` reports its exact length, so the map's entries are allocated once.
+        LazyLock::force_mut(&mut map).extend_runtime_documents(self.retained.drain(..));
+        schema.with_traits(self.builder.alloc_traits(map))
     }
 
     /// The members that `member`'s schema references: its target's list member, or map key
@@ -272,6 +312,7 @@ impl<'p, 'b> Batch<'p, 'b> {
             2 => schema = schema.with_map_members(built(self, 0), built(self, 1)),
             _ => {}
         }
+        let schema = self.with_retained_traits(schema, view.traits());
         self.publish(Slot::Member(member), schema);
     }
 
@@ -294,13 +335,14 @@ impl<'p, 'b> Batch<'p, 'b> {
             ShapeType::Structure | ShapeType::Union => {
                 let members: Vec<_> = members.map(|member| self.member(member)).collect();
                 let (_, members) = self.builder.alloc_slice(members);
-                self.root_facts(root)
-                    .apply(Schema::new_struct(id, shape_type, members))
+                Schema::new_struct(id, shape_type, members)
             }
-            // Generated schemas only carry root traits on structures and unions
-            // (`traitSetterChain`); match them.
             _ => Schema::new(id, shape_type),
         };
+        // Generated code has root schemas only for structures and unions, so for other roots
+        // there is nothing to match; they carry their own traits too.
+        let schema = self.root_facts(root).apply(schema);
+        let schema = self.with_retained_traits(schema, shape.traits());
         self.publish(Slot::Root(root), schema)
     }
 
@@ -331,6 +373,11 @@ impl<'p, 'b> Batch<'p, 'b> {
 
     /// A new structure root with the ID, members, and traits of `root`. `Schema` is not
     /// `Clone`, so an overlay is rebuilt from the same facts as the base schema.
+    ///
+    /// The overlay gets its own copy of the base's fallback trait map, because the base may
+    /// have been built in an earlier batch and the plan keeps no handle to its map. Operation
+    /// inputs and outputs rarely have a trait that the default retention keeps; with
+    /// `TraitRetention::All`, most have only `@input` or `@output`.
     fn overlay(&mut self, root: usize) -> Schema<'b> {
         let base = self.root(root);
         let shape = self.root_shape(root);
@@ -338,11 +385,12 @@ impl<'p, 'b> Batch<'p, 'b> {
             matches!(shape.shape_type(), ShapeType::Structure),
             "operation inputs and outputs are structures"
         );
-        self.root_facts(root).apply(Schema::new_struct(
+        let schema = self.root_facts(root).apply(Schema::new_struct(
             root_id(shape.id()),
             SchemaShapeType::Structure,
             base.members(),
-        ))
+        ));
+        self.with_retained_traits(schema, shape.traits())
     }
 
     /// The record of an operation, building its closure, overlays, and error slice if needed.

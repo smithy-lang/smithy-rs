@@ -18,10 +18,11 @@ rust-version = "1.94.1"
 # `aws-smithy-runtime-api`, `aws-smithy-types`, `http`, and `tokio`.
 # Also in the future the aws-smithy-lang crate might live in another repo and this
 # functionality might end up in a bridge crate.
-runtime-schema = ["dep:aws-smithy-schema"]
+runtime-schema = ["dep:aws-smithy-schema", "dep:aws-smithy-types"]
 
 [dependencies]
 aws-smithy-schema = { path = "../aws-smithy-schema", optional = true }
+aws-smithy-types = { path = "../aws-smithy-types", optional = true }
 base64-simd = "0.8.0"
 indexmap = "2.14.2"
 jmespath = "0.5.0"
