@@ -44,7 +44,14 @@ impl ModelData {
     /// The position of a root shape in [`declarations`](Self::declarations) order.
     /// A member ID resolves to its container's position.
     pub(crate) fn root_position(&self, id: &ShapeId) -> Option<usize> {
-        let root = id.root_str();
+        self.root_position_of(id.root_str())
+    }
+
+    /// The position of the root shape whose absolute ID is `root`, in
+    /// [`declarations`](Self::declarations) order. Unlike [`root_position`](Self::root_position),
+    /// this takes an unparsed string and does not strip a member component, so a member ID is
+    /// `None`.
+    pub(crate) fn root_position_of(&self, root: &str) -> Option<usize> {
         if let Some(position) = self.shapes.get_index_of(root) {
             return Some(position);
         }
