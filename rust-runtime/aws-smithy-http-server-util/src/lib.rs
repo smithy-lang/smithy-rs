@@ -18,6 +18,8 @@
 //! This crate is for server utilities that depend on more than one smithy-rs crate, such as
 //! middleware that uses both `aws-smithy-http-server` and `aws-smithy-http-server-metrics`.
 //!
-//! The [`layer`] module holds [`tower::Layer`]s to apply around a generated service.
+//! The [`layer`] module holds [`Layer`]s to apply around a generated service.
+//!
+//! [`Layer`]: https://docs.rs/tower/latest/tower/trait.Layer.html
 
 pub mod layer;

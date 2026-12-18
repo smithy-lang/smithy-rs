@@ -631,14 +631,8 @@ name = "aws-smithy-http-server-util"
 version = "0.1.0"
 dependencies = [
  "aws-smithy-http-server",
- "bytes",
- "futures-util",
  "http 1.6.0",
- "http-body 1.1.0",
- "http-body-util",
  "hyper 1.12.0",
- "pin-project-lite",
- "tokio",
  "tower 0.5.3",
 ]
 
