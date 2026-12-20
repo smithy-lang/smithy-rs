@@ -23,6 +23,7 @@ import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.shapes.UnionShape
 import software.amazon.smithy.model.traits.EnumTrait
 import software.amazon.smithy.model.traits.MediaTypeTrait
+import software.amazon.smithy.model.traits.SensitiveTrait
 import software.amazon.smithy.model.traits.TimestampFormatTrait
 import software.amazon.smithy.rust.codegen.core.rustlang.RustWriter
 import software.amazon.smithy.rust.codegen.core.rustlang.Writable
@@ -55,6 +56,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.protocols.parse.EventStre
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.serialize.SerializerUtil
 import software.amazon.smithy.rust.codegen.core.smithy.protocols.serialize.ValueExpression
 import software.amazon.smithy.rust.codegen.core.smithy.rustType
+import software.amazon.smithy.rust.codegen.core.util.REDACTION
 import software.amazon.smithy.rust.codegen.core.util.UNREACHABLE
 import software.amazon.smithy.rust.codegen.core.util.dq
 import software.amazon.smithy.rust.codegen.core.util.hasTrait
@@ -62,7 +64,7 @@ import software.amazon.smithy.rust.codegen.core.util.inputShape
 import software.amazon.smithy.rust.codegen.core.util.isPrimitive
 import software.amazon.smithy.rust.codegen.core.util.isStreaming
 import software.amazon.smithy.rust.codegen.core.util.outputShape
-import software.amazon.smithy.rust.codegen.core.util.redactIfNecessary
+import software.amazon.smithy.rust.codegen.core.util.shouldRedact
 
 /**
  * The type of HTTP message from which we are (de)serializing the HTTP-bound data.
@@ -331,7 +333,8 @@ class HttpBindingGenerator(
             "receiver" to
                 writable {
                     if (codegenTarget == CodegenTarget.SERVER) {
-                        rust("${outputT.rustType().qualifiedName()}::new(unmarshaller, body)")
+                        // Services must enforce the event stream message size limits, and clients must not.
+                        rust("${outputT.rustType().qualifiedName()}::new_with_size_limits(unmarshaller, body)")
                     } else {
                         rustTemplate(
                             "#{EventReceiver}::new(#{Receiver}::new(unmarshaller, body))",
@@ -499,6 +502,13 @@ class HttpBindingGenerator(
         }
     }
 
+    /**
+     * Whether the header values bound to this member are marked sensitive, which keeps them out of
+     * `Debug` output: the member or what it targets is `@sensitive`, or the structure that holds it is.
+     */
+    private fun MemberShape.hasSensitiveHeaderValues(): Boolean =
+        shouldRedact(model) || model.expectShape(container).hasTrait<SensitiveTrait>()
+
     private fun RustWriter.renderHeaders(
         httpBinding: HttpBinding,
         serializeEmptyHeaders: Boolean,
@@ -510,13 +520,14 @@ class HttpBindingGenerator(
         val headerName = httpBinding.locationName
         val timestampFormat =
             index.determineTimestampFormat(memberShape, HttpBinding.Location.HEADER, defaultTimestampFormat)
+        val sensitive = memberShape.hasSensitiveHeaderValues()
         val renderErrorMessage = { headerValueVariableName: String ->
             OperationBuildError(runtimeConfig).invalidField(memberName) {
                 rust(
                     """
                     format!(
                         "`{}` cannot be used as a header value: {}",
-                        &${memberShape.redactIfNecessary(model, headerValueVariableName)},
+                        &${if (sensitive) REDACTION else headerValueVariableName},
                         err
                     )
                     """,
@@ -541,6 +552,7 @@ class HttpBindingGenerator(
                     timestampFormat,
                     renderErrorMessage,
                     serializeEmptyHeaders,
+                    sensitive,
                 )
             } else {
                 renderHeaderValue(
@@ -553,6 +565,7 @@ class HttpBindingGenerator(
                     serializeIfDefault = memberSymbol.isOptional(),
                     memberShape,
                     serializeEmptyHeaders,
+                    sensitive,
                 )
             }
         }
@@ -566,6 +579,7 @@ class HttpBindingGenerator(
         timestampFormat: TimestampFormatTrait.Format,
         renderErrorMessage: (String) -> Writable,
         serializeEmptyHeaders: Boolean,
+        sensitive: Boolean,
     ) {
         val loopVariable = ValueExpression.Reference(safeName("inner"))
         val context = HeaderValueSerializationContext(value, shape)
@@ -580,7 +594,8 @@ class HttpBindingGenerator(
         conditionalBlock(
             """
             // Empty vec in header is serialized as an empty string
-            if ${context.valueExpression.name}.is_empty() {
+            ##[allow(clippy::needless_borrow)]
+            if (${context.valueExpression.asRef()}).is_empty() {
                 builder = builder.header("$headerName", "");
             } else {""",
             "}", conditional = serializeEmptyHeaders,
@@ -596,6 +611,7 @@ class HttpBindingGenerator(
                     serializeIfDefault = true,
                     shape.member,
                     serializeEmptyHeaders,
+                    sensitive,
                 )
             }
         }
@@ -618,6 +634,7 @@ class HttpBindingGenerator(
         serializeIfDefault: Boolean,
         memberShape: MemberShape,
         serializeEmptyHeaders: Boolean,
+        sensitive: Boolean,
     ) {
         val context = HeaderValueSerializationContext(value, shape)
         for (customization in customizations) {
@@ -651,10 +668,10 @@ class HttpBindingGenerator(
                 rustTemplate(
                     """
                     let header_value = $safeName;
-                    let header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
+                    let ${if (sensitive) "mut " else ""}header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
                         #{invalid_field_error:W}
                     })?;
-                    builder = builder.header("$headerName", header_value);
+                    ${if (sensitive) "header_value.set_sensitive(true); " else ""}builder = builder.header("$headerName", header_value);
 
                     """,
                     "HeaderValue" to RuntimeType.http(runtimeConfig).resolve("HeaderValue"),
@@ -682,6 +699,7 @@ class HttpBindingGenerator(
         val valueTargetShape = model.expectShape(targetShape.value.target)
         val timestampFormat =
             index.determineTimestampFormat(memberShape, HttpBinding.Location.HEADER, defaultTimestampFormat)
+        val sensitive = memberShape.hasSensitiveHeaderValues()
 
         ifSet(targetShape, memberSymbol, ValueExpression.Reference("&input.$memberName")) { local ->
             for (customization in customizations) {
@@ -706,10 +724,10 @@ class HttpBindingGenerator(
                         isMultiValuedHeader = false,
                     )
                 };
-                    let header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
+                    let ${if (sensitive) "mut " else ""}header_value = #{HeaderValue}::from_bytes(header_value.as_bytes()).map_err(|err| {
                         #{invalid_header_value:W}
                     })?;
-                    builder = builder.header(header_name, header_value);
+                    ${if (sensitive) "header_value.set_sensitive(true); " else ""}builder = builder.header(header_name, header_value);
                 }
 
                 """,
@@ -721,11 +739,11 @@ class HttpBindingGenerator(
                     },
                 "invalid_header_value" to
                     OperationBuildError(runtimeConfig).invalidField(memberName) {
-                        val maybeRedactedValue = memberShape.redactIfNecessary(model, "v")
                         rust(
                             """
                             format!(
-                                "`{$maybeRedactedValue}` cannot be used as a header value: {err}"
+                                "`{}` cannot be used as a header value: {err}",
+                                ${if (sensitive) REDACTION else "v"}
                             )
                             """,
                         )
