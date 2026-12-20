@@ -238,10 +238,10 @@ internal class ModeledErrorContentTypeCompatibilityTest {
                                             // for AWS JSON too.
                                             assert_eq!(status, if scenario == "success" { 200 } else if !$isCbor && scenario == "invalid" { 400 } else { 422 }, "{operation}/{scenario}");
                                             if scenario != "invalid" {
-                                                // Generated serde treats an empty scalar header as absent.
+                                                // A set empty scalar header is sent as-is, so it takes precedence
+                                                // over the protocol's default content type.
                                                 let expected = if $isCbor { #{Some}(document_type) } else {
-                                                    content_type.filter(|value| !value.is_empty())
-                                                        .or(if $isRest { default_type } else { #{Some}(document_type) })
+                                                    content_type.or(if $isRest { default_type } else { #{Some}(document_type) })
                                                 };
                                                 assert_eq!(response.headers().get("content-type").map(|h| h.to_str().unwrap()), expected, "{operation}/{scenario}");
                                             }

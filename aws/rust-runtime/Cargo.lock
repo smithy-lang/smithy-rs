@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-types"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "base64-simd",
  "bytes",

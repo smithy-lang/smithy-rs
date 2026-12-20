@@ -145,12 +145,12 @@ fn media_list_elements_are_base64_encoded_in_outputs_errors_and_streaming_heads(
 }
 
 #[test]
-fn empty_media_list_elements_are_omitted_like_legacy() {
+fn empty_media_list_elements_are_sent_like_legacy() {
     for protocol in rest_protocols() {
         for (raw, expected) in [
-            (&[][..], &[][..]),
-            (&[""][..], &[][..]),
-            (&["", "{}", ""][..], &["e30="][..]),
+            (&[][..], &[""][..]),
+            (&[""][..], &[""][..]),
+            (&["", "{}", ""][..], &["", "e30=", ""][..]),
         ] {
             let value = MediaOutput::new(raw);
             for response in [
