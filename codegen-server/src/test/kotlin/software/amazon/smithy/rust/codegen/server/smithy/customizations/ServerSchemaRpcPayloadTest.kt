@@ -159,11 +159,8 @@ internal class ServerSchemaRpcPayloadTest {
                                                 "{name} {kind} present={present}");
                                         }
                                         "restJson1" if !present => {
-                                            // Generated serde REST JSON emits an empty object for an unset
-                                            // structure payload and an empty body for an unset union.
-                                            let expected = if kind == "structure" { "{}" } else { "" };
-                                            assert_eq!(body.as_ref(), expected.as_bytes(),
-                                                "{name} {kind} present={present}");
+                                            // REST JSON emits an empty body for an unset structure or union payload.
+                                            assert!(body.is_empty(), "{name} {kind} present={present}");
                                         }
                                         _ => {
                                             let document = if name == "rpcv2Cbor" {

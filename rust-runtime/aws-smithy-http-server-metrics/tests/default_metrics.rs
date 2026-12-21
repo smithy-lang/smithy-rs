@@ -9,10 +9,12 @@
 //! A real server is used because the layer serves hyper's request body type.
 
 use std::convert::Infallible;
+
+use futures::StreamExt;
 use std::time::Duration;
 
 use aws_smithy_http_server::body::BoxBody;
-use aws_smithy_http_server::metrics::MetricsService;
+use aws_smithy_http_server::metrics::{Fault, MetricsService, ModeledOutcome, SuccessOutcome};
 use aws_smithy_http_server::request::FromParts;
 use aws_smithy_http_server::routing::IntoMakeService;
 use aws_smithy_http_server::serve::serve;
@@ -38,20 +40,43 @@ const DEFAULT_METRIC_VALUES: [&str; 3] = [
     "smithy_server_service_version",
     "smithy_server_http_status_code",
 ];
-const DEFAULT_METRIC_METRICS: [&str; 6] = [
+const DEFAULT_METRIC_METRICS: [&str; 10] = [
     "smithy_server_outstanding_requests",
     "smithy_server_success",
     "smithy_server_client_error",
     "smithy_server_server_error",
+    "smithy_server_internal_server_error",
     "smithy_server_total_time",
     "smithy_server_processing_time",
+    "smithy_server_success_processing_time",
+    "smithy_server_request_body_read_length",
+    "smithy_server_response_body_sent_length",
 ];
 
-/// The handler: runs `record` on the request, then responds with `status`.
+/// The request body the client sends, in chunks.
+const REQUEST_CHUNKS: [&str; 2] = ["request ", "body"];
+/// The response body the handler sends, in chunks.
+const RESPONSE_CHUNKS: [&str; 3] = ["the ", "response ", "body"];
+
+/// A body that sends `chunks` without a known length, so it is sent with chunked transfer
+/// encoding.
+fn chunked(chunks: &'static [&'static str]) -> BoxBody {
+    let frames = futures::stream::iter(chunks).map(|chunk| {
+        Ok::<_, Infallible>(http_body::Frame::data(bytes::Bytes::from_static(
+            chunk.as_bytes(),
+        )))
+    });
+    aws_smithy_http_server::body::boxed(http_body_util::StreamBody::new(frames))
+}
+
+/// The handler: runs `record` on the request, reads its body, then responds with `status` and a
+/// chunked body.
 #[derive(Clone)]
 struct Respond {
     status: http::StatusCode,
     record: fn(&mut http::request::Parts),
+    /// If set, the response is marked as serialized from an operation's modeled result.
+    modeled: Option<Result<SuccessOutcome, Fault>>,
 }
 
 impl Respond {
@@ -59,6 +84,7 @@ impl Respond {
         Self {
             status,
             record: |_| {},
+            modeled: None,
         }
     }
 }
@@ -66,7 +92,7 @@ impl Respond {
 impl tower::Service<http::Request<aws_smithy_http_server::body::RequestBody>> for Respond {
     type Response = http::Response<BoxBody>;
     type Error = Infallible;
-    type Future = std::future::Ready<Result<Self::Response, Infallible>>;
+    type Future = futures::future::BoxFuture<'static, Result<Self::Response, Infallible>>;
 
     fn poll_ready(
         &mut self,
@@ -79,11 +105,25 @@ impl tower::Service<http::Request<aws_smithy_http_server::body::RequestBody>> fo
         &mut self,
         req: http::Request<aws_smithy_http_server::body::RequestBody>,
     ) -> Self::Future {
-        let (mut parts, _body) = req.into_parts();
+        let (mut parts, body) = req.into_parts();
         (self.record)(&mut parts);
-        let mut response = http::Response::new(aws_smithy_http_server::body::to_boxed("body"));
-        *response.status_mut() = self.status;
-        std::future::ready(Ok(response))
+        let status = self.status;
+        let modeled = self.modeled.clone();
+        Box::pin(async move {
+            let body = http_body_util::BodyExt::collect(body)
+                .await
+                .expect("request body is received")
+                .to_bytes();
+            assert_eq!(body, REQUEST_CHUNKS.concat());
+            let mut response = http::Response::new(chunked(&RESPONSE_CHUNKS));
+            *response.status_mut() = status;
+            if let Some(result) = modeled {
+                response
+                    .extensions_mut()
+                    .insert(ModeledOutcome::new(result));
+            }
+            Ok(response)
+        })
     }
 }
 
@@ -146,20 +186,29 @@ where
     });
 
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-        .build_http::<http_body_util::Empty<bytes::Bytes>>();
+        .build_http::<BoxBody>();
     let response = client
         .request(
             http::Request::builder()
+                .method(http::Method::POST)
                 .uri(format!("http://{addr}/"))
-                .body(http_body_util::Empty::new())
+                .body(chunked(&REQUEST_CHUNKS))
                 .unwrap(),
         )
         .await
         .expect("request succeeds");
     assert_eq!(response.status(), status);
-    http_body_util::BodyExt::collect(response.into_body())
+    assert!(
+        !response
+            .headers()
+            .contains_key(http::header::CONTENT_LENGTH),
+        "the response is chunked"
+    );
+    let body = http_body_util::BodyExt::collect(response.into_body())
         .await
-        .expect("body is received");
+        .expect("body is received")
+        .to_bytes();
+    assert_eq!(body, RESPONSE_CHUNKS.concat());
 
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
@@ -188,8 +237,24 @@ async fn publishes_standard_metrics() {
     assert_eq!(entry.metrics["smithy_server_success"], true);
     assert_eq!(entry.metrics["smithy_server_client_error"], false);
     assert_eq!(entry.metrics["smithy_server_server_error"], false);
+    assert_eq!(entry.metrics["smithy_server_internal_server_error"], false);
     assert!(entry.metrics.contains_key("smithy_server_total_time"));
     assert!(entry.metrics.contains_key("smithy_server_processing_time"));
+    assert_eq!(
+        entry.metrics["smithy_server_success_processing_time"],
+        entry.metrics["smithy_server_processing_time"],
+        "a successful request's processing time is also published as its success processing time"
+    );
+    assert_eq!(
+        entry.metrics["smithy_server_request_body_read_length"],
+        REQUEST_CHUNKS.concat().len() as u64,
+        "the chunked request body is counted"
+    );
+    assert_eq!(
+        entry.metrics["smithy_server_response_body_sent_length"],
+        RESPONSE_CHUNKS.concat().len() as u64,
+        "the chunked response body is counted"
+    );
     // The request was not routed to an operation, and no request ID was assigned.
     assert!(!entry.values.contains_key("smithy_server_operation"));
     assert!(!entry.values.contains_key("smithy_server_request_id"));
@@ -209,6 +274,54 @@ async fn classifies_failures() {
     assert_eq!(entry.metrics["smithy_server_success"], false);
     assert_eq!(entry.metrics["smithy_server_client_error"], false);
     assert_eq!(entry.metrics["smithy_server_server_error"], true);
+    assert_eq!(
+        entry.metrics["smithy_server_internal_server_error"], true,
+        "the response was not serialized from a modeled result"
+    );
+    assert!(entry.metrics.contains_key("smithy_server_processing_time"));
+    assert!(
+        !entry
+            .metrics
+            .contains_key("smithy_server_success_processing_time"),
+        "success processing time is only published for successful requests"
+    );
+}
+
+#[tokio::test]
+async fn internal_client_errors_are_not_internal_server_errors() {
+    let entry = only(
+        entries_for(
+            true,
+            http::StatusCode::TOO_MANY_REQUESTS,
+            MetricsLayer::new_with_sink,
+        )
+        .await,
+    );
+    assert_eq!(entry.metrics["smithy_server_client_error"], true);
+    assert_eq!(entry.metrics["smithy_server_internal_server_error"], false);
+}
+
+#[tokio::test]
+async fn modeled_errors_are_not_internal_errors() {
+    for (fault, status) in [
+        (Fault::Client, http::StatusCode::BAD_REQUEST),
+        (Fault::Server, http::StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let handler = Respond {
+            modeled: Some(Err(fault.clone())),
+            ..Respond::with_status(status)
+        };
+        let entry = only(entries_for_handler(true, handler, MetricsLayer::new_with_sink).await);
+        assert_eq!(
+            entry.metrics["smithy_server_client_error"],
+            fault == Fault::Client
+        );
+        assert_eq!(
+            entry.metrics["smithy_server_server_error"],
+            fault == Fault::Server
+        );
+        assert_eq!(entry.metrics["smithy_server_internal_server_error"], false);
+    }
 }
 
 fn assert_no_default_metrics(entry: &TestEntry) {
@@ -248,8 +361,12 @@ async fn individual_default_metrics_can_be_disabled() {
                 .sink(sink)
                 .disable_default_service_version_metric()
                 .disable_default_outstanding_requests_metric()
+                .disable_default_internal_server_error_metric()
                 .disable_default_total_time_metric()
                 .disable_default_processing_time_metric()
+                .disable_default_success_processing_time_metric()
+                .disable_default_request_body_read_length_metric()
+                .disable_default_response_body_sent_length_metric()
                 .build()
         })
         .await,
@@ -258,8 +375,20 @@ async fn individual_default_metrics_can_be_disabled() {
     assert!(!entry
         .metrics
         .contains_key("smithy_server_outstanding_requests"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_internal_server_error"));
     assert!(!entry.metrics.contains_key("smithy_server_total_time"));
     assert!(!entry.metrics.contains_key("smithy_server_processing_time"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_success_processing_time"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_request_body_read_length"));
+    assert!(!entry
+        .metrics
+        .contains_key("smithy_server_response_body_sent_length"));
     assert_eq!(
         entry.values["smithy_server_service"], "TestService",
         "other metrics are still published"
@@ -285,6 +414,7 @@ async fn publishes_operation_metrics() {
     let handler = Respond {
         status: http::StatusCode::OK,
         record: record_handler_metrics,
+        modeled: None,
     };
     let entry = only(entries_for_handler(true, handler, MetricsLayer::new_with_sink).await);
     assert_eq!(entry.values["pokemon_name"], "pikachu");
@@ -304,6 +434,7 @@ async fn custom_metrics_entry_applies_its_attributes() {
     let handler = Respond {
         status: http::StatusCode::OK,
         record: record_handler_metrics,
+        modeled: None,
     };
     let entry = only(
         entries_for_handler(true, handler, |sink| {

@@ -17,7 +17,7 @@ use aws_smithy_async::time::SharedTimeSource;
 
 use crate::{service::ServiceShape, shape_id::ShapeId};
 
-use super::{read_timer::ReadWaits, Outcome, RequestMetrics, TimeAnchor};
+use super::{request_body_meter::RequestBodyReads, Outcome, RequestMetrics, TimeAnchor};
 
 /// A callback invoked once the request is finished.
 pub(crate) type FinishCallback = Box<dyn FnOnce(Option<RequestMetrics>) + Send>;
@@ -175,18 +175,18 @@ impl MetricsState {
             metrics.outcome = Some(outcome);
             let now = now();
             metrics.response_time = Some(now);
-            metrics.request_read_duration = Some(metrics.read_waits.total(now));
+            metrics.request_read_duration = Some(metrics.request_body_reads.total_wait(now));
         }
     }
 
-    /// The waits for the request body's data, for timing reads of the body, if metrics are enabled.
-    pub(crate) fn read_waits(&self) -> Option<Arc<ReadWaits>> {
+    /// The reads of the request body, for measuring them, if metrics are enabled.
+    pub(crate) fn request_body_reads(&self) -> Option<Arc<RequestBodyReads>> {
         let metrics = self.inner.metrics()?;
         Some(
             metrics
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .read_waits
+                .request_body_reads
                 .clone(),
         )
     }
@@ -220,15 +220,19 @@ impl MetricsState {
     }
 
     /// Produces the final metrics and invokes the registered callbacks in reverse order of
-    /// registration.
+    /// registration. `response_body_sent_length` is the number of response body bytes sent.
     ///
     /// A panicking callback is logged and does not prevent the remaining callbacks from running.
-    fn finish(&self) {
+    fn finish(&self, response_body_sent_length: u64) {
         let end_time = now();
         // Neither lock is held while taking the other, or while running callbacks.
         let callbacks = mem::take(&mut *(self.inner.callbacks).lock().unwrap_or_else(PoisonError::into_inner));
-        let metrics = (self.inner.metrics())
-            .map(|metrics| metrics.lock().unwrap_or_else(PoisonError::into_inner).finish(end_time));
+        let metrics = (self.inner.metrics()).map(|metrics| {
+            metrics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finish(end_time, response_body_sent_length)
+        });
         run_callbacks(callbacks, metrics);
     }
 
@@ -281,8 +285,8 @@ struct InProgressMetrics {
     service: ServiceIdentity,
     outcome: Option<Outcome>,
     operation: Option<ShapeId>,
-    /// The waits for request body data so far.
-    read_waits: Arc<ReadWaits>,
+    /// The reads of the request body so far.
+    request_body_reads: Arc<RequestBodyReads>,
     /// The time spent waiting for request body data before the service produced the response, if
     /// it has.
     request_read_duration: Option<Duration>,
@@ -308,13 +312,13 @@ impl InProgressMetrics {
             service: service.clone(),
             outcome: None,
             operation: None,
-            read_waits: Arc::default(),
+            request_body_reads: Arc::default(),
             request_read_duration: None,
             response_time: None,
         }
     }
 
-    fn finish(&self, end_time: Instant) -> RequestMetrics {
+    fn finish(&self, end_time: Instant, response_body_sent_length: u64) -> RequestMetrics {
         RequestMetrics {
             concurrent_requests_count: self.concurrent_requests_count,
             #[cfg(feature = "request-id")]
@@ -331,10 +335,12 @@ impl InProgressMetrics {
             // Without a response, waits count until the request finished.
             request_read_duration: self
                 .request_read_duration
-                .unwrap_or_else(|| self.read_waits.total(end_time)),
+                .unwrap_or_else(|| self.request_body_reads.total_wait(end_time)),
+            request_body_read_length: self.request_body_reads.bytes(),
             response_send_duration: self
                 .response_time
                 .map(|response_time| end_time.saturating_duration_since(response_time)),
+            response_body_sent_length: self.response_time.map(|_| response_body_sent_length),
         }
     }
 }
@@ -365,6 +371,14 @@ impl Drop for ConcurrentRequestGuard {
 pub(crate) struct Finisher {
     state: Option<MetricsState>,
     concurrent_request: Option<ConcurrentRequestGuard>,
+    /// Response body bytes sent so far.
+    response_body_sent_length: u64,
+    /// Whether a call [guarded](Self::guard) by this finisher is in progress. If the finisher is
+    /// dropped while one is, the call panicked.
+    in_guarded_call: bool,
+    /// Whether a guarded call panicked, even if the panic was caught and the inner service or body
+    /// was called again.
+    guarded_call_panicked: bool,
 }
 
 impl Finisher {
@@ -373,14 +387,48 @@ impl Finisher {
         Self {
             state: Some(state),
             concurrent_request,
+            response_body_sent_length: 0,
+            in_guarded_call: false,
+            guarded_call_panicked: false,
         }
+    }
+
+    /// Runs `call`, a call into the inner service or the inner response body. If it panics, the
+    /// request's outcome is recorded as [`Outcome::panic`] when this finisher is dropped, whether
+    /// that happens while the panic unwinds or after it has been caught.
+    pub(crate) fn guard<T>(&mut self, call: impl FnOnce() -> T) -> T {
+        // Checking `std::thread::panicking()` when the finisher is dropped would be simpler, but it
+        // only tells whether the thread is unwinding at that moment, not whether this request's
+        // service or body panicked:
+        //
+        // - Middleware surrounding the service may panic while it holds the response body, which
+        //   is then dropped during the unwind. That panic isn't the service's, and the service's
+        //   own outcome should stand.
+        // - Middleware may catch a panic from the service with `catch_unwind` while keeping the
+        //   future or body it was polling, as `tower_http::catch_panic` does, and drop it only
+        //   after the unwind has finished. By then `panicking()` is false.
+        //
+        // Instead, a guarded call that is still in progress when the finisher is dropped, or that
+        // was when the next one started, is one that unwound.
+        //
+        // Still set if a previous guarded call unwound and its panic was caught.
+        self.guarded_call_panicked |= self.in_guarded_call;
+        self.in_guarded_call = true;
+        let result = call();
+        self.in_guarded_call = false;
+        result
     }
 
     pub(crate) fn finish(&mut self) {
         self.concurrent_request = None;
         if let Some(state) = self.state.take() {
-            state.finish();
+            state.finish(self.response_body_sent_length);
         }
+    }
+
+    /// Counts `bytes` more response body bytes as sent.
+    pub(crate) fn add_response_body_sent_length(&mut self, bytes: u64) {
+        self.response_body_sent_length = self.response_body_sent_length.saturating_add(bytes);
     }
 
     /// Records how the request turned out, unless it has already finished.
@@ -400,6 +448,10 @@ impl Finisher {
 
 impl Drop for Finisher {
     fn drop(&mut self) {
+        if self.in_guarded_call || self.guarded_call_panicked {
+            // A panic takes precedence over the outcome of any response produced before it.
+            self.record_outcome(Outcome::panic());
+        }
         self.finish();
     }
 }
@@ -417,7 +469,7 @@ mod tests {
     #[test]
     fn callbacks_registered_after_the_request_finishes_receive_none_when_the_state_is_dropped() {
         let state = enabled_state();
-        state.finish();
+        state.finish(0);
         let received = Arc::new(Mutex::new(Vec::new()));
         state.push_callback(Box::new({
             let received = received.clone();

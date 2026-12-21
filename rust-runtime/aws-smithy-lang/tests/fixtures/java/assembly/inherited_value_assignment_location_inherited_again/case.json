@@ -1,0 +1,5 @@
+{
+    "description": "Three equal definitions: the first inherits a value assignment, the second declares it, and the third inherits it again (for a structure member and an enum member). The last definition provides the locations, so they are the mixin's again.",
+    "steps": [{"addFile": "a.smithy"}, {"addFile": "b.smithy"}, {"addFile": "c.smithy"}],
+    "locations": ["ex#S", "ex#S$x", "ex#S$x@smithy.api#default", "ex#E", "ex#E$A", "ex#E$A@smithy.api#enumValue"]
+}

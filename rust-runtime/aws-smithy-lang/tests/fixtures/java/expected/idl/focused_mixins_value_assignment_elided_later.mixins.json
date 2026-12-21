@@ -1,0 +1,44 @@
+{
+    "ex#E": {
+        "mixins": [
+            "ex#N"
+        ],
+        "traits": {},
+        "introduced": [],
+        "members": [
+            {
+                "mixins": [
+                    "ex#N$A"
+                ],
+                "traits": {
+                    "smithy.api#enumValue": "a"
+                },
+                "introduced": [],
+                "name": "A",
+                "target": "smithy.api#Unit"
+            }
+        ]
+    },
+    "ex#S": {
+        "mixins": [
+            "ex#M"
+        ],
+        "traits": {},
+        "introduced": [],
+        "members": [
+            {
+                "mixins": [
+                    "ex#M$x"
+                ],
+                "traits": {
+                    "smithy.api#default": "a"
+                },
+                "introduced": [
+                    "smithy.api#default"
+                ],
+                "name": "x",
+                "target": "smithy.api#String"
+            }
+        ]
+    }
+}
