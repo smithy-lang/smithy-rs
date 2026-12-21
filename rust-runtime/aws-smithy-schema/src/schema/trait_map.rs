@@ -13,6 +13,31 @@ type StaticTraits = Box<[(&'static str, Box<dyn Trait>)]>;
 /// The runtime entries of a [`TraitMap`], each under the ID of its trait.
 type RuntimeDocuments = Box<[(Arc<str>, Document)]>;
 
+/// A map's runtime entries, taken out of it to be extended.
+///
+/// Dropping this stores them back, including while a panic unwinds, so a caller's
+/// panicking iterator can't drop entries the map already had.
+struct TakenDocuments<'a> {
+    slot: &'a mut Option<RuntimeDocuments>,
+    entries: Vec<(Arc<str>, Document)>,
+}
+
+impl<'a> TakenDocuments<'a> {
+    fn take(slot: &'a mut Option<RuntimeDocuments>) -> Self {
+        // Converting the boxed slice to a `Vec` does not reallocate.
+        let entries = slot.take().map_or_else(Vec::new, Vec::from);
+        Self { slot, entries }
+    }
+}
+
+impl Drop for TakenDocuments<'_> {
+    fn drop(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        // Shrinks only when an entry replaced another, or the size hint was low.
+        *self.slot = (!entries.is_empty()).then(|| entries.into_boxed_slice());
+    }
+}
+
 /// A map of traits keyed by their Shape ID.
 ///
 /// This provides efficient lookup of traits during serialization and deserialization.
@@ -91,6 +116,14 @@ pub struct TraitMap {
     // one model can share one allocation per distinct trait ID.
     //
     // The two slices never hold the same ID, and each holds an ID at most once.
+    //
+    // Either field could be a `Vec`, which would let inserts grow it in place: repeated
+    // single inserts would reallocate amortized rather than every time, and extending would
+    // not need to take the entries out of the map, as `TakenDocuments` does. Each `Vec`
+    // costs 8 more bytes per map (24 rather than 16), plus any spare capacity, which is why
+    // these are boxed slices. The fields are private, so switching in either direction is
+    // not a breaking change; update `trait_map_size_stays_within_its_budget` and the
+    // "allocate once" docs with it.
     documents: Option<RuntimeDocuments>,
 }
 
@@ -120,15 +153,17 @@ impl TraitMap {
         self.extend([trait_obj]);
     }
 
-    /// Removes the static entry with ID `fqn`, if there is one.
-    fn remove_static(&mut self, fqn: &str) {
-        let Some(traits) = self.traits.take() else {
+    /// Removes the static entry with ID `fqn` from `slot`, the map's `traits`, if there is
+    /// one. It takes the field rather than `self` so that `extend_runtime_documents` can
+    /// call it while `TakenDocuments` holds the map's runtime entries.
+    fn remove_static(slot: &mut Option<StaticTraits>, fqn: &str) {
+        let Some(traits) = slot.take() else {
             return;
         };
         // Neither conversion reallocates unless a trait is removed.
         let mut traits = traits.into_vec();
         traits.retain(|(id, _)| *id != fqn);
-        self.traits = (!traits.is_empty()).then(|| traits.into_boxed_slice());
+        *slot = (!traits.is_empty()).then(|| traits.into_boxed_slice());
     }
 
     /// Removes the runtime entry with ID `fqn`, if there is one.
@@ -178,7 +213,8 @@ impl TraitMap {
     /// a later entry replaces an earlier one with the same ID.
     ///
     /// When `documents` reports its exact length, as an array or a `Vec` does, and every
-    /// ID is new to the map, this allocates the map's documents once.
+    /// ID is new to the map, this allocates the map's documents once. If `documents`
+    /// panics, the map keeps its entries and those inserted before the panic.
     ///
     /// ```
     /// use aws_smithy_schema::TraitMap;
@@ -205,18 +241,17 @@ impl TraitMap {
         documents: impl IntoIterator<Item = (K, Document)>,
     ) {
         let documents = documents.into_iter();
-        let mut entries = self.documents.take().map_or_else(Vec::new, Vec::from);
-        entries.reserve_exact(documents.size_hint().0);
+        let mut taken = TakenDocuments::take(&mut self.documents);
+        taken.entries.reserve_exact(documents.size_hint().0);
         for (id, value) in documents {
             let id = id.into();
-            self.remove_static(&id);
-            match entries.iter_mut().find(|entry| entry.0 == id) {
+            Self::remove_static(&mut self.traits, &id);
+            match taken.entries.iter_mut().find(|entry| entry.0 == id) {
                 Some(entry) => entry.1 = value,
-                None => entries.push((id, value)),
+                None => taken.entries.push((id, value)),
             }
         }
-        // Shrinks only when an entry replaced another, or the size hint was low.
-        self.documents = (!entries.is_empty()).then(|| entries.into_boxed_slice());
+        // Dropping `taken` stores the entries back in the map.
     }
 
     /// Gets a static entry by its Shape ID.
@@ -660,6 +695,28 @@ mod tests {
         traits.insert(Box::new(AnnotationTrait::new(shape_id!("ex", "t"))));
         assert!(traits.documents.is_none());
         assert_eq!(traits.len(), 1);
+    }
+
+    #[test]
+    fn extend_runtime_documents_keeps_existing_entries_on_panic() {
+        let mut traits = TraitMap::new();
+        traits.insert_runtime_document("ex#kept", Document::Bool(true));
+        traits.insert(Box::new(AnnotationTrait::new(shape_id!("ex", "typed"))));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            traits.extend_runtime_documents((0..2).map(|i| {
+                if i == 1 {
+                    panic!("iterator panics");
+                }
+                ("ex#typed", Document::Null)
+            }));
+        }));
+        assert!(result.is_err());
+        // The existing entry is kept, and the one inserted before the panic replaced the
+        // static entry with its ID.
+        assert_eq!(traits.len(), 2);
+        assert_eq!(traits.document_fqn("ex#kept"), Some(&Document::Bool(true)));
+        assert_eq!(traits.document_fqn("ex#typed"), Some(&Document::Null));
+        assert!(traits.get_fqn("ex#typed").is_none());
     }
 
     #[test]
