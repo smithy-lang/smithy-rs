@@ -26,6 +26,7 @@ use crate::diagnostic::DiagnosticCode;
 use crate::{Model, ShapeId};
 use aws_smithy_schema::extension::SchemaExtensionKey;
 use aws_smithy_schema::traits::TimestampFormat;
+use aws_smithy_schema::ShapeId as SchemaShapeId;
 use aws_smithy_schema::{PayloadHint, Schema, ShapeType};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -226,6 +227,114 @@ fn nested_collection_members_are_shared() {
         assert!(std::ptr::eq(member.key().unwrap(), outer.key().unwrap()));
         assert!(std::ptr::eq(member.member().unwrap(), outer_value));
     }
+}
+
+/// A member schema with the absolute ID `fqn`, built as generated code builds one, whose
+/// [`SchemaShapeId`] has no member part. Lookups only use the ID, so its type is arbitrary.
+fn generated_member(fqn: &'static str) -> Schema<'static> {
+    let (root, member) = fqn.split_once('$').unwrap();
+    let (namespace, name) = root.split_once('#').unwrap();
+    Schema::new_member(
+        SchemaShapeId::from_parts(fqn, namespace, name),
+        ShapeType::String,
+        member,
+        0,
+    )
+}
+
+#[test]
+fn member_targets_follow_the_model() {
+    let model = model(EVERY_KIND);
+    for mode in MODES {
+        let set = build_in(&model, mode);
+        for (member, target) in [
+            ("ex#Structure$a", "ex#String"),
+            ("ex#Structure$b", "ex#List"),
+            ("ex#Union$x", "ex#Integer"),
+            ("ex#List$member", "ex#String"),
+            ("ex#Map$key", "ex#String"),
+            ("ex#Map$value", "ex#Integer"),
+        ] {
+            let resolved = set
+                .member_target(schema(&set, member))
+                .unwrap_or_else(|| panic!("{mode:?}: no target for {member}"));
+            assert!(
+                std::ptr::eq(resolved, schema(&set, target)),
+                "{mode:?}: {member}"
+            );
+        }
+        // A list member referenced by a member that targets the list.
+        let nested = schema(&set, "ex#Structure$b").member().unwrap();
+        assert!(std::ptr::eq(
+            set.member_target(nested).unwrap(),
+            schema(&set, "ex#String")
+        ));
+        // Roots, with or without members, are not member schemas.
+        for root in ["ex#Structure", "ex#List", "ex#String", "ex#Enum"] {
+            assert!(
+                set.member_target(schema(&set, root)).is_none(),
+                "{mode:?}: {root}"
+            );
+        }
+        // Enum members are values, not member schemas.
+        assert!(set.member_target(&generated_member("ex#Enum$A")).is_none());
+    }
+}
+
+#[test]
+fn member_targets_are_found_by_id() {
+    let model = model(LAZY);
+    let other = build(&model);
+    for lazy in [false, true] {
+        let set = service_set(&model, None, lazy);
+        let input = set.operation(&id("ex#A")).unwrap().input();
+        let target = set
+            .member_target(input.member_schema("shared").unwrap())
+            .unwrap();
+        assert!(std::ptr::eq(target, schema(&set, "ex#Shared")), "{lazy}");
+        // A member of another set resolves to this set's target.
+        let target = set.member_target(schema(&other, "ex#Map$value")).unwrap();
+        assert!(std::ptr::eq(target, schema(&set, "ex#Names")), "{lazy}");
+        assert!(!std::ptr::eq(target, schema(&other, "ex#Names")), "{lazy}");
+        // So does a generated schema with the same ID.
+        let target = set
+            .member_target(&generated_member("ex#BIn$shared"))
+            .unwrap();
+        assert!(std::ptr::eq(target, schema(&set, "ex#Shared")), "{lazy}");
+    }
+}
+
+#[test]
+fn member_targets_of_unselected_or_unknown_members_are_none() {
+    let model = model(LAZY);
+    // `ex#B` does not reach `ex#AIn`.
+    let set = service_set(&model, Some(&["ex#B"]), true);
+    let all = build(&model);
+    for unselected in ["ex#AIn$shared", "ex#AIn$names"] {
+        assert!(
+            set.member_target(schema(&all, unselected)).is_none(),
+            "{unselected}"
+        );
+    }
+    for unknown in [
+        "ex#Shared$nope",
+        "ex#Nope$member",
+        "ex#String$member",
+        "ex#Service$member",
+        "nope#9$member",
+    ] {
+        assert!(
+            set.member_target(&generated_member(unknown)).is_none(),
+            "{unknown}"
+        );
+    }
+    // A schema with a member ID but no member name is not a member schema.
+    let root = Schema::new(
+        SchemaShapeId::from_parts("ex#Shared$list", "ex", "Shared"),
+        ShapeType::List,
+    );
+    assert!(set.member_target(&root).is_none());
+    assert_eq!(set.storage.schema_count(), 0);
 }
 
 #[test]
@@ -1298,6 +1407,29 @@ fn lazy_schema_lookup_builds_the_containing_closure() {
         assert!(lazy.schema(&id(missing)).is_none(), "{missing}");
     }
     assert_eq!(lazy.storage.schema_count(), 3);
+    assert_matches_eager(&lazy, &service_set(&model, None, false), Compare::Debug);
+}
+
+#[test]
+fn lazy_member_target_builds_only_the_target_closure() {
+    let model = model(LAZY);
+    let lazy = service_set(&model, None, true);
+    let target = lazy
+        .member_target(&generated_member("ex#AIn$shared"))
+        .unwrap();
+    assert_eq!(target.shape_id().as_str(), "ex#Shared");
+    // `ex#Shared`, `ex#Names`, `ex#Map`, `ex#String`, and their five members, but not the
+    // member's container or any operation.
+    assert_eq!(lazy.storage.schema_count(), 9);
+    let container = lazy.plan.slot(model.data(), &id("ex#AIn")).unwrap();
+    assert!(lazy.materialized(container).is_none());
+    assert_eq!(materialized_operations(&lazy), 0);
+    // Another member with the same target reuses it.
+    let again = lazy
+        .member_target(&generated_member("ex#BIn$shared"))
+        .unwrap();
+    assert!(std::ptr::eq(again, target));
+    assert_eq!(lazy.storage.schema_count(), 9);
     assert_matches_eager(&lazy, &service_set(&model, None, false), Compare::Debug);
 }
 
