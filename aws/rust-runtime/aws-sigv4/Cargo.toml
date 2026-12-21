@@ -157,11 +157,10 @@ required-features = ["sigv4a"]
 # than on backend selection, so the crate is still referenced and udeps does not report it. Listed
 # anyway, so that moving or re-gating that impl cannot turn this into a CI failure.
 #
-# `development` is a false positive: udeps runs without `--all-targets`, so it never sees
-# `tests/sigv4a_mrap.rs` use `sha2`.
+# udeps runs without `--all-targets`, so it misses test-only uses of `sha2` and `p256`.
 [package.metadata.cargo-udeps.ignore]
 normal = ["hmac", "sha2", "p256", "ecdsa", "openssl"]
-development = ["sha2"]
+development = ["sha2", "p256"]
 
 [package.metadata.docs.rs]
 all-features = true
