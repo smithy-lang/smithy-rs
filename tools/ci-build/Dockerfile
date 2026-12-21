@@ -15,16 +15,28 @@ RUN yum -y updateinfo && yum clean all && rm -rf /var/cache/yum
 
 FROM bare_base_image as musl_toolchain
 RUN yum -y install --allowerasing tar gzip gcc make && \
-    # musl.libc.org is a small volunteer-run host and has taken this stage down three times in the
-    # last two weeks (connect timeouts and resets). Retry, and cap the connect wait -- the bare form
-    # sat for 135s before giving up. `-f` matters too: without it an HTTP error page is written to
-    # the tarball and the failure surfaces as a confusing `tar` error instead.
+    # musl.libc.org is a small volunteer-run host, single-homed on one address with no CDN, and it
+    # has taken this stage down repeatedly (connect timeouts and resets). Retrying cannot survive
+    # that on its own: a multi-hour outage outlasts any retry budget, and there is no second address
+    # to fall back to. So try upstream, then a mirror. Debian's archive carries the identical
+    # upstream tarball -- same bytes, same sha256 -- so the one pinned checksum below covers both
+    # URLs. That is what keeps the mirror from widening what we trust: a source serving anything
+    # else fails the check instead of being believed. Debian only carries versions it packages, so
+    # a future musl bump may need a different fallback URL, and would 404 rather than skip the pin.
+    #
+    # The primary keeps its original 20s connect patience so a merely slow upstream still wins and
+    # the mirror stays a fallback rather than a shortcut. The trimmed retry count caps a dead host
+    # at about 90s before the mirror takes over, down from 145s. `-f` matters too: without it an
+    # HTTP error page is written to the tarball and the failure surfaces as a confusing `tar` error
+    # instead.
     #
     # The checksum is not optional hardening: this was the only download in this file without one,
     # while rustup-init and node both verify. Fork PRs build this image locally on every run, so this
     # stage is on the critical path for external contributions.
-    curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
-        https://musl.libc.org/releases/musl-1.2.5.tar.gz -o musl-1.2.5.tar.gz && \
+    ( curl -fL --retry 3 --retry-all-errors --retry-delay 3 --connect-timeout 20 \
+          https://musl.libc.org/releases/musl-1.2.5.tar.gz -o musl-1.2.5.tar.gz || \
+      curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+          https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz -o musl-1.2.5.tar.gz ) && \
     echo "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4  musl-1.2.5.tar.gz" | sha256sum --check && \
     tar xzf musl-1.2.5.tar.gz && \
     (cd musl-1.2.5 && ./configure && make install) && \
