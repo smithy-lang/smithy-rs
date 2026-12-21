@@ -274,23 +274,44 @@ struct Allocations {
 
 impl Drop for Allocations {
     fn drop(&mut self) {
-        // Schemas first, then the slices that reference them (INV-5 makes either order sound).
-        for schema in self.schemas.drain(..) {
-            // SAFETY: INV-1 and INV-3: `schema` came from `Box::leak` in `Builder::alloc`
-            // and is released only here. INV-5: dropping it reads no borrowed data.
-            drop(unsafe { Box::from_raw(schema.as_ptr()) });
-        }
-        for slice in self.slices.drain(..) {
-            // SAFETY: INV-1 and INV-3, as above, for `Builder::alloc_slice`. A slice of
-            // references has no drop glue for its elements.
-            drop(unsafe { Box::from_raw(slice.as_ptr()) });
-        }
-        for traits in self.trait_maps.drain(..) {
-            // SAFETY: INV-1 and INV-3, as above, for `Builder::alloc_traits`. INV-5: a trait
-            // map borrows nothing, so it may be released after the schemas that borrow it.
-            drop(unsafe { Box::from_raw(traits.as_ptr()) });
-        }
+        // SAFETY: INV-1 and INV-3: every pointer came from `Box::leak` in `Builder::alloc`,
+        // `Builder::alloc_slice`, or `Builder::alloc_traits`, and is released only here.
+        let (schemas, slices, trait_maps) = unsafe {
+            (
+                into_boxes(&mut self.schemas),
+                into_boxes(&mut self.slices),
+                into_boxes(&mut self.trait_maps),
+            )
+        };
+        // Dropping the boxes rather than looping over the pointers releases every allocation
+        // even if dropping one panics: a `Vec` drops the rest of its elements, and the vectors
+        // not yet dropped are locals, dropped while the panic unwinds.
+        //
+        // Schemas first, then the slices that reference them (INV-5 makes any order sound).
+        // INV-5: dropping a schema reads no borrowed data, a slice of references has no drop
+        // glue for its elements, and a trait map borrows nothing, so it may be released after
+        // the schemas that borrow it.
+        drop(schemas);
+        drop(slices);
+        drop(trait_maps);
     }
+}
+
+/// Takes back the boxes `pointers` were leaked from, leaving it empty.
+///
+/// `Box<T>` and `NonNull<T>` are the same size, so the standard library collects the mapped
+/// iterator in place and this allocates nothing. That reuse is an implementation detail of
+/// `std`; without it, this would allocate once per vector when a storage drops.
+///
+/// # Safety
+///
+/// Each pointer must have come from `Box::leak` and must not be used again (INV-1, INV-3).
+unsafe fn into_boxes<T: ?Sized>(pointers: &mut Vec<NonNull<T>>) -> Vec<Box<T>> {
+    std::mem::take(pointers)
+        .into_iter()
+        // SAFETY: the caller's contract.
+        .map(|pointer| unsafe { Box::from_raw(pointer.as_ptr()) })
+        .collect()
 }
 
 /// Owns `data` and the schemas built from it, which may borrow it.
@@ -843,6 +864,73 @@ pub(super) mod tests {
             drop(storage);
             assert_eq!(Arc::strong_count(&tag), 1);
         }
+    }
+
+    /// A trait and an extension value whose `Drop` panics.
+    #[derive(Debug)]
+    struct PanicOnDrop;
+
+    static PANIC_ID: ShapeId<'static> = ShapeId::from_parts("ex#panic", "ex", "panic");
+
+    impl aws_smithy_schema::Trait for PanicOnDrop {
+        fn trait_id(&self) -> &ShapeId<'static> {
+            &PANIC_ID
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("drop panicked");
+        }
+    }
+
+    /// INV-3: if dropping a trait map panics, the storage still releases the maps after it.
+    #[test]
+    fn trait_maps_are_released_when_an_earlier_map_panics_on_drop() {
+        let tag: Arc<str> = Arc::from("ex#tag");
+        let storage = Storage::new(names(0));
+        storage.with_builder(|_, builder| {
+            let mut first = LazyLock::<TraitMap>::default();
+            LazyLock::force_mut(&mut first).insert(Box::new(PanicOnDrop));
+            builder.alloc_traits(first);
+            builder.alloc_traits(trait_map(&tag));
+            builder.alloc_traits(trait_map(&tag));
+        });
+        assert_eq!(Arc::strong_count(&tag), 3);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(storage)));
+        assert!(result.is_err());
+        assert_eq!(Arc::strong_count(&tag), 1, "later trait maps leaked");
+    }
+
+    /// INV-3, INV-5: if dropping a schema panics, the storage still releases the schemas after
+    /// it, and every slice and trait map.
+    #[test]
+    fn allocations_are_released_when_a_schema_panics_on_drop() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        static COUNTED: SchemaExtensionKey<Sentinel> =
+            SchemaExtensionKey::new(|_| Sentinel(&DROPS));
+        static PANICS: SchemaExtensionKey<PanicOnDrop> = SchemaExtensionKey::new(|_| PanicOnDrop);
+        let tag: Arc<str> = Arc::from("ex#tag");
+        // The members are allocated before the root.
+        let ((root, _), storage) = build(names(2));
+        // SAFETY: INV-9: `root` comes from `storage`.
+        let root = unsafe { storage.schema(root) };
+        root.members()[0].extension(&PANICS);
+        root.members()[1].extension(&COUNTED);
+        root.extension(&COUNTED);
+        storage.with_builder(|_, builder| {
+            builder.alloc_traits(trait_map(&tag));
+        });
+        let before = DROPS.load(Ordering::SeqCst);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(storage)));
+        assert!(result.is_err());
+        let dropped = DROPS.load(Ordering::SeqCst) - before;
+        assert_eq!(dropped, 2, "later schemas leaked");
+        assert_eq!(Arc::strong_count(&tag), 1, "trait maps leaked");
     }
 
     /// INV-9: debug builds reject a handle from another storage.
