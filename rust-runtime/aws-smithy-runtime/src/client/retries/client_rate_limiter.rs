@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use crate::client::retries::RetryPartition;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tracing::debug;
 
@@ -114,7 +114,7 @@ impl ClientRateLimiter {
         now: impl FnOnce() -> f64,
         kind: RequestReason,
     ) -> Result<(), Duration> {
-        let mut it = self.inner.lock().unwrap();
+        let mut it = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let seconds_since_unix_epoch = now();
         it.rebase_if_clock_moved_back(seconds_since_unix_epoch);
 
@@ -173,7 +173,7 @@ impl ClientRateLimiter {
         now: impl FnOnce() -> f64,
         is_throttling_error: bool,
     ) {
-        let mut it = self.inner.lock().unwrap();
+        let mut it = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let seconds_since_unix_epoch = now();
         it.rebase_if_clock_moved_back(seconds_since_unix_epoch);
         it.update_tokens_retrieved_per_second(seconds_since_unix_epoch);
@@ -1043,6 +1043,27 @@ mod tests {
             },
             RequestReason::InitialRequest,
         );
+    }
+
+    // A time source that panics once, with the lock held, must not leave the limiter unusable.
+    // The panic comes before any state changes, so the state behind the poisoned lock is whole.
+    #[test]
+    fn test_a_panicking_time_source_does_not_poison_the_limiter() {
+        let crl = ClientRateLimiter::new(1000.0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crl.update_rate_limiter_at(|| panic!("time source failed"), true)
+        }));
+        assert!(panicked.is_err());
+        assert!(crl.inner.lock().is_err(), "the panic poisoned the lock");
+        crl.update_rate_limiter(1000.0, true);
+        assert_eq!(
+            crl.inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .time_of_last_throttle,
+            1000.0
+        );
+        let _ = crl.acquire_permission_to_send_a_request(1000.1, RequestReason::InitialRequest);
     }
 
     // 16 threads share a clock that only moves forward. Nothing may be taken for a step back.
