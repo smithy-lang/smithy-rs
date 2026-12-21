@@ -15,28 +15,19 @@ RUN yum -y updateinfo && yum clean all && rm -rf /var/cache/yum
 
 FROM bare_base_image as musl_toolchain
 RUN yum -y install --allowerasing tar gzip gcc make && \
-    # Debian's archive first, musl.libc.org second. Debian carries the identical upstream tarball
-    # -- same bytes, same sha256 -- behind a CDN, while upstream is one volunteer-run machine
-    # (a single host behind both its A and AAAA records, no CDN) that has taken this stage down
-    # repeatedly. Retrying cannot survive that: a multi-hour outage outlasts any retry budget and
-    # there is no second host to reach, so upstream is the fallback rather than the primary.
-    # Keeping it at all is deliberate -- Debian only carries versions it packages, so a musl bump
-    # Debian has not picked up yet falls through to upstream instead of needing a URL edit here.
+    # Debian's archive first, musl.libc.org second. Debian serves the identical tarball from a
+    # CDN; upstream is one volunteer-run machine that has repeatedly taken this stage down, and no
+    # retry budget outlasts a multi-hour outage. Upstream stays as the fallback because Debian
+    # carries only versions it packages, so a musl bump Debian lacks falls through to it.
     #
-    # The one pinned checksum below covers both URLs, which is what stops a second source from
-    # widening what we trust: whichever download won is verified before `tar xzf`, so a source
-    # serving anything else fails the build instead of being believed.
+    # The pinned checksum covers both URLs -- the copies are byte-identical -- and runs before
+    # unpacking, so neither source is trusted on its own. It is this download's only verification,
+    # and a fork PR may have to rebuild the stage locally.
     #
-    # Both timeouts on each arm are load-bearing. `--connect-timeout` bounds a host that never
-    # answers; `--max-time` bounds one that answers and then stalls, which would otherwise hang
-    # until the job timeout and never reach the other source at all. Both reset per retry, so an
-    # arm gives up after about 90s against a dead host and about 250s against a stalled one.
-    # `-f` matters too: without it an HTTP error page is written to the tarball and the failure
-    # surfaces as a confusing `tar` error instead.
-    #
-    # The checksum is not optional hardening: this was the only download in this file without one,
-    # while rustup-init and node both verify. Fork PRs build this image locally on every run, so this
-    # stage is on the critical path for external contributions.
+    # `--connect-timeout` bounds a host that never answers, `--max-time` one that answers then
+    # stalls and would otherwise hang to the job timeout, never reaching the other source. Both
+    # reset per retry: roughly 90s per arm against a dead host, 250s against a stalled one. `-f`
+    # keeps an HTTP error page from landing in the tarball and surfacing as a `tar` error.
     ( curl -fL --retry 3 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 60 \
           https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz -o musl-1.2.5.tar.gz || \
       curl -fL --retry 3 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 60 \
