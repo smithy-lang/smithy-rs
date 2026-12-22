@@ -6,12 +6,13 @@
 //! `Expect: 100-continue` support shared by the Hyper 1.x clients.
 //!
 //! A request carrying the header has its body held until the server sends
-//! `100 Continue`. A final response that arrives first means the body is never
-//! sent: once that response's body is dropped, the held body fails,
-//! which makes Hyper close the connection instead of reusing it. If neither
-//! arrives within the wait, the body is sent anyway, as RFC 9110 section 10.1.1
-//! allows. Hyper reports interim responses only for HTTP/1, so over HTTP/2 the
-//! body is sent without waiting.
+//! `100 Continue`, or until the wait expires, as RFC 9110 section 10.1.1 allows.
+//! A server rejecting the request (for example with 403 or 417) sends a final
+//! response instead, and the body is never sent: once that response's body is
+//! dropped, the held body fails so Hyper closes the connection rather than reuse it.
+//! Hyper reports interim responses only for HTTP/1. The pool drops the header
+//! before an HTTP/2 dispatch; the legacy client, which learns the protocol only
+//! after connecting, sends the body without waiting.
 
 use aws_smithy_async::rt::sleep::{AsyncSleep, SharedAsyncSleep, Sleep};
 use aws_smithy_runtime_api::box_error::BoxError;
@@ -36,38 +37,16 @@ pub(crate) fn is_requested<B>(request: &Request<B>) -> bool {
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"))
 }
 
-/// Returns whether the request was sent over a connection that negotiated HTTP/2.
-pub(crate) type IsHttp2 = Arc<dyn Fn() -> bool + Send + Sync>;
-
-/// Request extension the connection pool sets when it dispatches the request over HTTP/2.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct DispatchedOverHttp2(pub(crate) Arc<std::sync::atomic::AtomicBool>);
-
-impl DispatchedOverHttp2 {
-    /// Records the protocol the request is about to be dispatched on.
-    pub(crate) fn record(request: &Request<SdkBody>, http2: bool) {
-        if let Some(flag) = request.extensions().get::<Self>() {
-            flag.0.store(http2, std::sync::atomic::Ordering::Release);
-        }
-    }
-
-    /// Returns an [`IsHttp2`] check reading this flag.
-    pub(crate) fn is_http2(&self) -> IsHttp2 {
-        let flag = self.0.clone();
-        Arc::new(move || flag.load(std::sync::atomic::Ordering::Acquire))
-    }
-}
-
 /// Holds the body of a request carrying `Expect: 100-continue`.
 ///
 /// Returns `None`, sending the body without waiting, when the request does not
 /// carry the header, has no body, is HTTP/2, or there is no sleep implementation.
-/// `is_http2` is checked when the body is first polled, after the connection is chosen.
+/// `negotiated_http2` is checked when the body is first polled, after the connection is chosen.
 pub(crate) fn hold_body(
     request: &mut Request<SdkBody>,
     timeout: Duration,
     sleep: Option<&SharedAsyncSleep>,
-    is_http2: Option<IsHttp2>,
+    negotiated_http2: Option<NegotiatedHttp2>,
 ) -> Option<Gate> {
     if !is_requested(request) || request.body().is_end_stream() {
         return None;
@@ -83,6 +62,7 @@ pub(crate) fn hold_body(
         return None;
     };
     let gate = Gate(Arc::new(Mutex::new(State::Waiting(None))));
+    request.extensions_mut().insert(gate.clone());
     let callback = gate.clone();
     hyper::ext::on_informational(request, move |response| {
         if response.status() == 100 {
@@ -96,9 +76,22 @@ pub(crate) fn hold_body(
         timeout,
         sleep: sleep.clone(),
         timer: None,
-        is_http2,
+        negotiated_http2,
     });
     Some(gate)
+}
+
+/// Returns whether the connection the request was sent on negotiated HTTP/2.
+pub(crate) type NegotiatedHttp2 = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// Drops `Expect: 100-continue` before an HTTP/2 dispatch and releases a held body.
+pub(crate) fn send_without_waiting(request: &mut Request<SdkBody>) {
+    if is_requested(request) {
+        request.headers_mut().remove(header::EXPECT);
+    }
+    if let Some(gate) = request.extensions_mut().remove::<Gate>() {
+        gate.transition(State::Continue, |state| matches!(state, State::Waiting(_)));
+    }
 }
 
 /// Records that a final response arrived for a request returned by [`hold_body`].
@@ -158,7 +151,7 @@ struct HeldBody {
     sleep: SharedAsyncSleep,
     /// Started when Hyper first asks for body data, after the request head is written.
     timer: Option<Sleep>,
-    is_http2: Option<IsHttp2>,
+    negotiated_http2: Option<NegotiatedHttp2>,
 }
 
 impl Body for HeldBody {
@@ -183,7 +176,7 @@ impl Body for HeldBody {
                 *waker = Some(cx.waker().clone());
                 Poll::Pending
             }
-            State::Waiting(_) if this.is_http2.as_ref().is_some_and(|is_http2| is_http2()) => {
+            State::Waiting(_) if this.negotiated_http2.as_ref().is_some_and(|check| check()) => {
                 tracing::debug!("connection negotiated HTTP/2; sending the body without waiting");
                 *state = State::Continue;
                 drop(state);
@@ -330,12 +323,11 @@ mod test {
         for (negotiated_http2, released) in [(true, true), (false, false)] {
             let mut request = request(Some("100-continue"), b"", Version::HTTP_11);
             *request.body_mut() = SdkBody::from_body_1_x(Frames(vec![b"ab", b"cd"]));
-            let is_http2: IsHttp2 = Arc::new(move || negotiated_http2);
             let gate = hold_body(
                 &mut request,
                 Duration::from_secs(60),
                 Some(&sleep),
-                Some(is_http2),
+                Some(Box::new(move || negotiated_http2)),
             );
             let mut body = request.into_body();
             // Checked first so that the deadline's own wake-up cannot re-poll a stalled body.
@@ -357,6 +349,23 @@ mod test {
                 );
             }
         }
+    }
+
+    /// Before an HTTP/2 dispatch the header is dropped and the held body is released at once.
+    #[tokio::test]
+    async fn send_without_waiting_drops_the_header_and_releases_the_body() {
+        let sleep = SharedAsyncSleep::new(TokioSleep::new());
+        let mut request = request(Some("100-continue"), b"ab", Version::HTTP_11);
+        let gate = hold_body(&mut request, Duration::from_secs(60), Some(&sleep), None);
+        send_without_waiting(&mut request);
+        assert!(!request.headers().contains_key(header::EXPECT));
+        assert!(request.extensions().get::<Gate>().is_none());
+        let _response = on_response(gate, Response::new(SdkBody::empty()));
+        let mut body = request.into_body();
+        assert_eq!(
+            next_frame(&mut body).await.as_deref(),
+            Some(b"ab".as_slice())
+        );
     }
 
     /// Once `100 Continue` or the wait released the body, a final response and its drop

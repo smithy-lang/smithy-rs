@@ -223,14 +223,12 @@ async fn send_pool_request(
     let mut request = request
         .try_into_http1x()
         .map_err(|error| ConnectorError::user(error.into()))?;
-    let dispatched_over_http2 = expect_continue::DispatchedOverHttp2::default();
     let gate = expect_continue::hold_body(
         &mut request,
         pool.inner.config.expect_continue_timeout,
         sleep.as_ref(),
-        Some(dispatched_over_http2.is_http2()),
+        None,
     );
-    request.extensions_mut().insert(dispatched_over_http2);
     let options = super::dispatch::RequestOptions::new(
         connect_timeout
             .zip(sleep.clone())

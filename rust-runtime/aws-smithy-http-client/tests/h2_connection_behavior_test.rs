@@ -1951,9 +1951,15 @@ mod expect_continue {
     /// Hyper reports `100 Continue` only over HTTP/1, so a request to an HTTP/2 origin sends
     /// its body without waiting and gets the response.
     async fn expect_continue_over_http2_is_sent_without_waiting(backend: &dyn HttpsClientBackend) {
+        // Drained after the response, so a body still held is never received.
+        let receive = ManualGate::new();
+        receive.release();
         let server = H2TestServer::builder()
             .connections(H2ConnectionPlan::queue([H2ConnectionScript::new()
-                .fallback(H2StreamScript::respond(H2Response::ok("hello")))]))
+                .fallback(H2StreamScript::respond_before_receiving_request_body(
+                    H2Response::ok("hello"),
+                    receive.waiter(),
+                ))]))
             .start()
             .await
             .expect("H2 server should start");
@@ -1972,6 +1978,15 @@ mod expect_continue {
             test_client::send_and_collect(&connector, expect_continue_request(server.url("/")))
                 .await;
         assert_eq!((status, body.as_slice()), (200, b"hello".as_slice()));
+        tokio::time::timeout(test_client::WAIT, async {
+            while !server.events().iter().any(|event| {
+                matches!(event, H2Event::RequestBodyReceived { len, .. } if *len == BODY.len())
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("server should receive the whole request body");
 
         drop(connector);
         drop(client);

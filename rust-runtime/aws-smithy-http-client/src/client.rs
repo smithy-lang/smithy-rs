@@ -684,7 +684,7 @@ where
             &mut request,
             self.expect_continue_timeout,
             self.sleep_impl.as_ref(),
-            Some(std::sync::Arc::new(move || {
+            Some(Box::new(move || {
                 negotiated
                     .connection_metadata()
                     .as_ref()
