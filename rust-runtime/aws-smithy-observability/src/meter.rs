@@ -20,6 +20,9 @@ pub trait ProvideMeter: Send + Sync + Debug {
 
     /// Returns the name of this provider implementation.
     /// This is used for feature tracking without requiring type imports.
+    ///
+    /// `"noop"` is reserved for providers that discard every measurement: the smithy client
+    /// runtime skips collecting metrics while the global provider reports it.
     fn provider_name(&self) -> &'static str {
         "unknown"
     }
