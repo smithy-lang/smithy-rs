@@ -61,19 +61,32 @@
 //! - One schema per selected root data shape, and one per member of every structure, union,
 //!   list, and map. Enums are strings and intEnums are integers. Services, resources, and
 //!   operations have no schema.
-//! - Member schemas carry their own traits plus the `@timestampFormat`, `@mediaType`,
-//!   `@streaming`, and `@sensitive` of their target, and members that target a list or map
-//!   reference the target's member schemas. Each modeled member has exactly one schema, and
-//!   [`member_target`](RuntimeSchemaSet::member_target) returns the schema of its target.
-//! - Structures and unions carry their schema-relevant traits; as in generated code, other
-//!   roots carry none.
+//! - Every root and member schema carries its own traits. Member schemas also carry the
+//!   `@timestampFormat`, `@mediaType`, `@streaming`, and `@sensitive` of their target, and
+//!   members that target a list or map reference the target's member schemas. Each modeled
+//!   member has exactly one schema, and [`member_target`](RuntimeSchemaSet::member_target)
+//!   returns the schema of its target, which carries the target's other traits, such as
+//!   `@sparse`.
 //! - Each operation has its own input root: the input structure's ID, members, and traits plus
 //!   the operation's `@http` trait and the body hints derived from its HTTP bindings. The
 //!   schema of the same structure returned by [`RuntimeSchemaSet::schema`] does not carry
 //!   `@http`, because several operations can share one input.
 //!
-//! The traits carried are the known trait fields of `Schema`. Other traits, including custom
-//! traits, are not yet retained.
+//! # Traits
+//!
+//! These traits are set on dedicated `Schema` fields, as generated code sets them:
+//! `@sensitive`, `@jsonName`, `@timestampFormat`, `@xmlName`, `@xmlAttribute`,
+//! `@xmlFlattened`, `@xmlNamespace`, `@mediaType`, `@httpHeader`, `@httpLabel`,
+//! `@httpPayload`, `@httpPrefixHeaders`, `@httpQuery`, `@httpQueryParams`,
+//! `@httpResponseCode`, `@streaming`, `@eventHeader`, `@eventPayload`, and `@hostLabel`.
+//!
+//! Other traits are kept in each schema's fallback trait map,
+//! [`Schema::traits`](aws_smithy_schema::Schema::traits), as documents copied from the model.
+//! By default these are the core traits that runtime code reads, such as `@required` and
+//! `@error`; [`TraitRetention`] and
+//! [`retain_trait`](RuntimeSchemaSetBuilder::retain_trait) keep more, and
+//! [`omit_trait`](RuntimeSchemaSetBuilder::omit_trait) keeps fewer. A schema with no such
+//! trait has no map.
 //!
 //! # When schemas are built
 //!
@@ -156,6 +169,7 @@ mod facts;
 mod materialize;
 mod owner;
 mod plan;
+mod retention;
 
 #[cfg(test)]
 #[allow(clippy::missing_docs_in_private_items)]
@@ -163,6 +177,7 @@ mod tests;
 
 pub use aws_smithy_schema::OperationSchema;
 pub use error::SchemaBuildError;
+pub use retention::TraitRetention;
 
 use crate::json_loader::DEFAULT_MAX_DIAGNOSTICS;
 use crate::{Model, ShapeId};
@@ -170,6 +185,7 @@ use aws_smithy_schema::Schema;
 use materialize::{Batch, Facts};
 use owner::{SchemaHandle, Storage};
 use plan::{OperationFilter, OperationRecord, Options, Plan, Scope, Slot};
+use retention::TraitPolicy;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -241,6 +257,7 @@ impl RuntimeSchemaSet {
                 max_diagnostics: DEFAULT_MAX_DIAGNOSTICS,
                 max_plan_entries: u32::MAX,
                 materialization: Materialization::Eager,
+                traits: TraitPolicy::default(),
             },
         }
     }
@@ -457,6 +474,13 @@ impl RuntimeSchemaSet {
         self.materialization
     }
 
+    /// Which traits without a dedicated `Schema` field the set's schemas keep, before
+    /// [`RuntimeSchemaSetBuilder::retain_trait`] and [`RuntimeSchemaSetBuilder::omit_trait`]
+    /// add or remove any.
+    pub fn trait_retention(&self) -> TraitRetention {
+        self.plan.traits.retention
+    }
+
     /// The number of root data shape schemas, excluding members and operation inputs.
     pub fn len(&self) -> usize {
         self.plan.roots.len()
@@ -510,6 +534,7 @@ impl fmt::Debug for RuntimeSchemaSet {
         f.debug_struct("RuntimeSchemaSet")
             .field("service", &self.plan.service)
             .field("materialization", &self.materialization)
+            .field("trait_retention", &self.plan.traits.retention)
             .field("roots", &self.plan.roots.len())
             .field("operations", &self.plan.operations.len())
             .field("built_schemas", &self.storage.schema_count())
@@ -620,6 +645,96 @@ impl RuntimeSchemaSetBuilder<'_> {
     /// ```
     pub fn materialization(mut self, materialization: Materialization) -> Self {
         self.options.materialization = materialization;
+        self
+    }
+
+    /// Which traits without a dedicated `Schema` field the schemas keep in their fallback
+    /// trait maps: by default, the core traits that runtime code reads. See [`TraitRetention`].
+    ///
+    /// ```
+    /// # use aws_smithy_lang::runtime_schema::{RuntimeSchemaSet, TraitRetention};
+    /// # use aws_smithy_lang::{Model, ShapeId};
+    /// # let model = Model::from_json_str("m.json", r#"{"smithy": "2.0", "shapes": {
+    /// #     "example#Thing": {"type": "structure", "members": {}, "traits": {
+    /// #         "smithy.api#documentation": "A thing."}}
+    /// # }}"#)?;
+    /// let schemas = RuntimeSchemaSet::builder(&model)
+    ///     .trait_retention(TraitRetention::All)
+    ///     .build()?;
+    /// let thing = schemas.schema(&ShapeId::new("example#Thing")?).unwrap();
+    /// let documentation = thing.traits().unwrap().string_fqn("smithy.api#documentation");
+    /// assert_eq!(documentation, Some("A thing."));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn trait_retention(mut self, retention: TraitRetention) -> Self {
+        self.options.traits.retention = retention;
+        self
+    }
+
+    /// Also keeps trait `id` in the fallback trait maps of the schemas it is applied to,
+    /// whatever the [`trait_retention`](Self::trait_retention). Call it again for each
+    /// further trait to keep.
+    ///
+    /// Use this for a custom trait that a protocol, interceptor, or other code reads from
+    /// schemas:
+    ///
+    /// ```
+    /// # use aws_smithy_lang::runtime_schema::RuntimeSchemaSet;
+    /// # use aws_smithy_lang::{Model, ShapeId};
+    /// # use aws_smithy_types::{Document, Number};
+    /// # let model = Model::from_json_str("m.json", r#"{"smithy": "2.0", "shapes": {
+    /// #     "example#GetThingInput": {"type": "structure", "members": {}, "traits": {
+    /// #         "com.acme#rateLimit": {"perSecond": 10}}}
+    /// # }}"#)?;
+    /// let schemas = RuntimeSchemaSet::builder(&model)
+    ///     .retain_trait(&ShapeId::new("com.acme#rateLimit")?)
+    ///     .build()?;
+    /// let input = schemas.schema(&ShapeId::new("example#GetThingInput")?).unwrap();
+    /// let limit = input.traits().unwrap().document_fqn("com.acme#rateLimit").unwrap();
+    /// let per_second = &limit.as_object().unwrap()["perSecond"];
+    /// assert_eq!(per_second, &Document::Number(Number::PosInt(10)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// A trait set on a dedicated `Schema` field, such as `@jsonName`, stays on that field.
+    pub fn retain_trait(mut self, id: &ShapeId) -> Self {
+        self.options.traits.retain(id);
+        self
+    }
+
+    /// Never keeps trait `id` in a fallback trait map, whatever the
+    /// [`trait_retention`](Self::trait_retention) and whether or not it was passed to
+    /// [`retain_trait`](Self::retain_trait), in either order. Call it again for each
+    /// further trait to drop.
+    ///
+    /// Use this with [`TraitRetention::All`] to keep every trait except a few that nothing
+    /// reads from schemas, such as `@documentation`, which takes most of the memory that
+    /// `All` adds:
+    ///
+    /// ```
+    /// # use aws_smithy_lang::runtime_schema::{RuntimeSchemaSet, TraitRetention};
+    /// # use aws_smithy_lang::{Model, ShapeId};
+    /// # let model = Model::from_json_str("m.json", r#"{"smithy": "2.0", "shapes": {
+    /// #     "example#Thing": {"type": "structure", "members": {}, "traits": {
+    /// #         "smithy.api#documentation": "A thing.",
+    /// #         "com.acme#owner": "team"}}
+    /// # }}"#)?;
+    /// let schemas = RuntimeSchemaSet::builder(&model)
+    ///     .trait_retention(TraitRetention::All)
+    ///     .omit_trait(&ShapeId::new("smithy.api#documentation")?)
+    ///     .build()?;
+    /// let thing = schemas.schema(&ShapeId::new("example#Thing")?).unwrap();
+    /// let traits = thing.traits().unwrap();
+    /// assert_eq!(traits.string_fqn("com.acme#owner"), Some("team"));
+    /// assert!(!traits.contains_fqn("smithy.api#documentation"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// Omitting a [`SchemaDefaults`](TraitRetention::SchemaDefaults) trait hides it from
+    /// runtime code that reads it from these schemas, such as nullability or retry
+    /// handling. A trait set on a dedicated `Schema` field stays on that field.
+    pub fn omit_trait(mut self, id: &ShapeId) -> Self {
+        self.options.traits.omit(id);
         self
     }
 
