@@ -52,6 +52,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::task::{Poll, Waker};
 
+#[cfg(all(test, not(smithy_http_client_loom)))]
+mod prop_tests;
+
 /// Local waiter identity within one cell.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(in crate::client::pool) struct WaiterId(pub(in crate::client::pool) u64);
