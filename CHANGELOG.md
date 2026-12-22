@@ -1,4 +1,79 @@
 <!-- Do not manually edit this file. Use the `changelogger` tool. -->
+December 22nd, 2026
+===================
+**Breaking Changes:**
+- :bug::warning: (all) Servers now send an empty response header for an `@httpHeader` member set to an empty value (`""` or an empty list), instead of omitting the header, so clients read the member back as empty rather than as unset. Empty strings in a header list are now sent as `""` instead of being dropped.
+
+**New this release:**
+- :tada: (all, [smithy-rs#5096](https://github.com/smithy-lang/smithy-rs/issues/5096)) `aws-smithy-schema`'s `TraitMap` reads a trait the same way whether generated code stored
+    it as a typed entry or a schema builder running from a loaded model stored it as a
+    document, and generated schemas build each trait map with one allocation.
+
+    - **Shared reads:** `TraitMap::string` and `string_fqn` return the value of a static
+      `StringTrait` or of a string document of either kind, so a string trait such as
+      `@error` reads the same from a generated map and from one built at runtime.
+      `contains` and `document` already do this for annotation and structured traits
+    - **Smaller maps:** `TraitMap` stores its static entries in an exact-size boxed slice
+      instead of a `HashMap`, which shrinks it from 64 to 32 bytes and makes a lookup a
+      short scan. It implements `FromIterator` and `Extend` for `Box<dyn Trait>`, which
+      generated client code uses to build each map with one allocation, and `TraitMap::new`
+      is a `const fn`
+- :tada: (all, [smithy-rs#5096](https://github.com/smithy-lang/smithy-rs/issues/5096)) `aws-smithy-schema`'s `TraitMap` has typed lookups, and can hold traits whose
+    shape IDs are not `'static`, such as the traits of a model loaded at runtime.
+
+    - **Typed lookups:** `TraitMap::get_as` and `get_as_fqn` return the static
+      entry with a given ID if it has the requested type, and
+      `Schema::get_fallback_trait_as` does the same for a schema's fallback trait map
+    - **Runtime entries:** `TraitMap::insert_runtime_document` stores a `Document`
+      value under a shape ID the map holds as an `Arc<str>`, so maps can share one
+      allocation per distinct trait ID, and `extend_runtime_documents` adds several
+      with one allocation. `resolve` and `resolve_fqn` return a `ResolvedTrait` for
+      a static or runtime entry, and `document` and `document_fqn` return a value
+      stored as a runtime entry or a static `DocumentTrait`. Inserting either kind
+      replaces an entry of either kind with the same ID. `get` still returns only
+      static entries, while `contains`, `len`, and `is_empty` count both kinds
+- :tada: (server) New standard server metrics are available:
+
+    | Metric | Description |
+    |--------|-------------|
+    | `smithy_server_request_body_read_length` | Bytes of request body data the service read |
+    | `smithy_server_response_body_sent_length` | Bytes of response body data the service sent |
+    | `smithy_server_success_processing_time` | `smithy_server_processing_time`, published only for requests that succeeded |
+    | `smithy_server_internal_server_error` | Whether the request failed because of the server, with a response that wasn't serialized from a modeled error, such as a response constructed by a layer or HTTP plugin |
+
+    A panic that unwinds out of the Smithy service or its response body is now classified as a server
+    error, with an `OutcomeSource::Internal` source, whether or not middleware surrounding the service
+    catches it. Previously, a panic in the handler left the request without an outcome, so
+    `smithy_server_success`, `smithy_server_client_error`, `smithy_server_server_error` and
+    `smithy_server_internal_server_error` were absent, and a panic while sending the response body kept
+    the response's outcome, even if it was a success.
+
+    Refer to the `aws-smithy-http-server-metrics` crate root documentation for details about these and
+    other standard server metrics.
+- :tada: (client) Add `aws_smithy_observability::global::is_current_telemetry_provider(&Weak<TelemetryProvider>)`, which checks whether a provider is still the global one without taking a lock or touching its reference count. Callers can cache values derived from the provider, hold a `Weak` to it, and rebuild when it is replaced.
+- :bug: (server) The `ValidationException` message for a `uniqueItems` violation no longer lists the indices of the duplicate items, matching the Smithy protocol tests.
+- :bug: (client, [smithy-rs#4896](https://github.com/smithy-lang/smithy-rs/issues/4896)) Fix a possible deadlock in the opt-in connection pool when a custom async executor's waker re-enters the pool from its `clone` or `drop` callback. Tokio is not affected.
+- :bug: (client) The `Debug` output of `aws_smithy_runtime_api::http::Request` no longer includes the body, and shows the value of each query param as its length, for example `key=** redacted (length=14) **`. The orchestrator's TRACE log of each request it sends uses this output.
+- :bug: (client) Upload stalled stream protection no longer fails a request whose body is not yet ready to produce more data. Such a request could fail with "minimum throughput was specified at 1 B/s, but throughput of 0 B/s was observed" once the body waited longer than the grace period. With this change, stalled stream protection no longer ends an upload because its request body never produces more data. And if a request body waits to produce more data, stalled stream protection detects a server that stops reading only once the HTTP client stops taking data from the body, which can take several MiB. Use an operation timeout to bound such uploads, or an operation attempt timeout to bound each attempt.
+- :bug: (client, [smithy-rs#5164](https://github.com/smithy-lang/smithy-rs/issues/5164)) Fix memory growth in the opt-in connection pool when it sends requests to many distinct origins. When the pool adds state for new origins, it now releases the state of earlier origins that no request or connection uses. Origins with a `max_connections_per_host` limit keep their state until the pool is dropped.
+- :bug: (client) `MetricsRuntimePlugin` no longer rebuilds its interceptors and re-creates its five histograms on every request. The interceptors are built once with the plugin, and the instruments are created once per global telemetry provider and reused until the provider is replaced.
+- :bug: (all) The `Debug` output of `Headers` in `aws-smithy-runtime-api`, which the orchestrator writes to the `transmitting request` TRACE event, now also redacts the values of the `x-aws-ec2-metadata-token`, `x-amz-bearer`, `grafana-token` and `dpop` headers, and of 14 headers whose values AWS service models mark `@sensitive`, such as `x-amz-server-side-encryption-context`. `Headers` now also keeps the sensitive flag of an `http` 0.2 `HeaderValue` passed to `insert` or `append`, and an error about a value marked sensitive no longer repeats the value. Clients that use the generated serializers, such as Amazon S3, now mark values of `@sensitive` members bound with `@httpHeader` or `@httpPrefixHeaders`, and every header value of a `@sensitive` input, as sensitive, as clients that use schema-based serialization already do. Generated servers do the same for response headers, unless they enable `schemaSerde`; with the `unredacted-logging` feature, these values now print as `Sensitive`. The generated serializers now also compile for an `@httpPrefixHeaders` map whose values are `@sensitive`. The `@httpApiKey` auth scheme marks the API key header as sensitive. On HTTP/2 connections, header values marked sensitive are sent as never-indexed HPACK literals, so a value repeated on every request is sent in full each time instead of as a reference to an earlier request.
+- :bug: (client) `ProxyConfig::with_basic_auth` now sends the user name and password exactly as given, including reserved URL characters such as `@`, `:`, `/`, `?`, `#` and `%`, and non-ASCII characters. Values that were percent-encoded by hand to work around this, such as `%40` for `@`, are now sent literally, so pass them unencoded. In `aws-smithy-http-client`, a connector built without a TLS provider now fails HTTPS requests that its proxy configuration matches, because those requests need a TLS provider.
+- :bug: (server) An unset `@httpPayload` member that targets a structure is now sent as an empty response body instead of an empty structure (e.g. `{}`), so clients read the member back as unset.
+- :bug: (client, @patrick-immometrica) Response bodies wrapped for checksum validation report the inner body's `size_hint` again, so `ByteStream::size_hint()` on e.g. S3 `GetObject` is no longer unknown.
+    When the inner body reports its end with the last data frame, the checksum is now verified on that frame and a mismatch is returned in its place, so a consumer that stops reading once it has every byte (such as hyper serving the body with a `Content-Length`) still sees the mismatch.
+    A response body shorter or longer than its `Content-Length` no longer reports its end or an exact size, so a consumer that stops reading at either (such as hyper) reads on to the `Content-Length` error, and the checksum is not verified on data of the wrong length.
+- :bug: (all, [smithy-rs#841](https://github.com/smithy-lang/smithy-rs/issues/841)) JSON `epoch-seconds` timestamps with a fractional part are now decoded exactly. Previously, about half of all millisecond values came back one millisecond low, for example `1398796238.123` as `1398796238.122999906`.
+- :bug: (all, [smithy-rs#5071](https://github.com/smithy-lang/smithy-rs/issues/5071)) The `@default` value of a blob member is now base64-decoded, as the [Smithy spec](https://smithy.io/2.0/spec/type-refinement-traits.html#default-value-constraints) requires. Previously, the bytes of the base64-encoded string itself were used as the default, so `@default("YWJj")` produced the bytes `YWJj` instead of `abc`.
+- :bug: (all) Event stream receivers now check each message's length prefix as soon as it arrives, so a message whose length prefix fails its checksum is rejected without waiting for the rest of it. Servers also reject a message that declares more than 128 KiB of headers or 24 MiB of payload, as the event stream specification requires of services. Clients don't apply these limits. After a message fails to decode, the receiver ends the stream: the next `recv()` returns `Ok(None)`. Data frames shorter than 8 KiB are now copied into one buffer instead of being kept one by one.
+- :bug: (all, @aad1tyaaaaa) `i64::try_from(Number::Float(2^63))` and `u64::try_from(Number::Float(2^64))` now return an error instead of `i64::MAX` and `u64::MAX`. Those float values are one past the integer range, but the conversion check compared them through `f64`, where `i64::MAX` and `u64::MAX` round up to the same values.
+
+**Contributors**
+Thank you for your contributions! ❤
+- @aad1tyaaaaa
+- @patrick-immometrica
+
+
 December 11th, 2026
 ===================
 **Breaking Changes:**
