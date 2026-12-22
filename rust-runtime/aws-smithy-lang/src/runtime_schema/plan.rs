@@ -15,6 +15,7 @@
 
 use super::facts::{OperationFacts, TraitFacts};
 use super::owner::{SchemaHandle, SchemaSlot, SliceHandle};
+use super::retention::TraitPolicy;
 use super::SchemaBuildError;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticSet};
 use crate::model::ModelData;
@@ -66,6 +67,8 @@ pub(super) struct Options {
     pub(super) max_plan_entries: u32,
     /// When to build schemas.
     pub(super) materialization: super::Materialization,
+    /// Which traits without a dedicated `Schema` field the schemas keep.
+    pub(super) traits: TraitPolicy,
 }
 
 /// What a set contains. Borrows nothing; refers to model shapes by position.
@@ -85,6 +88,8 @@ pub(super) struct Plan {
     /// Selected operations in selection order: model order, or sorted by shape ID for a
     /// service.
     pub(super) operations: IndexMap<ShapeId, OperationPlan>,
+    /// Which traits without a dedicated `Schema` field the schemas keep.
+    pub(super) traits: TraitPolicy,
 }
 
 /// A selected data shape: where it is in the model, which [`Plan::members`] are its members,
@@ -184,31 +189,44 @@ pub(super) enum Slot {
 impl Plan {
     /// The slot of a selected root or member, or `None` if `id` was not selected.
     pub(super) fn slot(&self, data: &ModelData, id: &ShapeId) -> Option<Slot> {
-        let index = *self.root_index.get(data.root_position(id)?)?;
-        if index == NOT_SELECTED {
+        match id.member() {
+            None => self.selected_root(data, id.as_str()).map(Slot::Root),
+            Some(name) => self
+                .selected_member(data, id.root_str(), name)
+                .map(Slot::Member),
+        }
+    }
+
+    /// The index in [`Plan::roots`] of the selected root whose absolute ID is `root`, or `None`
+    /// if it was not selected. `root` is not parsed: a member ID or an invalid ID is `None`.
+    fn selected_root(&self, data: &ModelData, root: &str) -> Option<usize> {
+        let index = *self.root_index.get(data.root_position_of(root)?)?;
+        (index != NOT_SELECTED).then_some(index as usize)
+    }
+
+    /// The index in [`Plan::members`] of member `name` of the selected root whose absolute ID
+    /// is `root`, or `None` if either was not selected. Neither is parsed.
+    pub(super) fn selected_member(
+        &self,
+        data: &ModelData,
+        root: &str,
+        name: &str,
+    ) -> Option<usize> {
+        let root = &self.roots[self.selected_root(data, root)?];
+        if root.member_len == 0 {
             return None;
         }
-        let index = index as usize;
-        match id.member() {
-            None => Some(Slot::Root(index)),
-            Some(name) => {
-                let root = &self.roots[index];
-                if root.member_len == 0 {
-                    return None;
-                }
-                let shape = data.root_at(root.model_position as usize);
-                // Comparing a few names is faster than hashing one.
-                let position = if root.member_len <= 8 {
-                    ShapeView::new(data, shape)
-                        .members()
-                        .iter()
-                        .position(|member| member.name() == name)?
-                } else {
-                    shape.member_index(name)?
-                };
-                Some(Slot::Member(root.member_start as usize + position))
-            }
-        }
+        let shape = data.root_at(root.model_position as usize);
+        // Comparing a few names is faster than hashing one.
+        let position = if root.member_len <= 8 {
+            ShapeView::new(data, shape)
+                .members()
+                .iter()
+                .position(|member| member.name() == name)?
+        } else {
+            shape.member_index(name)?
+        };
+        Some(root.member_start as usize + position)
     }
 
     /// The published schema in `slot`, if materialized.
@@ -734,6 +752,7 @@ pub(super) fn plan<'m>(
         root_index: by_position.into(),
         members: members.into(),
         operations,
+        traits: options.traits.clone(),
     };
     Ok((plan, prepared))
 }

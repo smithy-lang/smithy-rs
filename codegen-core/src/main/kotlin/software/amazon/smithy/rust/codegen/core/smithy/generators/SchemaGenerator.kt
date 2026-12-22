@@ -1529,7 +1529,7 @@ class SchemaGenerator(
             else -> throw IllegalArgumentException("Unsupported shape type: ${shape.type}")
         }
 
-    /** Generates `map.insert(...)` calls for traits that are NOT known direct fields on Schema. */
+    /** Scope for the `Box<dyn Trait>` entries of traits that are NOT known direct fields on Schema. */
     private val unknownTraitScope by lazy {
         arrayOf(
             "AnnotationTrait" to smithySchema.resolve("AnnotationTrait"),
@@ -1541,21 +1541,24 @@ class SchemaGenerator(
         )
     }
 
-    private fun generateUnknownTraitInsertions(shape: Shape) =
+    /** The filtered traits on [shape] that are NOT known direct fields on Schema. */
+    private fun unknownTraits(shape: Shape) = traitFilter.traitsFor(shape).filter { knownTraitSetter(it) == null }
+
+    /**
+     * Generates one `Box<dyn Trait>` array element per trait in [traits], each followed by a
+     * comma.
+     */
+    private fun generateUnknownTraitEntries(traits: List<SmithyTrait>) =
         writable {
             val codegenScope = unknownTraitScope
-            for (trait in traitFilter.traitsFor(shape)) {
-                // Skip known traits — they're handled by with_*() setters
-                if (knownTraitSetter(trait) != null) continue
-
+            for (trait in traits) {
                 // Check extension for custom rendering
                 val customProvider = traitExtension.providerFor(trait)
                 if (customProvider != null) {
                     val customWritable = customProvider.render(trait)
                     if (customWritable != null) {
-                        rust("map.insert(")
                         customWritable(this)
-                        rust(");")
+                        rust(",")
                         continue
                     }
                 }
@@ -1566,12 +1569,12 @@ class SchemaGenerator(
                 val stringValue = trait.stringValue()
                 if (trait.isAnnotationTrait()) {
                     rustTemplate(
-                        """map.insert(Box::new(#{AnnotationTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"))));""",
+                        """Box::new(#{AnnotationTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"))),""",
                         *codegenScope,
                     )
                 } else if (stringValue != null) {
                     rustTemplate(
-                        """map.insert(Box::new(#{StringTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), ${templateEscape(stringValue).dq()})));""",
+                        """Box::new(#{StringTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), ${templateEscape(stringValue).dq()})),""",
                         *codegenScope,
                     )
                 } else {
@@ -1583,7 +1586,7 @@ class SchemaGenerator(
                     // unknown trait values "should be represented with a document data
                     // type").
                     rustTemplate(
-                        """map.insert(Box::new(#{DocumentTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), #{docValue})));""",
+                        """Box::new(#{DocumentTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), #{docValue})),""",
                         *codegenScope,
                         "docValue" to nodeToDocument(trait.toNode()),
                     )
@@ -1958,10 +1961,6 @@ class SchemaGenerator(
             else -> ""
         }
 
-    /** Returns true if the shape has any filtered traits that are NOT known direct fields. */
-    private fun hasUnknownTraits(shape: Shape): Boolean =
-        traitFilter.traitsFor(shape).any { knownTraitSetter(it) == null }
-
     /**
      * Emits a `TraitMap` static for [shape]'s filtered traits that are NOT known direct fields on
      * `Schema` and returns the `.with_traits(..)` call to append to its schema, or an empty string
@@ -1974,19 +1973,25 @@ class SchemaGenerator(
         constName: String,
         shape: Shape,
     ): String {
-        if (!hasUnknownTraits(shape)) {
+        val traits = unknownTraits(shape)
+        if (traits.isEmpty()) {
             return ""
         }
+        // An array with an explicit element type, so each entry coerces to `Box<dyn Trait>`, and
+        // `from_iter` allocates the map's entries once.
         writer.rustTemplate(
             """
             static ${constName}_TRAITS: std::sync::LazyLock<#{TraitMap}> = std::sync::LazyLock::new(|| {
-                let mut map = #{TraitMap}::new();
-                #{insertions}
-                map
+                let traits: [#{Box}<dyn #{Trait}>; ${traits.size}] = [
+                    #{entries}
+                ];
+                #{TraitMap}::from_iter(traits)
             });
             """,
+            *RuntimeType.preludeScope,
             "TraitMap" to smithySchema.resolve("TraitMap"),
-            "insertions" to generateUnknownTraitInsertions(shape),
+            "Trait" to smithySchema.resolve("Trait"),
+            "entries" to generateUnknownTraitEntries(traits),
         )
         return "\n.with_traits(&${constName}_TRAITS)"
     }
