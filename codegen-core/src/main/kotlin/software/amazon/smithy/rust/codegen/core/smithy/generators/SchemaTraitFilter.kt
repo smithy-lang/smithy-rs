@@ -49,6 +49,10 @@ class SchemaTraitFilter(
         /**
          * Default set of trait ShapeIds to include in schemas.
          * These are the unconditional YES entries from the SEP appendix table.
+         *
+         * `TraitRetention::SchemaDefaults` in `aws-smithy-lang`'s `runtime_schema/retention.rs`
+         * retains this list's entries that have no dedicated `Schema` field, plus core traits
+         * that runtime code reads; keep the two in sync.
          */
         val DEFAULT_INCLUDED_TRAITS: Set<ShapeId> =
             setOf(
