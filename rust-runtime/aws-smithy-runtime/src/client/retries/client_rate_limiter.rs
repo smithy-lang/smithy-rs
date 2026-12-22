@@ -1069,10 +1069,10 @@ mod tests {
     // 16 threads share a clock that only moves forward. Nothing may be taken for a step back.
     #[test]
     fn test_concurrent_callers_never_move_the_throttle_time() {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::{AtomicU32, Ordering};
         let crl = ClientRateLimiter::new(1000.0);
         crl.update_rate_limiter(1000.0, true);
-        let ticks = AtomicU64::new(1);
+        let ticks = AtomicU32::new(1);
         let now = || 1000.0 + ticks.fetch_add(1, Ordering::SeqCst) as f64 * 1e-6;
         std::thread::scope(|s| {
             for _ in 0..16 {
