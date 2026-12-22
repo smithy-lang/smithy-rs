@@ -144,7 +144,12 @@ normal = ["hmac", "sha2", "p256", "ecdsa"]
 development = ["sha2"]
 
 [package.metadata.docs.rs]
-all-features = true
+# Not `all-features`: that would enable `aws-lc-rs-fips`, and a documentation build compiles the
+# dependencies of every feature it enables, so the FIPS 140-3 validated AWS-LC module would be built
+# from source — CMake, Go and Perl. `aws-lc-rs` covers the same code paths on the non-FIPS build, and
+# implies the internal `__aws-lc-rs`.
+all-features = false
+features = ["http0-compat", "http1", "sign-http", "sign-eventstream", "sigv4a", "aws-lc-rs"]
 targets = ["x86_64-unknown-linux-gnu"]
 cargo-args = ["-Zunstable-options", "-Zrustdoc-scrape-examples"]
 rustdoc-args = ["--cfg", "docsrs"]
