@@ -1,6 +1,6 @@
 [package]
 name = "aws-config"
-version = "1.15.0"
+version = "1.15.1"
 authors = [
     "AWS Rust SDK Team <aws-sdk-rust@amazon.com>",
     "Russell Cohen <rcoh@amazon.com>",
@@ -134,7 +134,24 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [package.metadata.docs.rs]
-all-features = true
+# Not `all-features`: that would enable `aws-lc-fips`, and a documentation build compiles the
+# dependencies of every feature it enables, so the FIPS 140-3 validated AWS-LC module would be built
+# from source — CMake, Go and Perl. The feature only forwards to the runtime and service crates, so
+# nothing in this crate's own documentation depends on it.
+all-features = false
+features = [
+    "behavior-version-latest",
+    "credentials-process",
+    "rt-tokio",
+    "client-hyper",
+    "rustls",
+    "default-https-client",
+    "legacy-client",
+    "sso",
+    "credentials-login",
+    "test-util",
+    "allow-compilation",
+]
 targets = ["x86_64-unknown-linux-gnu"]
 cargo-args = ["-Zunstable-options", "-Zrustdoc-scrape-examples"]
 rustdoc-args = ["--cfg", "docsrs"]
