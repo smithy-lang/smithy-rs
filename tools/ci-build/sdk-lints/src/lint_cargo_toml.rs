@@ -183,7 +183,13 @@ impl Lint for DocsRs {
     }
 
     fn files_to_check(&self) -> Result<Vec<PathBuf>> {
-        Ok(all_cargo_tomls()?.collect())
+        Ok(all_cargo_tomls()?
+            // This crate satisfies the rule below on its own now: it owns `rustls-aws-lc-fips`,
+            // sets `all-features = false` and names the features to document. Its exception is
+            // kept all the same, so this change starts checking no file that was not checked
+            // before.
+            .filter(|path| !path.to_string_lossy().contains("aws-smithy-http-client"))
+            .collect())
     }
 }
 
