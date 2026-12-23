@@ -7,6 +7,8 @@ package software.amazon.smithy.rust.codegen.serde
 
 import software.amazon.smithy.codegen.core.Symbol
 import software.amazon.smithy.model.knowledge.TopDownIndex
+import software.amazon.smithy.model.shapes.BigDecimalShape
+import software.amazon.smithy.model.shapes.BigIntegerShape
 import software.amazon.smithy.model.shapes.BlobShape
 import software.amazon.smithy.model.shapes.BooleanShape
 import software.amazon.smithy.model.shapes.CollectionShape
@@ -221,10 +223,14 @@ class SerializeImplGenerator(private val codegenContext: CodegenContext) {
      * For enums, it adds `as_str()` to convert it into a string directly.
      */
     private fun serializeNumber(shape: NumberShape): RuntimeType {
-        val numericType = SimpleShapes.getValue(shape::class)
         return when (shape) {
             is FloatShape, is DoubleShape -> serializeFloat(shape)
-            else ->
+            is BigIntegerShape ->
+                serializeBigNumber("SerializeBigInteger", RuntimeType.bigInteger(codegenContext.runtimeConfig))
+            is BigDecimalShape ->
+                serializeBigNumber("SerializeBigDecimal", RuntimeType.bigDecimal(codegenContext.runtimeConfig))
+            else -> {
+                val numericType = SimpleShapes.getValue(shape::class)
                 RuntimeType.forInlineFun(
                     numericType.toString(),
                     PrimitiveShapesModule,
@@ -233,8 +239,26 @@ class SerializeImplGenerator(private val codegenContext: CodegenContext) {
                         rustTemplate("self.value.serialize(serializer)")
                     }
                 }
+            }
         }
     }
+
+    /**
+     * Serialize a `BigInteger` or `BigDecimal` as a string holding its exact text.
+     *
+     * `serde` has no format-independent way to write a number of arbitrary precision, so a string keeps every digit
+     * in every format. The `serde` implementations these types have in `aws-smithy-types` (behind `aws_sdk_unstable`)
+     * use the same form, and the generated `Deserialize` implementations read it back.
+     */
+    private fun serializeBigNumber(
+        name: String,
+        type: RuntimeType,
+    ): RuntimeType =
+        RuntimeType.forInlineFun(name, PrimitiveShapesModule) {
+            implSerializeConfigured(type.toSymbol()) {
+                rust("serializer.serialize_str(self.value.as_ref())")
+            }
+        }
 
     private fun serializeFloat(shape: NumberShape): RuntimeType {
         val numericType = SimpleShapes.getValue(shape::class)
