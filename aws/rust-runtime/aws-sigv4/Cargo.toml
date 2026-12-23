@@ -167,6 +167,9 @@ development = ["sha2", "p256"]
 # dependencies of every feature it enables, so the FIPS 140-3 validated AWS-LC module would be built
 # from source — CMake, Go and Perl. `aws-lc-rs` covers the same code paths on the non-FIPS build, and
 # implies the internal `__aws-lc-rs`.
+#
+# `openssl` too: `openssl-sys` needs a system OpenSSL to build, and `aws-lc-rs` above takes
+# precedence, so the OpenSSL arm would not be compiled here anyway.
 all-features = false
 features = ["http0-compat", "http1", "sign-http", "sign-eventstream", "sigv4a", "aws-lc-rs"]
 targets = ["x86_64-unknown-linux-gnu"]
