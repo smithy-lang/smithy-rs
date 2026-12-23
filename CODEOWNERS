@@ -6,6 +6,7 @@
 /rust-runtime/aws-smithy-http-server/               @smithy-lang/smithy-rs-server
 /rust-runtime/aws-smithy-legacy-http-server/        @smithy-lang/smithy-rs-server
 /rust-runtime/aws-smithy-http-server-metrics        @smithy-lang/smithy-rs-server
+/rust-runtime/aws-smithy-http-server-util/          @smithy-lang/smithy-rs-server
 
 # Python Server
 /codegen-server-test/python/                        @smithy-lang/smithy-rs-server

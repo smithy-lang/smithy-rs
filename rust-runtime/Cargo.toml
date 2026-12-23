@@ -14,6 +14,7 @@ members = [
     "aws-smithy-http-server",
     "aws-smithy-http-server-metrics",
     "aws-smithy-http-server-python",
+    "aws-smithy-http-server-util",
     "aws-smithy-json",
     "aws-smithy-lang",
     "aws-smithy-legacy-http",

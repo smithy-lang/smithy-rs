@@ -627,6 +627,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-smithy-http-server-util"
+version = "0.1.0"
+dependencies = [
+ "aws-smithy-http-server",
+ "http 1.6.0",
+ "hyper 1.12.0",
+ "tower 0.5.3",
+]
+
+[[package]]
 name = "aws-smithy-json"
 version = "0.65.3"
 dependencies = [
