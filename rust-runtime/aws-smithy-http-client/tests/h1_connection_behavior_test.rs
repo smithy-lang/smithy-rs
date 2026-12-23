@@ -2332,3 +2332,188 @@ mod request_body_polling {
         polling_stops_only_after_the_request_body_returns_data(&PartitionedConnectionPool).await;
     }
 }
+
+mod expect_continue {
+    use super::*;
+
+    const BODY: &[u8] = b"held request body";
+    const HEAD_LIMIT: usize = 64 * 1024;
+
+    fn expect_continue_request(url: &str) -> HttpRequest {
+        let mut request = request_with_body(url, BODY);
+        request.headers_mut().insert("expect", "100-continue");
+        request
+    }
+
+    /// The held request body is sent once the server answers `100 Continue`.
+    async fn body_is_sent_after_100_continue(backend: &dyn HttpClientBackend) {
+        let harness = ConnectionTestHarness::builder()
+            .endpoint(
+                IP1,
+                SocketScript::new()
+                    .read_until(b"\r\n\r\n", HEAD_LIMIT)
+                    .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                    .expect_bytes(BODY)
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await_client_close(),
+            )
+            .build()
+            .await
+            .expect("harness should start");
+        // Far beyond the request deadline, so only `100 Continue` can release the body.
+        let client = backend.build(BackendConfig {
+            expect_continue_timeout: Some(Duration::from_secs(60)),
+            ..Default::default()
+        });
+        let connector = test_client::connector(&client);
+
+        let (status, body) = test_client::send_and_collect(
+            &connector,
+            expect_continue_request(&harness.endpoint_url()),
+        )
+        .await;
+        assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
+
+        shutdown_harness(harness, connector, client)
+            .await
+            .expect("clean harness shutdown");
+    }
+
+    #[tokio::test]
+    async fn test_body_is_sent_after_100_continue_with_hyper_util_legacy_pool() {
+        body_is_sent_after_100_continue(&HyperUtilLegacyPool).await;
+    }
+
+    #[tokio::test]
+    async fn test_body_is_sent_after_100_continue_with_partitioned_connection_pool() {
+        body_is_sent_after_100_continue(&PartitionedConnectionPool).await;
+    }
+
+    /// A final response that arrives before `100 Continue` is returned intact, the held body
+    /// is never sent, and the connection is closed instead of being reused.
+    async fn final_response_before_100_continue_skips_body_and_closes_connection(
+        backend: &dyn HttpClientBackend,
+    ) {
+        let harness = ConnectionTestHarness::builder()
+            .endpoint(
+                IP1,
+                SocketScript::new()
+                    .read_until(b"\r\n\r\n", HEAD_LIMIT)
+                    // Only `100 Continue` releases the body, not another interim response.
+                    .write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n")
+                    .write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nslow!",
+                    )
+                    // Fails the script if any request-body byte arrives.
+                    .await_client_close(),
+            )
+            .build()
+            .await
+            .expect("harness should start");
+        // Far beyond the event wait, so only the final response can close the connection.
+        let client = backend.build(BackendConfig {
+            expect_continue_timeout: Some(Duration::from_secs(60)),
+            ..Default::default()
+        });
+        let connector = test_client::connector(&client);
+
+        let mut response =
+            test_client::send_request(&connector, expect_continue_request(&harness.endpoint_url()))
+                .await
+                .expect("the final response should be returned");
+        let body = response
+            .body_mut()
+            .collect()
+            .await
+            .expect("response body should be readable")
+            .to_bytes();
+        assert_eq!(
+            (response.status().as_u16(), body.as_ref()),
+            (503, b"slow!".as_slice())
+        );
+        // Let Hyper finish the response first, so only dropping it can release the held body.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(response);
+        harness
+            .wait_for_event(test_client::WAIT, |event| {
+                matches!(
+                    event,
+                    ConnectionEvent::ConnectionClosed {
+                        reason: ConnectionCloseReason::ClientClosed,
+                        ..
+                    }
+                )
+            })
+            .await
+            .expect("the client should close the connection instead of sending the body");
+
+        shutdown_harness(harness, connector, client)
+            .await
+            .expect("clean harness shutdown");
+    }
+
+    #[tokio::test]
+    async fn test_final_response_before_100_continue_skips_body_and_closes_connection_with_hyper_util_legacy_pool(
+    ) {
+        final_response_before_100_continue_skips_body_and_closes_connection(&HyperUtilLegacyPool)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_final_response_before_100_continue_skips_body_and_closes_connection_with_partitioned_connection_pool(
+    ) {
+        final_response_before_100_continue_skips_body_and_closes_connection(
+            &PartitionedConnectionPool,
+        )
+        .await;
+    }
+
+    /// A server that never answers gets the body once the configured wait has passed.
+    async fn missing_100_continue_sends_body_after_wait(backend: &dyn HttpClientBackend) {
+        let wait = Duration::from_millis(300);
+        let harness = ConnectionTestHarness::builder()
+            .endpoint(
+                IP1,
+                SocketScript::new()
+                    .read_until(b"\r\n\r\n", HEAD_LIMIT)
+                    .expect_bytes(BODY)
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await_client_close(),
+            )
+            .build()
+            .await
+            .expect("harness should start");
+        let client = backend.build(BackendConfig {
+            expect_continue_timeout: Some(wait),
+            ..Default::default()
+        });
+        let connector = test_client::connector(&client);
+
+        let start = tokio::time::Instant::now();
+        let (status, body) = test_client::send_and_collect(
+            &connector,
+            expect_continue_request(&harness.endpoint_url()),
+        )
+        .await;
+        assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= wait && elapsed < 3 * wait,
+            "body should be sent once the {wait:?} wait passes, took {elapsed:?}"
+        );
+
+        shutdown_harness(harness, connector, client)
+            .await
+            .expect("clean harness shutdown");
+    }
+
+    #[tokio::test]
+    async fn test_missing_100_continue_sends_body_after_wait_with_hyper_util_legacy_pool() {
+        missing_100_continue_sends_body_after_wait(&HyperUtilLegacyPool).await;
+    }
+
+    #[tokio::test]
+    async fn test_missing_100_continue_sends_body_after_wait_with_partitioned_connection_pool() {
+        missing_100_continue_sends_body_after_wait(&PartitionedConnectionPool).await;
+    }
+}

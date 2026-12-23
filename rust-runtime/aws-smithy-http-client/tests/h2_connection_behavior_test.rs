@@ -1929,3 +1929,78 @@ mod request_body_polling {
         polling_stops_only_after_the_request_body_returns_data(&PartitionedConnectionPool).await;
     }
 }
+
+mod expect_continue {
+    use super::*;
+    use aws_smithy_types::body::SdkBody;
+    use std::time::Duration;
+
+    const BODY: &str = "held request body";
+
+    fn expect_continue_request(url: String) -> HttpRequest {
+        let mut request = HttpRequest::new(SdkBody::from(BODY));
+        request.set_method("PUT").expect("valid HTTP method");
+        request.set_uri(url).expect("valid HTTP URI");
+        request
+            .headers_mut()
+            .insert("content-length", BODY.len().to_string());
+        request.headers_mut().insert("expect", "100-continue");
+        request
+    }
+
+    /// Hyper reports `100 Continue` only over HTTP/1, so a request to an HTTP/2 origin sends
+    /// its body without waiting and gets the response.
+    async fn expect_continue_over_http2_is_sent_without_waiting(backend: &dyn HttpsClientBackend) {
+        // Drained after the response, so a body still held is never received.
+        let receive = ManualGate::new();
+        receive.release();
+        let server = H2TestServer::builder()
+            .connections(H2ConnectionPlan::queue([H2ConnectionScript::new()
+                .fallback(H2StreamScript::respond_before_receiving_request_body(
+                    H2Response::ok("hello"),
+                    receive.waiter(),
+                ))]))
+            .start()
+            .await
+            .expect("H2 server should start");
+        let client = backend.build_https(
+            BackendConfig {
+                // Far beyond the request deadline, so a held body would fail the request.
+                expect_continue_timeout: Some(Duration::from_secs(60)),
+                ..Default::default()
+            },
+            rustls_aws_lc(),
+            test_tls::SERVER_IDENTITY.client_context(),
+        );
+        let connector = test_client::connector(&client);
+
+        let (status, body) =
+            test_client::send_and_collect(&connector, expect_continue_request(server.url("/")))
+                .await;
+        assert_eq!((status, body.as_slice()), (200, b"hello".as_slice()));
+        tokio::time::timeout(test_client::WAIT, async {
+            while !server.events().iter().any(|event| {
+                matches!(event, H2Event::RequestBodyReceived { len, .. } if *len == BODY.len())
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("server should receive the whole request body");
+
+        drop(connector);
+        drop(client);
+        server.shutdown().await.expect("clean H2 server shutdown");
+    }
+
+    #[tokio::test]
+    async fn test_expect_continue_over_http2_is_sent_without_waiting_with_hyper_util_legacy_pool() {
+        expect_continue_over_http2_is_sent_without_waiting(&HyperUtilLegacyPool).await;
+    }
+
+    #[tokio::test]
+    async fn test_expect_continue_over_http2_is_sent_without_waiting_with_partitioned_connection_pool(
+    ) {
+        expect_continue_over_http2_is_sent_without_waiting(&PartitionedConnectionPool).await;
+    }
+}
