@@ -100,7 +100,12 @@ class AwsFluentClientDecorator : ClientCodegenDecorator {
         if (serviceHasHttpChecksumOperation(codegenContext)) {
             fipsDeps += "aws-smithy-checksums/aws-lc-rs-fips"
         }
-        rustCrate.mergeFeature(Feature("aws-lc-fips", default = false, fipsDeps))
+        //
+        // Kept out of the documentation build for the same reason it is not a default feature: `cargo doc`
+        // compiles the dependencies of every feature it enables, so documenting this one needs CMake, Go and
+        // Perl. The crate asks docs.rs for `all-features`, and Cargo has no way to exclude a single feature
+        // from that, so `enabledInDocsBuild = false` makes the manifest list the other features explicitly.
+        rustCrate.mergeFeature(Feature("aws-lc-fips", default = false, fipsDeps, enabledInDocsBuild = false))
 
         // There is no counterpart feature for the RustCrypto backend. `aws-sigv4` and `aws-smithy-checksums`
         // declare those crates without a feature gate, under `cfg(not(aws_sdk_fips_only))`, so a consumer who

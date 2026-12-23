@@ -191,7 +191,21 @@ class InlineDependency(
 
 fun InlineDependency.toType() = RuntimeType(module.fullyQualifiedPath(), this)
 
-data class Feature(val name: String, val default: Boolean, val deps: List<String>)
+data class Feature(
+    val name: String,
+    val default: Boolean,
+    val deps: List<String>,
+    /**
+     * Whether a documentation build may enable this feature.
+     *
+     * `false` for a feature whose dependencies need build tooling that a Rust toolchain alone does not
+     * provide — the FIPS 140-3 validated AWS-LC module is built from source and needs CMake, Go and Perl.
+     * A documentation build compiles every dependency it enables, so such a feature makes the crate
+     * undocumentable on a host without that tooling. [CargoTomlGenerator] keeps those features out of the
+     * `[package.metadata.docs.rs]` table it writes.
+     */
+    val enabledInDocsBuild: Boolean = true,
+)
 
 val DEV_ONLY_FEATURES = setOf("test-util", "legacy-test-util")
 

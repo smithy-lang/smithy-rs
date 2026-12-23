@@ -116,7 +116,55 @@ class CargoTomlGenerator(
                         .associate { it.name to it.toMap() },
                 "features" to cargoFeatures.toMap(),
             ).deepMergeWith(manifestCustomizations)
+                .let(::listDocsBuildFeaturesExplicitly)
 
         writer.writeWithNoFormatting(TomlWriter().write(cargoToml))
+    }
+
+    /**
+     * Replaces `[package.metadata.docs.rs] all-features = true` with the list of features a documentation
+     * build may enable, when some feature may not be enabled by one.
+     *
+     * A documentation build compiles the dependencies of every feature it enables, and `all-features` is a
+     * single switch: Cargo has no way to exclude one feature from it. A crate carrying a feature whose
+     * dependencies need CMake, Go and Perl — the FIPS 140-3 validated AWS-LC module — therefore cannot be
+     * documented on a host without that tooling, which is any host that only has a Rust toolchain. Naming
+     * the features instead documents everything else and builds nothing extra, since both docs.rs and
+     * `cargo brazil docsrs` read `features` in place of `all-features`.
+     *
+     * Features are left alone when none is excluded, so a crate with no such feature keeps `all-features`.
+     */
+    private fun listDocsBuildFeaturesExplicitly(cargoToml: Map<String, Any?>): Map<String, Any?> {
+        if (features.all { it.enabledInDocsBuild }) {
+            return cargoToml
+        }
+        // Only rewrite a table that is already there and already asks for every feature. A crate that
+        // configures docs.rs some other way, or not at all, is left as it is rather than given a table it
+        // never asked for.
+        val docsRs =
+            listOf("package", "metadata", "docs", "rs").fold(cargoToml as Any?) { table, key ->
+                (table as? Map<*, *>)?.get(key)
+            }
+        if ((docsRs as? Map<*, *>)?.get("all-features") != true) {
+            return cargoToml
+        }
+        return cargoToml.deepMergeWith(
+            mapOf(
+                "package" to
+                    mapOf(
+                        "metadata" to
+                            mapOf(
+                                "docs" to
+                                    mapOf(
+                                        "rs" to
+                                            mapOf(
+                                                "all-features" to false,
+                                                "features" to features.filter { it.enabledInDocsBuild }.map { it.name },
+                                            ),
+                                    ),
+                            ),
+                    ),
+            ),
+        )
     }
 }
