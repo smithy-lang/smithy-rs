@@ -14,6 +14,7 @@
 //! | [`TopDownIndex`] | Every operation and resource contained in a service or resource. |
 //! | [`OperationIndex`] | Normalized input/output, effective errors within a service, and which operations bind a structure. |
 //! | [`BottomUpIndex`] | The parents of an operation or resource within one service, reporting ambiguity instead of guessing. |
+//! | [`NullableIndex`] | Whether a member can be null, for a client, a server, or Smithy IDL 1.0 rules. |
 //! | [`PaginatedIndex`] | The effective pagination of an operation within one service, resolved to the input and output members it names. |
 //! | [`ServiceClosureIndex`] | Every shape and member reachable from a service, with constant-time membership tests. |
 //! | [`RelationshipIndex`] | Outgoing and incoming relationships of any shape or member. |
@@ -243,12 +244,14 @@
 
 mod bottom_up;
 mod data;
+mod nullable;
 mod operations;
 mod paginated;
 mod service_closure;
 mod top_down;
 
 pub use bottom_up::{AmbiguousParentError, BottomUpIndex, EntityView, ParentBinding, ParentChain};
+pub use nullable::{NullabilityCheckMode, NullableIndex};
 pub use operations::{OperationIndex, OperationKnowledge};
 pub use paginated::{PaginatedIndex, PaginationIndexError, PaginationInfo};
 pub use service_closure::{ServiceClosure, ServiceClosureIndex};
