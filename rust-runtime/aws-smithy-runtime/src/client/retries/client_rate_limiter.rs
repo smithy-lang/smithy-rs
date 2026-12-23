@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use crate::client::retries::RetryPartition;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tracing::debug;
 
@@ -98,12 +98,25 @@ impl ClientRateLimiter {
         ClientRateLimiterBuilder::new()
     }
 
+    #[cfg(test)]
     pub(crate) fn acquire_permission_to_send_a_request(
         &self,
         seconds_since_unix_epoch: f64,
         kind: RequestReason,
     ) -> Result<(), Duration> {
-        let mut it = self.inner.lock().unwrap();
+        self.acquire_permission_to_send_a_request_at(|| seconds_since_unix_epoch, kind)
+    }
+
+    /// `now` is called with the lock held, so calls see the time in the order they hold the lock
+    /// and a reading behind the latest one is a clock set back, never a late thread.
+    pub(crate) fn acquire_permission_to_send_a_request_at(
+        &self,
+        now: impl FnOnce() -> f64,
+        kind: RequestReason,
+    ) -> Result<(), Duration> {
+        let mut it = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let seconds_since_unix_epoch = now();
+        it.rebase_if_clock_moved_back(seconds_since_unix_epoch);
 
         if !it.enabled {
             // return early if we haven't encountered a throttling error yet
@@ -145,12 +158,24 @@ impl ClientRateLimiter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn update_rate_limiter(
         &self,
         seconds_since_unix_epoch: f64,
         is_throttling_error: bool,
     ) {
-        let mut it = self.inner.lock().unwrap();
+        self.update_rate_limiter_at(|| seconds_since_unix_epoch, is_throttling_error)
+    }
+
+    /// `now` is called with the lock held, as in `acquire_permission_to_send_a_request_at`.
+    pub(crate) fn update_rate_limiter_at(
+        &self,
+        now: impl FnOnce() -> f64,
+        is_throttling_error: bool,
+    ) {
+        let mut it = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let seconds_since_unix_epoch = now();
+        it.rebase_if_clock_moved_back(seconds_since_unix_epoch);
         it.update_tokens_retrieved_per_second(seconds_since_unix_epoch);
 
         let calculated_rate;
@@ -178,6 +203,27 @@ impl ClientRateLimiter {
 }
 
 impl Inner {
+    /// The time comes from a wall clock (`TimeSource`), which can be set back. It is read under
+    /// the lock, so a reading behind the latest one means the clock moved back: move the refill
+    /// and throttle times back by the same amount, so the jump counts as no elapsed time.
+    /// Otherwise the refill puts the bucket into debt and the time since the last throttle
+    /// shrinks, dropping the fill rate to its minimum.
+    fn rebase_if_clock_moved_back(&mut self, seconds_since_unix_epoch: f64) {
+        // Before the first refill `last_timestamp` is unset, and `time_of_last_throttle`
+        // holds the reading taken in `new()`.
+        let latest = self.last_timestamp.unwrap_or(self.time_of_last_throttle);
+        let back = latest - seconds_since_unix_epoch;
+        if back > 0.0 {
+            if self.last_timestamp.is_some() {
+                self.last_timestamp = Some(seconds_since_unix_epoch);
+            }
+            self.time_of_last_throttle -= back;
+            // Move the bucket by whole half seconds, so it stays on the grid
+            // `update_tokens_retrieved_per_second` divides by.
+            self.last_tx_rate_bucket -= (back * 2.0).round() / 2.0;
+        }
+    }
+
     fn refill(&mut self, seconds_since_unix_epoch: f64) {
         if let Some(last_timestamp) = self.last_timestamp {
             let fill_amount = (seconds_since_unix_epoch - last_timestamp) * self.fill_rate;
@@ -952,6 +998,232 @@ mod tests {
             inner.current_capacity >= 0.0,
             "capacity must never be negative, got: {}",
             inner.current_capacity
+        );
+    }
+
+    // Concurrent callers read the clock before taking the lock, so readings can arrive a little
+    // out of order. That must not inflate the measured rate.
+    #[tokio::test]
+    async fn test_out_of_order_readings_do_not_inflate_the_measured_rate() {
+        let crl = ClientRateLimiter::new(1000.0);
+        crl.update_rate_limiter(1000.1, false);
+        crl.update_rate_limiter(1000.2, false);
+        crl.update_rate_limiter(1000.3, false);
+        // read 0.1 ms before the previous response, but locked after it
+        crl.update_rate_limiter(1000.2999, false);
+        crl.update_rate_limiter(1000.4, true);
+        let fill_rate = crl.inner.lock().unwrap().fill_rate;
+        // on 159e051ef3: 22400
+        assert!(
+            fill_rate < 10.0,
+            "fill rate after the first throttle: {fill_rate}"
+        );
+    }
+
+    // The clock is read with the lock held, so concurrent callers cannot hand the limiter
+    // readings out of order.
+    #[test]
+    fn test_the_clock_is_read_under_the_lock() {
+        let crl = ClientRateLimiter::new(1000.0);
+        let held = |crl: &ClientRateLimiter| crl.inner.try_lock().is_err();
+        crl.update_rate_limiter_at(
+            || {
+                assert!(
+                    held(&crl),
+                    "update_rate_limiter_at read the clock without the lock"
+                );
+                1000.1
+            },
+            true,
+        );
+        let _ = crl.acquire_permission_to_send_a_request_at(
+            || {
+                assert!(held(&crl), "acquire read the clock without the lock");
+                1000.2
+            },
+            RequestReason::InitialRequest,
+        );
+    }
+
+    // A time source that panics once, with the lock held, must not leave the limiter unusable.
+    // The panic comes before any state changes, so the state behind the poisoned lock is whole.
+    #[test]
+    fn test_a_panicking_time_source_does_not_poison_the_limiter() {
+        let crl = ClientRateLimiter::new(1000.0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crl.update_rate_limiter_at(|| panic!("time source failed"), true)
+        }));
+        assert!(panicked.is_err());
+        assert!(crl.inner.lock().is_err(), "the panic poisoned the lock");
+        crl.update_rate_limiter(1000.0, true);
+        assert_eq!(
+            crl.inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .time_of_last_throttle,
+            1000.0
+        );
+        let _ = crl.acquire_permission_to_send_a_request(1000.1, RequestReason::InitialRequest);
+    }
+
+    // 16 threads share a clock that only moves forward. Nothing may be taken for a step back.
+    #[test]
+    fn test_concurrent_callers_never_move_the_throttle_time() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let crl = ClientRateLimiter::new(1000.0);
+        crl.update_rate_limiter(1000.0, true);
+        let ticks = AtomicU32::new(1);
+        let now = || 1000.0 + ticks.fetch_add(1, Ordering::SeqCst) as f64 * 1e-6;
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| {
+                    for _ in 0..1000 {
+                        let _ = crl.acquire_permission_to_send_a_request_at(
+                            now,
+                            RequestReason::InitialRequest,
+                        );
+                        crl.update_rate_limiter_at(now, false);
+                    }
+                });
+            }
+        });
+        assert_eq!(crl.inner.lock().unwrap().time_of_last_throttle, 1000.0);
+    }
+
+    // A step back of more than a second with a fractional part must keep the rate bucket on the
+    // half-second grid.
+    #[test]
+    fn test_fractional_step_back_keeps_the_bucket_on_the_grid() {
+        let crl = ClientRateLimiter::new(1000.0);
+        crl.update_rate_limiter(1000.1, false);
+        crl.update_rate_limiter(1000.2, false);
+        crl.update_rate_limiter(1000.3, false);
+        // set back 2.0001 s
+        crl.update_rate_limiter(998.2999, false);
+        let it = crl.inner.lock().unwrap();
+        assert_eq!(it.last_tx_rate_bucket, 998.0);
+        assert!(it.measured_tx_rate < 10.0, "{}", it.measured_tx_rate);
+    }
+
+    // A small step back (a time service's correction) must not put the bucket into debt that a
+    // cut fill rate then repays slowly.
+    #[test]
+    fn test_short_step_back_after_a_throttle_does_not_stall() {
+        fn wait_after(step: f64) -> Option<Duration> {
+            let crl = ClientRateLimiter::new(1000.0);
+            crl.update_rate_limiter(1000.0, false);
+            crl.update_rate_limiter(1000.0, false);
+            crl.update_rate_limiter(1000.5, true);
+            crl.update_rate_limiter(1000.5 - step, false);
+            crl.acquire_permission_to_send_a_request(1000.5 - step, RequestReason::InitialRequest)
+                .err()
+        }
+        let no_step = wait_after(0.0);
+        // before this fix: 1.66 s, 6.645 s and 8.36 s
+        for step in [0.5, 0.75, 0.999, 1.0, 1.001, 2.0] {
+            assert_eq!(wait_after(step), no_step, "step back of {step} s");
+        }
+    }
+
+    // The time source is a wall clock, which can be set back (by a time service stepping it, a
+    // person, or a VM restored from a snapshot). A step back must not put the bucket into debt.
+    #[tokio::test]
+    async fn test_clock_set_back_does_not_stall_requests() {
+        let crl = ClientRateLimiter::builder()
+            .time_of_last_throttle(1000.0)
+            .previous_time_bucket(1000.0)
+            .build();
+        crl.update_rate_limiter(1000.0, true);
+        // 2 s later the bucket holds a token, and the request takes it.
+        assert!(crl
+            .acquire_permission_to_send_a_request(1002.0, RequestReason::InitialRequest)
+            .is_ok());
+
+        // 2 s later still, the clock is set back 30 s.
+        let delay = crl
+            .acquire_permission_to_send_a_request(974.0, RequestReason::InitialRequest)
+            .expect_err("the bucket is empty");
+        // No more than refilling one token from empty at the minimum fill rate (0.5/s), not ~30 s.
+        assert!(
+            delay <= Duration::from_secs(2),
+            "a clock set back 30 s made a request wait {delay:?}"
+        );
+        let capacity = crl.inner.lock().unwrap().current_capacity;
+        assert!(capacity >= 0.0, "capacity went negative: {capacity}");
+    }
+
+    #[test]
+    fn test_clock_set_back_before_first_response_keeps_recovery_rate() {
+        fn requests_after_throttle(created_at: f64) -> usize {
+            let crl = ClientRateLimiter::new(created_at);
+            // The first response is a throttle. Try a request every 100 ms for 20 s.
+            let mut now = 1000.0;
+            crl.update_rate_limiter(now, true);
+            let mut acquired = 0;
+            for _ in 0..200 {
+                now += 0.1;
+                if crl
+                    .acquire_permission_to_send_a_request(now, RequestReason::InitialRequest)
+                    .is_ok()
+                {
+                    acquired += 1;
+                    crl.update_rate_limiter(now, false);
+                }
+            }
+            acquired
+        }
+
+        // A 30 s step back during the first request must not freeze the measured rate.
+        let no_step = requests_after_throttle(1000.0);
+        let stepped_back = requests_after_throttle(1030.0);
+        assert!(no_step > 100, "only {no_step} of 200 requests with no step");
+        assert_eq!(stepped_back, no_step);
+    }
+
+    // The refill also runs on every response before the first throttle, so a success, a step
+    // back, then the first throttle must not leave the bucket in debt either.
+    #[tokio::test]
+    async fn test_clock_set_back_before_first_throttle_does_not_stall_requests() {
+        let crl = ClientRateLimiter::new(1000.0);
+        crl.update_rate_limiter(1002.0, false);
+        crl.update_rate_limiter(1004.0, false);
+        // 2 s later, the clock is set back 10 s, and the next response is a throttle.
+        crl.update_rate_limiter(996.0, true);
+        let capacity = crl.inner.lock().unwrap().current_capacity;
+        assert!(capacity >= 0.0, "capacity went negative: {capacity}");
+        if let Err(delay) =
+            crl.acquire_permission_to_send_a_request(996.0, RequestReason::InitialRequest)
+        {
+            assert!(
+                delay <= Duration::from_secs(2),
+                "a clock set back 10 s made a request wait {delay:?}"
+            );
+        }
+    }
+
+    // A step back larger than the time since the last throttle must not drop the fill rate.
+    #[tokio::test]
+    async fn test_clock_set_back_keeps_the_recovered_rate() {
+        let crl = ClientRateLimiter::builder()
+            .time_of_last_throttle(1000.0)
+            .previous_time_bucket(1000.0)
+            .build();
+        crl.update_rate_limiter(1000.0, true);
+        let mut t = 1000.0;
+        // 20 s of 10 requests a second, every one a success.
+        for _ in 0..200 {
+            t += 0.1;
+            let _ = crl.acquire_permission_to_send_a_request(t, RequestReason::InitialRequest);
+            crl.update_rate_limiter(t, false);
+        }
+        let before = crl.inner.lock().unwrap().fill_rate;
+
+        // 0.1 s later the clock is set back 30 s, and the next response is a success.
+        crl.update_rate_limiter(t + 0.1 - 30.0, false);
+        let after = crl.inner.lock().unwrap().fill_rate;
+        assert!(
+            after >= before,
+            "a clock set back 30 s dropped the fill rate from {before} to {after}"
         );
     }
 }
