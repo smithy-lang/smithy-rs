@@ -253,6 +253,17 @@ impl ShapeId {
         }
     }
 
+    /// The allocation holding the absolute ID, or `None` for a [static](Self::from_static) ID.
+    /// Model loaders intern IDs, so clones of it share one allocation with every use of the
+    /// same ID in the input.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn shared_str(&self) -> Option<&Arc<str>> {
+        match &self.repr {
+            Repr::Static(_) => None,
+            Repr::Shared(s) => Some(s),
+        }
+    }
+
     /// The root shape ID: this ID without its member component.
     pub fn root(&self) -> ShapeId {
         if self.dollar_index == NO_MEMBER {
