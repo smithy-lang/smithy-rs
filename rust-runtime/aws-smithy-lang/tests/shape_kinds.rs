@@ -232,6 +232,34 @@ fn enum_shapes() {
 }
 
 #[test]
+fn string_enums() {
+    let model = load(concat!(
+        r#""a#E":{"type":"enum","members":{"A":{"target":"smithy.api#Unit"}}},"#,
+        r#""a#Legacy":{"type":"string","traits":{"smithy.api#enum":[{"value":"a"}]}},"#,
+        // Presence is enough: the trait value is not decoded.
+        r#""a#Malformed":{"type":"string","traits":{"smithy.api#enum":"oops"}},"#,
+        r#""a#Plain":{"type":"string"},"#,
+        r#""a#I":{"type":"intEnum","members":{"A":{"target":"smithy.api#Unit","traits":{"smithy.api#enumValue":7}}}},"#,
+        r#""a#Blob":{"type":"blob","traits":{"smithy.api#enum":[{"value":"a"}]}}"#,
+    ));
+    let shape = |name: &str| {
+        model
+            .expect_shape(&name.parse().unwrap())
+            .unwrap()
+            .expect_shape()
+            .unwrap()
+    };
+    let string_enums: Vec<_> = ["a#E", "a#Legacy", "a#Malformed", "a#Plain", "a#I", "a#Blob"]
+        .into_iter()
+        .filter(|name| shape(name).is_string_enum())
+        .collect();
+    assert_eq!(string_enums, ["a#E", "a#Legacy", "a#Malformed"]);
+    // `is_enum` stays the refinement that pairs with `as_enum`.
+    assert!(!shape("a#Legacy").is_enum());
+    assert!(shape("a#Legacy").as_enum().is_none());
+}
+
+#[test]
 fn service() {
     let model = accepts(
         r#""a#Svc":{"type":"service","version":"2020","operations":[{"target":"a#Op"}],

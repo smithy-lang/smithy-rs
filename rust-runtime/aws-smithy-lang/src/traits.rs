@@ -45,6 +45,8 @@ pub const ADDED_DEFAULT: ShapeId = ShapeId::from_static("smithy.api#addedDefault
 pub const CLIENT_OPTIONAL: ShapeId = ShapeId::from_static("smithy.api#clientOptional");
 /// `smithy.api#sparse`
 pub const SPARSE: ShapeId = ShapeId::from_static("smithy.api#sparse");
+/// `smithy.api#enum`, the deprecated trait that makes a `string` shape an enum.
+pub const ENUM: ShapeId = ShapeId::from_static("smithy.api#enum");
 
 /// Converts between a trait's generic [`Node`] value and a typed Rust value.
 ///
