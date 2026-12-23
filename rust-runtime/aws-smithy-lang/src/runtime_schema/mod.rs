@@ -88,6 +88,11 @@
 //! [`omit_trait`](RuntimeSchemaSetBuilder::omit_trait) keeps fewer. A schema with no such
 //! trait has no map.
 //!
+//! Fallback maps hold [`Document`](aws_smithy_types::Document)s, which have no blob or
+//! timestamp variant, and are copied without looking at the target. To read a value with its
+//! target's types, such as a member's `@default` blob or timestamp, convert the model's value
+//! with [`to_document_v2`].
+//!
 //! # When schemas are built
 //!
 //! Building a set always validates every selected shape, so lookups never fail. By default
@@ -163,6 +168,8 @@
 // contracts live in its docs.
 #![warn(clippy::missing_docs_in_private_items)]
 
+/// [`to_document_v2`].
+mod document;
 /// [`SchemaBuildError`].
 mod error;
 mod facts;
@@ -176,6 +183,7 @@ mod retention;
 mod tests;
 
 pub use aws_smithy_schema::OperationSchema;
+pub use document::{to_document_v2, NodeToDocumentError};
 pub use error::SchemaBuildError;
 pub use retention::TraitRetention;
 

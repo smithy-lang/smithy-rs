@@ -46,6 +46,10 @@ harness = false
 required-features = ["runtime-schema"]
 
 [[test]]
+name = "node_document"
+required-features = ["runtime-schema"]
+
+[[test]]
 name = "runtime_type_registry"
 required-features = ["runtime-schema"]
 

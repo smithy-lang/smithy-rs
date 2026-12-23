@@ -21,6 +21,9 @@ a model loaded at runtime. The conversion validates schema-relevant trait values
 and reports located errors, builds each operation its own input schema with the
 operation's `@http` binding, and can be limited to one service. The feature adds
 a dependency on `aws-smithy-schema` and, through it, the Smithy client runtime.
+The feature also provides `runtime_schema::to_document_v2`, which converts a
+trait or default value to an `aws-smithy-types` `DocumentV2`, using the target
+shape to read blobs, timestamps, and big numbers.
 
 <!-- anchor_start:footer -->
 This crate is part of the [AWS SDK for Rust](https://awslabs.github.io/aws-sdk-rust/) and the [smithy-rs](https://github.com/smithy-lang/smithy-rs) code generator. In most cases, it should not be used directly.
