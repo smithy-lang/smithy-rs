@@ -56,7 +56,6 @@ import software.amazon.smithy.rust.codegen.core.smithy.generators.StructureCusto
 import software.amazon.smithy.rust.codegen.core.smithy.generators.StructureSection
 import software.amazon.smithy.rust.codegen.core.smithy.generators.UnionCustomization
 import software.amazon.smithy.rust.codegen.core.smithy.generators.UnionSection
-import software.amazon.smithy.rust.codegen.core.smithy.generators.setterName
 import software.amazon.smithy.rust.codegen.core.smithy.isOptional
 import software.amazon.smithy.rust.codegen.core.util.REDACTION
 import software.amazon.smithy.rust.codegen.core.util.dq
@@ -591,7 +590,7 @@ private fun RustWriter.renderDocumentV2Methods(
     val scope = documentV2Scope(runtimeConfig)
     val field = companion.unescapedMemberName
     val member = companion.member
-    val v1Setter = member.setterName()
+    val v1Setter = companion.setterName.removeSuffix("_v2")
     val priority =
         """
         The `DocumentV2` form takes priority over a value set with `$field` or [`$v1Setter`](Self::$v1Setter).

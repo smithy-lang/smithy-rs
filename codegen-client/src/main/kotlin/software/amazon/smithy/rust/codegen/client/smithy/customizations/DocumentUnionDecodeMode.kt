@@ -130,7 +130,7 @@ object DocumentUnionDecodeMode {
 
         for (member in operation.inputShape(model).members()) {
             val memberMethods =
-                listOf(symbolProvider.toMemberName(member).removePrefix("r##"), member.setterName(), member.getterName())
+                listOf(symbolProvider.toMemberName(member).removePrefix("r##"), member.setterName(symbolProvider), member.getterName(symbolProvider))
             listOf(FIELD, SETTER, GETTER).firstOrNull { it in memberMethods }?.also { name ->
                 return "input member `${member.memberName}` already has a fluent builder method named `$name`"
             }

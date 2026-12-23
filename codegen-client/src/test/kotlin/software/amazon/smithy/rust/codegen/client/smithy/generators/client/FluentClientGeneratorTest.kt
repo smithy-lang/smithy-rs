@@ -138,4 +138,118 @@ class FluentClientGeneratorTest {
 
         clientIntegrationTest(model)
     }
+
+    // https://github.com/smithy-lang/smithy-rs/issues/4338
+    @Test
+    fun `meta member on an error shape does not collide with the error metadata setter`() {
+        val model =
+            """
+            namespace com.example
+            use aws.protocols#awsJson1_0
+
+            @awsJson1_0
+            service TestService {
+                operations: [TestOperation],
+                version: "1"
+            }
+
+            operation TestOperation {
+                input: TestInput,
+                errors: [TestError]
+            }
+
+            structure TestInput {
+                meta: String,
+                default: String
+            }
+
+            @error("client")
+            structure TestError {
+                meta: String,
+                message: String
+            }
+            """.asSmithyModel()
+
+        clientIntegrationTest(model) { codegenContext, rustCrate ->
+            rustCrate.integrationTest("meta_member_accessors") {
+                val moduleName = codegenContext.moduleUseName()
+                rustTemplate(
+                    """
+                    ##[test]
+                    fn input_accessors_keep_member_names() {
+                        let config = $moduleName::Config::builder()
+                            .endpoint_url("http://localhost:1234")
+                            .http_client(#{NeverClient}::new())
+                            .build();
+                        let client = $moduleName::Client::from_conf(config);
+                        let builder = client.test_operation()
+                            .set_meta(Some("meta".to_string()))
+                            .set_default(Some("default".to_string()));
+                        assert_eq!(*builder.get_meta(), Some("meta".to_string()));
+                        assert_eq!(*builder.get_default(), Some("default".to_string()));
+                    }
+
+                    ##[test]
+                    fn error_meta_member_accessors_use_field_name() {
+                        let mut builder = $moduleName::types::error::TestError::builder()
+                            .set_meta_value(Some("member".to_string()))
+                            .message("boom");
+                        builder.set_meta(Some(#{ErrorMetadata}::builder().code("TestError").build()));
+                        assert_eq!(*builder.get_meta_value(), Some("member".to_string()));
+                        let error = builder.build();
+                        assert_eq!(error.meta_value(), Some("member"));
+                        assert_eq!(#{ProvideErrorMetadata}::code(&error), Some("TestError"));
+                    }
+                    """,
+                    "NeverClient" to
+                        CargoDependency.smithyHttpClientTestUtil(codegenContext.runtimeConfig).toType()
+                            .resolve("test_util::NeverClient"),
+                    "ErrorMetadata" to
+                        CargoDependency.smithyTypes(codegenContext.runtimeConfig).toType()
+                            .resolve("error::ErrorMetadata"),
+                    "ProvideErrorMetadata" to
+                        CargoDependency.smithyTypes(codegenContext.runtimeConfig).toType()
+                            .resolve("error::metadata::ProvideErrorMetadata"),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `meta member bound to a header on a restXml error shape compiles`() {
+        val model =
+            """
+            namespace com.example
+            use aws.protocols#restXml
+
+            @restXml
+            service TestService {
+                operations: [TestOperation],
+                version: "1"
+            }
+
+            @http(uri: "/test", method: "POST")
+            operation TestOperation {
+                input: TestInput,
+                errors: [HeaderError, BodyError]
+            }
+
+            structure TestInput {
+                meta: String
+            }
+
+            @error("client")
+            structure HeaderError {
+                @httpHeader("x-meta")
+                meta: String
+            }
+
+            @error("server")
+            structure BodyError {
+                meta: String
+            }
+            """.asSmithyModel()
+
+        clientIntegrationTest(model)
+    }
 }
