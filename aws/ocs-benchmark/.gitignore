@@ -1,0 +1,7 @@
+# Written by the generateSmithyBuild Gradle task
+/smithy-build.json
+# Written into source bundles by scripts/make-bundle.py
+/harness/build-info.json
+/harness/target/
+__pycache__/
+/harness/ocs-*.json
