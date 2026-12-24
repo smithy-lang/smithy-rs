@@ -49,6 +49,28 @@ async fn force_path_style() {
 }
 
 #[tokio::test]
+async fn force_path_style_with_a_path_in_the_endpoint_url() {
+    for endpoint_url in [
+        "https://example.com/storage/v1/s3",
+        "https://example.com/storage/v1/s3/",
+    ] {
+        let (captured_request, client) =
+            test_client(|b| b.force_path_style(true).endpoint_url(endpoint_url));
+        let _ = client
+            .head_object()
+            .bucket("test-bucket")
+            .key("test-key")
+            .send()
+            .await;
+        assert_eq!(
+            captured_request.expect_request().uri().to_string(),
+            "https://example.com/storage/v1/s3/test-bucket/test-key",
+            "endpoint URL: {endpoint_url}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fips() {
     let (captured_request, client) = test_client(|b| b.use_fips(true));
     let _ = client.list_objects_v2().bucket("test-bucket").send().await;
