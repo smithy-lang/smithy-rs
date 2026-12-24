@@ -1,0 +1,689 @@
+{
+    "metadata": {
+        "lang": "Rust (real https)",
+        "instance": "m7i.metal-24xl",
+        "region": "us-east-1",
+        "metric": "ops_per_cpu_second",
+        "measurement": "clock_gettime(CLOCK_PROCESS_CPUTIME_ID): user + system CPU time of all threads, the quantity getrusage(RUSAGE_SELF) reports, read around each batch of calls; inputs are built between batches",
+        "stop_condition": "min 50000 iterations OR 5 seconds CPU time (first met wins) and at least 1 second(s) of CPU time",
+        "warmup_iterations": 1000,
+        "http_mock": "none: real HTTP client over TLS to a loopback fixture server in another process; the endpoint is set to https://127.0.0.1:35901 because the client cannot redirect its sockets",
+        "mode": "https",
+        "partial": false,
+        "software": [
+            [
+                "rustc",
+                "rustc 1.94.1 (e408947bf 2026-03-25)"
+            ],
+            [
+                "smithy-rs (current)",
+                "f788ba703"
+            ],
+            [
+                "smithy-rs (baseline)",
+                "3913f6112"
+            ],
+            [
+                "aws-lc-rs",
+                "1.20.0"
+            ],
+            [
+                "aws-runtime",
+                "1.12.1"
+            ],
+            [
+                "aws-sigv4",
+                "1.7.3"
+            ],
+            [
+                "aws-smithy-http-client",
+                "1.6.2"
+            ],
+            [
+                "aws-smithy-runtime",
+                "1.17.3"
+            ],
+            [
+                "aws-smithy-runtime-api",
+                "1.23.1"
+            ],
+            [
+                "aws-smithy-types",
+                "1.10.1"
+            ],
+            [
+                "hyper",
+                "1.13.1"
+            ],
+            [
+                "hyper-util",
+                "0.1.22"
+            ],
+            [
+                "rustls",
+                "0.23.49"
+            ],
+            [
+                "tokio",
+                "1.55.0"
+            ]
+        ],
+        "os": "x86_64-linux Amazon Linux 2023.12.20261219",
+        "cpu": "Intel(R) Xeon(R) Platinum 8488C",
+        "baseline_date": "2026-02-01",
+        "baseline_commit": "3913f6112",
+        "baseline_branch": "3913f6112",
+        "current_date": "2026-12-23",
+        "current_commit": "f788ba703",
+        "current_branch": "main",
+        "sides": {
+            "baseline": {
+                "date": "2026-02-01",
+                "run_date": "2026-12-24",
+                "commit": "3913f6112",
+                "branch": "3913f6112",
+                "sdk": "aws-sdk-rust (smithy-rs)",
+                "mode": "https",
+                "transport": "aws-smithy-http-client default HTTPS client (hyper 1.x, rustls with aws-lc-rs), HTTP/1.1 over TLS 1.3 with connection reuse, to the fixture server (ocs-fixture-server) on loopback in another process. The endpoint is the server's address. The server's self-signed certificate is the client's only trust anchor, so certificate verification stays on.",
+                "stop_condition": "min 50000 iterations OR 5 seconds CPU time (first met wins) and at least 1 second(s) of CPU time",
+                "instance": "m7i.metal-24xl",
+                "behavior_version": "BehaviorVersion(V2026_01_12)",
+                "rustc": "rustc 1.94.1 (e408947bf 2026-03-25)",
+                "cpu": "Intel(R) Xeon(R) Platinum 8488C",
+                "crates": [
+                    [
+                        "aws-lc-rs",
+                        "1.20.0"
+                    ],
+                    [
+                        "aws-runtime",
+                        "1.6.0"
+                    ],
+                    [
+                        "aws-sigv4",
+                        "1.3.8"
+                    ],
+                    [
+                        "aws-smithy-http-client",
+                        "1.1.9"
+                    ],
+                    [
+                        "aws-smithy-runtime",
+                        "1.10.0"
+                    ],
+                    [
+                        "aws-smithy-runtime-api",
+                        "1.11.3"
+                    ],
+                    [
+                        "aws-smithy-types",
+                        "1.4.3"
+                    ],
+                    [
+                        "hyper",
+                        "1.13.1"
+                    ],
+                    [
+                        "hyper-util",
+                        "0.1.22"
+                    ],
+                    [
+                        "rustls",
+                        "0.23.49"
+                    ],
+                    [
+                        "tokio",
+                        "1.55.0"
+                    ]
+                ],
+                "samples": 3,
+                "cpu_wall_ratio": 0.894,
+                "files": [
+                    "sample1.json",
+                    "sample2.json",
+                    "sample3.json"
+                ]
+            },
+            "current": {
+                "date": "2026-12-23",
+                "run_date": "2026-12-24",
+                "commit": "f788ba703",
+                "branch": "main",
+                "sdk": "aws-sdk-rust (smithy-rs)",
+                "mode": "https",
+                "transport": "aws-smithy-http-client default HTTPS client (hyper 1.x, rustls with aws-lc-rs), HTTP/1.1 over TLS 1.3 with connection reuse, to the fixture server (ocs-fixture-server) on loopback in another process. The endpoint is the server's address. The server's self-signed certificate is the client's only trust anchor, so certificate verification stays on.",
+                "stop_condition": "min 50000 iterations OR 5 seconds CPU time (first met wins) and at least 1 second(s) of CPU time",
+                "instance": "m7i.metal-24xl",
+                "behavior_version": "BehaviorVersion(V2026_12_14)",
+                "rustc": "rustc 1.94.1 (e408947bf 2026-03-25)",
+                "cpu": "Intel(R) Xeon(R) Platinum 8488C",
+                "crates": [
+                    [
+                        "aws-lc-rs",
+                        "1.20.0"
+                    ],
+                    [
+                        "aws-runtime",
+                        "1.12.1"
+                    ],
+                    [
+                        "aws-sigv4",
+                        "1.7.3"
+                    ],
+                    [
+                        "aws-smithy-http-client",
+                        "1.6.2"
+                    ],
+                    [
+                        "aws-smithy-runtime",
+                        "1.17.3"
+                    ],
+                    [
+                        "aws-smithy-runtime-api",
+                        "1.23.1"
+                    ],
+                    [
+                        "aws-smithy-types",
+                        "1.10.1"
+                    ],
+                    [
+                        "hyper",
+                        "1.13.1"
+                    ],
+                    [
+                        "hyper-util",
+                        "0.1.22"
+                    ],
+                    [
+                        "rustls",
+                        "0.23.49"
+                    ],
+                    [
+                        "tokio",
+                        "1.55.0"
+                    ]
+                ],
+                "samples": 3,
+                "cpu_wall_ratio": 0.866,
+                "files": [
+                    "sample1.json",
+                    "sample2.json",
+                    "sample3.json"
+                ]
+            }
+        },
+        "comparability_warnings": [
+            "Baseline was measured with a benchmark that has uncommitted changes (sources 470589856c179bb2)",
+            "Current was measured with a benchmark that has uncommitted changes (sources 470589856c179bb2)"
+        ]
+    },
+    "benchmarks": [
+        {
+            "id": "awsJson1_0_HealthcheckRequest_Example",
+            "baseline": 11807,
+            "current": 15780,
+            "improvement_pct": 33.64
+        },
+        {
+            "id": "awsJson1_0_HealthcheckResponse_Example",
+            "baseline": 11811,
+            "current": 15863,
+            "improvement_pct": 34.3
+        },
+        {
+            "id": "awsJson1_0_GetItemInput_Baseline",
+            "baseline": 11146,
+            "current": 15175,
+            "improvement_pct": 36.16
+        },
+        {
+            "id": "awsJson1_0_GetItemOutput_Baseline",
+            "baseline": 11259,
+            "current": 15270,
+            "improvement_pct": 35.62
+        },
+        {
+            "id": "awsJson1_0_GetItemOutput_S",
+            "baseline": 10575,
+            "current": 14296,
+            "improvement_pct": 35.19
+        },
+        {
+            "id": "awsJson1_0_GetItemOutput_M",
+            "baseline": 9295,
+            "current": 12555,
+            "improvement_pct": 35.07
+        },
+        {
+            "id": "awsJson1_0_GetItemOutput_L",
+            "baseline": 4916,
+            "current": 6598,
+            "improvement_pct": 34.22
+        },
+        {
+            "id": "awsJson1_0_GetItemOutputBinary_S",
+            "baseline": 10597,
+            "current": 14245,
+            "improvement_pct": 34.42
+        },
+        {
+            "id": "awsJson1_0_GetItemOutputBinary_M",
+            "baseline": 9315,
+            "current": 12368,
+            "improvement_pct": 32.77
+        },
+        {
+            "id": "awsJson1_0_GetItemOutputBinary_L",
+            "baseline": 4866,
+            "current": 6124,
+            "improvement_pct": 25.84
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_Baseline",
+            "baseline": 11147,
+            "current": 15015,
+            "improvement_pct": 34.69
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_ShallowMap_S",
+            "baseline": 10889,
+            "current": 14279,
+            "improvement_pct": 31.14
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_ShallowMap_M",
+            "baseline": 9508,
+            "current": 12051,
+            "improvement_pct": 26.74
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_ShallowMap_L",
+            "baseline": 7423,
+            "current": 8895,
+            "improvement_pct": 19.84
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_Nested_M",
+            "baseline": 10767,
+            "current": 14447,
+            "improvement_pct": 34.18
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_Nested_L",
+            "baseline": 10524,
+            "current": 13835,
+            "improvement_pct": 31.46
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_MixedItem_S",
+            "baseline": 10564,
+            "current": 13965,
+            "improvement_pct": 32.19
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_MixedItem_M",
+            "baseline": 9337,
+            "current": 11990,
+            "improvement_pct": 28.41
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_MixedItem_L",
+            "baseline": 7565,
+            "current": 9280,
+            "improvement_pct": 22.68
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_BinaryData_S",
+            "baseline": 10975,
+            "current": 14833,
+            "improvement_pct": 35.15
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_BinaryData_M",
+            "baseline": 9194,
+            "current": 11667,
+            "improvement_pct": 26.91
+        },
+        {
+            "id": "awsJson1_0_PutItemRequest_BinaryData_L",
+            "baseline": 4376,
+            "current": 4691,
+            "improvement_pct": 7.2
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutput_Baseline",
+            "baseline": 10830,
+            "current": 14969,
+            "improvement_pct": 38.22
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutput_S",
+            "baseline": 10311,
+            "current": 13987,
+            "improvement_pct": 35.65
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutput_M",
+            "baseline": 9329,
+            "current": 12359,
+            "improvement_pct": 32.48
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutput_L",
+            "baseline": 5565,
+            "current": 6614,
+            "improvement_pct": 18.84
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutputBinary_S",
+            "baseline": 10337,
+            "current": 14054,
+            "improvement_pct": 35.95
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutputBinary_M",
+            "baseline": 9354,
+            "current": 12332,
+            "improvement_pct": 31.84
+        },
+        {
+            "id": "rpcv2Cbor_GetItemOutputBinary_L",
+            "baseline": 5595,
+            "current": 6603,
+            "improvement_pct": 18.01
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_Baseline",
+            "baseline": 10662,
+            "current": 14720,
+            "improvement_pct": 38.05
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_ShallowMap_S",
+            "baseline": 10505,
+            "current": 14208,
+            "improvement_pct": 35.26
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_ShallowMap_M",
+            "baseline": 9160,
+            "current": 12160,
+            "improvement_pct": 32.75
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_ShallowMap_L",
+            "baseline": 7256,
+            "current": 9279,
+            "improvement_pct": 27.89
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_Nested_M",
+            "baseline": 10404,
+            "current": 14244,
+            "improvement_pct": 36.91
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_Nested_L",
+            "baseline": 10178,
+            "current": 13812,
+            "improvement_pct": 35.72
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_MixedItem_S",
+            "baseline": 10222,
+            "current": 13726,
+            "improvement_pct": 34.27
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_MixedItem_M",
+            "baseline": 9096,
+            "current": 11991,
+            "improvement_pct": 31.83
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_MixedItem_L",
+            "baseline": 7482,
+            "current": 9582,
+            "improvement_pct": 28.06
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_BinaryData_S",
+            "baseline": 10591,
+            "current": 14538,
+            "improvement_pct": 37.27
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_BinaryData_M",
+            "baseline": 9313,
+            "current": 12207,
+            "improvement_pct": 31.08
+        },
+        {
+            "id": "rpcv2Cbor_PutItemRequest_BinaryData_L",
+            "baseline": 5080,
+            "current": 5931,
+            "improvement_pct": 16.76
+        },
+        {
+            "id": "awsQuery_GetMetricDataRequest_S",
+            "baseline": 10236,
+            "current": 13086,
+            "improvement_pct": 27.85
+        },
+        {
+            "id": "awsQuery_GetMetricDataRequest_M",
+            "baseline": 7966,
+            "current": 9689,
+            "improvement_pct": 21.63
+        },
+        {
+            "id": "awsQuery_GetMetricDataRequest_L",
+            "baseline": 6120,
+            "current": 7046,
+            "improvement_pct": 15.13
+        },
+        {
+            "id": "awsQuery_GetMetricDataResponse_S",
+            "baseline": 9362,
+            "current": 12531,
+            "improvement_pct": 33.85
+        },
+        {
+            "id": "awsQuery_GetMetricDataResponse_M",
+            "baseline": 6517,
+            "current": 8867,
+            "improvement_pct": 36.07
+        },
+        {
+            "id": "awsQuery_GetMetricDataResponse_L",
+            "baseline": 1242,
+            "current": 1773,
+            "improvement_pct": 42.81
+        },
+        {
+            "id": "awsQuery_PutMetricDataRequest_Baseline",
+            "baseline": 11738,
+            "current": 15695,
+            "improvement_pct": 33.72
+        },
+        {
+            "id": "awsQuery_PutMetricDataRequest_S",
+            "baseline": 10859,
+            "current": 14137,
+            "improvement_pct": 30.19
+        },
+        {
+            "id": "awsQuery_PutMetricDataRequest_M",
+            "baseline": 8583,
+            "current": 10267,
+            "improvement_pct": 19.62
+        },
+        {
+            "id": "awsQuery_PutMetricDataRequest_L",
+            "baseline": 2904,
+            "current": 3064,
+            "improvement_pct": 5.52
+        },
+        {
+            "id": "restJson1_CopyObjectRequest_Baseline",
+            "baseline": 11093,
+            "current": 15158,
+            "improvement_pct": 36.65
+        },
+        {
+            "id": "restJson1_CopyObjectRequest_M",
+            "baseline": 5624,
+            "current": 8369,
+            "improvement_pct": 48.81
+        },
+        {
+            "id": "restJson1_CopyObjectOutput_Baseline",
+            "baseline": 11104,
+            "current": 15274,
+            "improvement_pct": 37.56
+        },
+        {
+            "id": "restJson1_CopyObjectOutput_M",
+            "baseline": 9879,
+            "current": 13330,
+            "improvement_pct": 34.93
+        },
+        {
+            "id": "restJson1_PutObject_S",
+            "baseline": 10345,
+            "current": 14314,
+            "improvement_pct": 38.37
+        },
+        {
+            "id": "restJson1_PutObject_M",
+            "baseline": 10105,
+            "current": 13980,
+            "improvement_pct": 38.36
+        },
+        {
+            "id": "restJson1_PutObject_L",
+            "baseline": 2391,
+            "current": 2578,
+            "improvement_pct": 7.81
+        },
+        {
+            "id": "restJson1_GetObject_S",
+            "baseline": 9703,
+            "current": 13670,
+            "improvement_pct": 40.88
+        },
+        {
+            "id": "restJson1_GetObject_M",
+            "baseline": 9656,
+            "current": 13577,
+            "improvement_pct": 40.61
+        },
+        {
+            "id": "restJson1_GetObject_L",
+            "baseline": 3996,
+            "current": 4630,
+            "improvement_pct": 15.87
+        },
+        {
+            "id": "restXml_CopyObjectRequest_Baseline",
+            "baseline": 11118,
+            "current": 14844,
+            "improvement_pct": 33.52
+        },
+        {
+            "id": "restXml_CopyObjectRequest_M",
+            "baseline": 5577,
+            "current": 7648,
+            "improvement_pct": 37.13
+        },
+        {
+            "id": "restXml_CopyObjectOutput_Baseline",
+            "baseline": 11069,
+            "current": 14817,
+            "improvement_pct": 33.87
+        },
+        {
+            "id": "restXml_CopyObjectOutput_M",
+            "baseline": 9438,
+            "current": 12644,
+            "improvement_pct": 33.97
+        },
+        {
+            "id": "restXml_PutObject_S",
+            "baseline": 10558,
+            "current": 14401,
+            "improvement_pct": 36.4
+        },
+        {
+            "id": "restXml_PutObject_M",
+            "baseline": 10293,
+            "current": 14008,
+            "improvement_pct": 36.09
+        },
+        {
+            "id": "restXml_PutObject_L",
+            "baseline": 2410,
+            "current": 2589,
+            "improvement_pct": 7.43
+        },
+        {
+            "id": "restXml_GetObject_S",
+            "baseline": 9687,
+            "current": 13034,
+            "improvement_pct": 34.55
+        },
+        {
+            "id": "restXml_GetObject_M",
+            "baseline": 9654,
+            "current": 12901,
+            "improvement_pct": 33.62
+        },
+        {
+            "id": "restXml_GetObject_L",
+            "baseline": 4052,
+            "current": 4533,
+            "improvement_pct": 11.86
+        }
+    ],
+    "summary": {
+        "protocols": {
+            "AwsJson10": {
+                "baseline": 9114,
+                "current": 11864,
+                "improvement_pct": 30.17,
+                "benchmark_count": 22
+            },
+            "RpcV2Cbor": {
+                "baseline": 8790,
+                "current": 11536,
+                "improvement_pct": 31.24,
+                "benchmark_count": 19
+            },
+            "AwsQuery": {
+                "baseline": 6426,
+                "current": 8109,
+                "improvement_pct": 26.18,
+                "benchmark_count": 10
+            },
+            "RestJson1": {
+                "baseline": 7597,
+                "current": 10136,
+                "improvement_pct": 33.42,
+                "benchmark_count": 10
+            },
+            "RestXml": {
+                "baseline": 7600,
+                "current": 9835,
+                "improvement_pct": 29.41,
+                "benchmark_count": 10
+            }
+        },
+        "overall": {
+            "baseline": 8164,
+            "current": 10631,
+            "improvement_pct": 30.23,
+            "benchmark_count": 71,
+            "aggregation": "geometric_mean"
+        }
+    }
+}
