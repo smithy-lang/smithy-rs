@@ -1513,14 +1513,15 @@ class SchemaGeneratorTest {
                 assert_eq!(unreadable_prefix.get_bytes("x-meta-good"), Some(&b"readable"[..]));
                 assert_eq!(unreadable_prefix.get_bytes("x-meta-bad"), Some(&b"value-\xe9"[..]));
 
-                // Repeated lines for a prefixed scalar value follow the same cardinality rule as a
-                // normal scalar header rather than silently overwriting the map entry.
+                // Repeated lines for a prefixed header are joined into one map entry rather than
+                // silently overwriting it.
                 let repeated_prefix = headers(&[
                     ("x-meta-duplicate", b"first"),
                     ("x-meta-duplicate", b"second"),
                 ]);
-                read(&repeated_prefix, &skip_cfg)
-                    .expect_err("repeated prefix values must fail cardinality checks");
+                let metadata = read(&repeated_prefix, &skip_cfg).unwrap().metadata.unwrap();
+                assert_eq!(metadata.len(), 1);
+                assert_eq!(metadata.get("duplicate").map(String::as_str), Some("first, second"));
                 """,
             )
         }

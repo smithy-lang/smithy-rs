@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-checksums"
-version = "0.65.3"
+version = "0.65.4"
 dependencies = [
  "aws-lc-rs",
  "aws-smithy-http",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.17.2"
+version = "1.17.3"
 dependencies = [
  "approx",
  "aws-smithy-async",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
