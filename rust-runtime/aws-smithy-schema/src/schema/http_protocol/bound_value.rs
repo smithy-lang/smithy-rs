@@ -173,7 +173,8 @@ impl<'a> HeaderValues<'a> {
 /// that in turn decides cardinality:
 ///
 /// - a scalar read requires the header to hold at most one item, and fails otherwise;
-/// - a list read accepts any number, across both commas and repeated header lines.
+/// - a list read accepts any number, across both commas and repeated header lines;
+/// - a plain string read of an `@httpPrefixHeaders` entry joins repeated header lines.
 ///
 /// # Strings are special
 ///
@@ -184,13 +185,26 @@ impl<'a> HeaderValues<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HttpHeaderValueDeserializer<'a> {
     values: HeaderValues<'a>,
+    /// Whether a string read joins repeated header lines instead of rejecting them.
+    joins_repeated_lines: bool,
 }
 
 impl<'a> HttpHeaderValueDeserializer<'a> {
     /// Binds to the values of one header.
     #[inline]
     pub(crate) fn new(values: HeaderValues<'a>) -> Self {
-        Self { values }
+        Self {
+            values,
+            joins_repeated_lines: false,
+        }
+    }
+
+    /// Binds to the values of one header that was matched by an `@httpPrefixHeaders` prefix.
+    fn for_prefix_entry(values: HeaderValues<'a>) -> Self {
+        Self {
+            values,
+            joins_repeated_lines: true,
+        }
     }
 
     /// Returns true when this header is present but the member would parse to no value.
@@ -229,6 +243,21 @@ impl<'a> HttpHeaderValueDeserializer<'a> {
             "expected {expected} in header `{}` but it held no value",
             self.values.name
         ))
+    }
+
+    /// Reads every header line whole and joins them with `", "`, as RFC 9110 section 5.3 allows.
+    fn joined_lines(&self) -> Result<String, SerdeError> {
+        let mut lines = self.values.iter().filter_map(|line| {
+            header_parse::one_or_none_bytes::<String>(std::iter::once(line))
+                .map_err(parse_failed)
+                .transpose()
+        });
+        let mut joined = self.require(lines.next().transpose()?, "a string")?;
+        for line in lines {
+            joined.push_str(", ");
+            joined.push_str(&line?);
+        }
+        Ok(joined)
     }
 
     /// Parses every comma-delimited token as a string, applying `@mediaType` decoding.
@@ -371,6 +400,9 @@ impl ShapeDeserializer for HttpHeaderValueDeserializer<'_> {
 
     fn read_string(&mut self, schema: &Schema<'_>) -> Result<String, SerdeError> {
         if reads_whole_value(schema) {
+            if self.joins_repeated_lines {
+                return self.joined_lines();
+            }
             let parsed =
                 header_parse::one_or_none_bytes(self.values.iter()).map_err(parse_failed)?;
             return self.require(parsed, "a string");
@@ -768,6 +800,12 @@ impl ShapeDeserializer for HttpStatusDeserializer {
 /// When no header carries the prefix, the member is `Some(empty_map)`, not `None`. That is
 /// existing Smithy behavior, so [`is_null`](Self::is_null) is false and the composite invokes
 /// the consumer unconditionally; `read_map` then yields zero entries.
+///
+/// # Repeated headers
+///
+/// A prefix can match headers the service does not control. The empty prefix matches all of
+/// them, including ones a proxy repeats, such as `x-amz-cf-pop`. So a repeated header becomes
+/// one entry with its values joined by `", "` instead of failing the whole response.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HttpPrefixHeadersDeserializer<'a> {
     headers: &'a Headers,
@@ -784,11 +822,18 @@ impl<'a> HttpPrefixHeadersDeserializer<'a> {
     ///
     /// Matching is case-insensitive and allocates nothing; the prefix is compared in place
     /// rather than lowercased into a temporary.
+    ///
+    /// `Headers` yields the name of a repeated header once per value. Today those come one after
+    /// the other, so skipping a name equal to the previous one leaves each name once. `http`
+    /// doesn't promise that order, but a name visited twice only reads the same value again.
     fn matches(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
-        header_parse::headers_for_prefix(
-            self.headers.iter_bytes().map(|(name, _)| name),
-            self.prefix,
-        )
+        let mut previous = None;
+        let names = self
+            .headers
+            .iter_bytes()
+            .map(|(name, _)| name)
+            .filter(move |name| previous.replace(*name) != Some(*name));
+        header_parse::headers_for_prefix(names, self.prefix)
     }
 
     /// Returns true when at least one matching header holds a value that is not valid UTF-8.
@@ -803,7 +848,7 @@ impl<'a> HttpPrefixHeadersDeserializer<'a> {
 
     /// A deserializer over one matching header's values.
     fn value_of(&self, name: &'a str) -> HttpHeaderValueDeserializer<'a> {
-        HttpHeaderValueDeserializer::new(HeaderValues::new(self.headers, name))
+        HttpHeaderValueDeserializer::for_prefix_entry(HeaderValues::new(self.headers, name))
     }
 
     fn only_a_map<T>(&self, requested: &str) -> Result<T, SerdeError> {
@@ -1815,16 +1860,66 @@ mod tests {
     }
 
     #[test]
-    fn a_prefixed_header_with_repeated_values_is_a_cardinality_error() {
-        // The pre-existing schema path used `HashMap::insert` and silently kept one value.
-        // Routing each header through the shared scalar parser makes this an error, matching
-        // the generated legacy path.
-        let h = headers(&[("x-meta-color", b"red"), ("x-meta-color", b"blue")]);
+    fn a_repeated_prefixed_header_is_one_entry_with_joined_values() {
+        let h = headers(&[
+            ("x-meta-color", b" red "),
+            ("x-meta-size", b"large"),
+            ("x-meta-color", b"blue, green"),
+            ("x-meta-color", b""),
+        ]);
+        let expected = std::collections::HashMap::from([
+            ("color".to_string(), "red, blue, green, ".to_string()),
+            ("size".to_string(), "large".to_string()),
+        ]);
+        assert_eq!(
+            prefix(&h, "x-meta-")
+                .read_string_string_map(&PREFIX_MEMBER)
+                .unwrap(),
+            expected
+        );
+
+        // The generic read must offer the repeated header once, not once per line.
+        let mut entries = Vec::new();
+        prefix(&h, "x-meta-")
+            .read_map(&PREFIX_MEMBER, &mut |key, d| {
+                entries.push((key, d.read_string(&PREFIX_VALUE)?));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn an_unreadable_line_of_a_repeated_prefixed_header_is_an_error() {
+        let h = headers(&[("x-meta-color", b"red"), ("x-meta-color", b"value-\xe9")]);
+        assert!(prefix(&h, "x-meta-").has_unreadable_value());
         let err = prefix(&h, "x-meta-")
             .read_string_string_map(&PREFIX_MEMBER)
-            .expect_err("two values for one prefixed header");
+            .expect_err("the second line is not UTF-8");
         assert!(
-            format!("{err}").contains("expected a single value but found multiple"),
+            format!("{err}").contains("header was not valid utf-8"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn a_repeated_media_type_prefixed_header_is_a_cardinality_error() {
+        // Each line is its own base64 document, so there is no meaningful way to join them.
+        let h = headers(&[
+            ("x-meta-doc", b"eyJhIjoxfQ=="),
+            ("x-meta-doc", b"eyJhIjoxfQ=="),
+        ]);
+        let err = prefix(&h, "x-meta-")
+            .read_string_string_map(&PREFIX_MEDIA_MEMBER)
+            .expect_err("two base64 values for one entry");
+        assert!(
+            format!("{err}").contains("expected one item but found 2"),
             "unexpected error: {err}"
         );
     }
@@ -1833,16 +1928,12 @@ mod tests {
     fn a_failing_entry_yields_no_map_at_all() {
         // Transactionality: a partial map would conceal dropped entries, and there is no way
         // to observe one because the error replaces the whole result.
-        let h = headers(&[
-            ("x-meta-good", b"ok"),
-            ("x-meta-bad", b"one"),
-            ("x-meta-bad", b"two"),
-        ]);
+        let h = headers(&[("x-meta-good", b"ok"), ("x-meta-bad", b"value-\xe9")]);
         assert!(prefix(&h, "x-meta-")
             .read_string_string_map(&PREFIX_MEMBER)
             .is_err());
         // The raw headers are untouched, so an interceptor can still see everything.
-        assert_eq!(h.get_all_bytes("x-meta-bad").count(), 2);
+        assert_eq!(h.get_all_bytes("x-meta-bad").count(), 1);
     }
 
     #[test]
