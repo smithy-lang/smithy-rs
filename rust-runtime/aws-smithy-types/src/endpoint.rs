@@ -66,7 +66,7 @@ impl EndpointAuthScheme {
 /// Smithy Endpoint Type
 ///
 /// Generally, this type should not be used from user code
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Endpoint {
     url: MaybeStatic,
     headers: HashMap<MaybeStatic, Vec<MaybeStatic>>,
@@ -75,6 +75,38 @@ pub struct Endpoint {
 }
 
 /* ANCHOR_END: endpoint */
+
+/// Prints the URL with the user info of its authority, such as `user:password@`, replaced by its
+/// length.
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("url", &redact_user_info(&self.url))
+            .field("headers", &self.headers)
+            .field("properties", &self.properties)
+            .field("auth_schemes", &self.auth_schemes)
+            .finish()
+    }
+}
+
+/// Returns `url` with the user info of its authority, such as `user:password@`, replaced by its
+/// length.
+fn redact_user_info(url: &str) -> Cow<'_, str> {
+    let Some(authority_start) = url.find("://").map(|i| i + 3) else {
+        return Cow::Borrowed(url);
+    };
+    let authority_end = url[authority_start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| authority_start + i);
+    match url[authority_start..authority_end].rfind('@') {
+        Some(at) => Cow::Owned(format!(
+            "{}** redacted (length={at}) **{}",
+            &url[..authority_start],
+            &url[authority_start + at..]
+        )),
+        None => Cow::Borrowed(url),
+    }
+}
 
 #[allow(unused)]
 impl Endpoint {
@@ -231,6 +263,22 @@ mod test {
                 .map(|(k, v)| (k, v.collect::<Vec<_>>()))
                 .collect::<Vec<_>>(),
             vec![("x-amz-test", vec!["header-value"])]
+        );
+    }
+
+    #[test]
+    fn debug_redacts_user_info() {
+        let endpoint = Endpoint::builder()
+            .url("https://user:notarealpassword@localhost:8443/bucket")
+            .build();
+        assert_eq!(
+            "Endpoint { url: \"https://** redacted (length=21) **@localhost:8443/bucket\", \
+            headers: {}, properties: {}, auth_schemes: [] }",
+            format!("{endpoint:?}")
+        );
+        assert_eq!(
+            endpoint.url(),
+            "https://user:notarealpassword@localhost:8443/bucket"
         );
     }
 
