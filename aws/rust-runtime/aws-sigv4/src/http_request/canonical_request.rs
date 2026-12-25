@@ -75,6 +75,42 @@ pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
         .any(|d| name.eq_ignore_ascii_case(d))
 }
 
+/// Header names whose values are written when a canonical or signable request is logged. These
+/// values describe the request or the SDK that sends it, such as its length, its content type or
+/// its invocation ID. Every other value is written as its length, because a caller or a service
+/// model can put a secret in it.
+///
+/// Keep in sync with the request headers in `LOGGED_HEADERS` in aws-smithy-runtime-api's
+/// `headers.rs`.
+const SIGV4_LOGGED_HEADERS: &[&str] = &[
+    "amz-sdk-invocation-id",
+    "amz-sdk-request",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "expect",
+    "host",
+    "range",
+    "smithy-protocol",
+    "transfer-encoding",
+    "user-agent",
+    header::X_AMZ_CONTENT_SHA_256,
+    header::X_AMZ_DATE,
+    "x-amz-decoded-content-length",
+    // SigV4a
+    "x-amz-region-set",
+    "x-amz-target",
+    "x-amz-trailer",
+    header::X_AMZ_USER_AGENT,
+    "x-amzn-trace-id",
+];
+
+pub(super) fn is_logged_header(name: &str) -> bool {
+    SIGV4_LOGGED_HEADERS
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h))
+}
+
 /// Query params the signer adds whose values are redacted when `SigningInstructions` are logged:
 /// the signature and the session token of a request signed with query parameters, such as a
 /// presigned URL.
@@ -526,12 +562,7 @@ impl CanonicalRequest<'_> {
         match canonical_headers.get(&HOST) {
             Some(header) => header.clone(),
             None => {
-                let port = uri.port();
                 let scheme = uri.scheme();
-                let authority = uri
-                    .authority()
-                    .expect("request uri authority must be set for signing")
-                    .as_str();
                 let host = uri
                     .host()
                     .expect("request uri host must be set for signing");
@@ -541,13 +572,15 @@ impl CanonicalRequest<'_> {
                 // sent in the Host header (and Hyper strips default ports if they are present)
                 // https://datatracker.ietf.org/doc/html/rfc2616#section-14.23
                 // https://github.com/awslabs/aws-sdk-rust/issues/1244
-                let header_value = if is_port_scheme_default(scheme, port) {
-                    host
-                } else {
-                    authority
+                // The user info of the authority, such as `user:password@`, is not sent either.
+                let header_value = match uri.port() {
+                    Some(port) if !is_port_scheme_default(scheme, uri.port()) => {
+                        Cow::Owned(format!("{host}:{port}"))
+                    }
+                    _ => Cow::Borrowed(host),
                 };
 
-                let header = HeaderValue::try_from(header_value)
+                let header = HeaderValue::try_from(header_value.as_ref())
                     .expect("endpoint must contain valid header characters");
                 canonical_headers.insert(HOST, header.clone());
                 header
@@ -594,7 +627,10 @@ impl CanonicalRequest<'_> {
         let values = self.headers.get_all(key);
         // The signer marks the session token it adds as sensitive, whatever its header name
         // (`session_token_name_override`).
-        if is_sensitive_sigv4(key.as_str()) || values.iter().any(HeaderValue::is_sensitive) {
+        if !is_logged_header(key.as_str())
+            || is_sensitive_sigv4(key.as_str())
+            || values.iter().any(HeaderValue::is_sensitive)
+        {
             let total_len: usize = values.iter().map(|v| v.as_bytes().len()).sum();
             format!("** redacted (length={total_len}) **")
         } else {
@@ -602,9 +638,10 @@ impl CanonicalRequest<'_> {
         }
     }
 
-    /// Returns a wrapper whose `Display` impl redacts sensitive header values, and every query
-    /// param value except those in `SIGV4_LOGGED_QUERY_PARAMS`. The session token is redacted
-    /// too, whether it is signed as a header or as a query param.
+    /// Returns a wrapper whose `Display` impl redacts every header value except those in
+    /// `SIGV4_LOGGED_HEADERS`, and every query param value except those in
+    /// `SIGV4_LOGGED_QUERY_PARAMS`. The session token is redacted too, whether it is signed as a
+    /// header or as a query param.
     /// Use this for logging; use the plain `Display` impl (`to_string()`) when the
     /// raw canonical request is required (e.g. for signature computation).
     pub(crate) fn redacted(&self) -> RedactedCanonicalRequest<'_, '_> {
@@ -632,11 +669,10 @@ impl fmt::Display for CanonicalRequest<'_> {
     }
 }
 
-/// A wrapper around `CanonicalRequest` whose `Display` impl redacts sensitive
-/// header values. Use this when logging a canonical request, to avoid leaking
-/// credentials or session tokens into log output. Query param values are redacted
-/// too, except those in `SIGV4_LOGGED_QUERY_PARAMS`. The plain `Display` impl on
-/// `CanonicalRequest` remains unchanged and produces the raw canonical form
+/// A wrapper around `CanonicalRequest` whose `Display` impl redacts header values,
+/// except those in `SIGV4_LOGGED_HEADERS`, and query param values, except those in
+/// `SIGV4_LOGGED_QUERY_PARAMS`. Use this when logging a canonical request. The plain `Display`
+/// impl on `CanonicalRequest` remains unchanged and produces the raw canonical form
 /// required for signature computation.
 pub(crate) struct RedactedCanonicalRequest<'a, 'b>(&'a CanonicalRequest<'b>);
 
@@ -1029,6 +1065,21 @@ mod tests {
         // HTTPS request with non-443 port should be signed with that port
         let https_1234_host_header = host_header_test_setup("https://localhost:1234".into());
         assert_eq!(https_1234_host_header, "localhost:1234",);
+
+        // HTTP clients send the host header without the user info of the URI
+        for (uri, host) in [
+            ("https://user:notarealpassword@localhost", "localhost"),
+            ("https://user:notarealpassword@localhost:443", "localhost"),
+            (
+                "https://user:notarealpassword@localhost:1234",
+                "localhost:1234",
+            ),
+            ("https://user@localhost:1234", "localhost:1234"),
+            ("https://[::1]:1234", "[::1]:1234"),
+            ("https://user:notarealpassword@[::1]:1234", "[::1]:1234"),
+        ] {
+            assert_eq!(host_header_test_setup(uri.into()), host, "{uri}");
+        }
     }
 
     #[test]
@@ -1642,6 +1693,46 @@ mod tests {
             }
         }
         assert!(leaked.is_empty(), "logged in clear: {leaked:?}");
+    }
+
+    #[test]
+    fn canonical_request_redacted_display_redacts_headers_not_in_logged_list() {
+        let request = http::Request::builder()
+            .uri("https://example.amazonaws.com/")
+            .header("Content-Type", "application/json")
+            .header("amz-sdk-request", "attempt=1; max=3")
+            // Not in a service model and not in `SIGV4_SENSITIVE_HEADERS`
+            .header("x-amz-example-api-key", "SECRETUNMODELEDMARKER")
+            .header("x-amz-meta-color", "blue")
+            .body("")
+            .unwrap()
+            .into();
+        let request = SignableRequest::from(&request);
+        let settings = SigningSettings {
+            payload_checksum_kind: PayloadChecksumKind::XAmzSha256,
+            ..Default::default()
+        };
+        let identity = Credentials::for_tests().into();
+        let signing_params = signing_params(&identity, settings);
+        let creq = CanonicalRequest::from(&request, &signing_params).unwrap();
+        let output = format!("{}", creq.redacted());
+        assert!(!output.contains("SECRETUNMODELEDMARKER"), "{output}");
+        for line in [
+            "amz-sdk-request:attempt=1; max=3",
+            "content-type:application/json",
+            "host:example.amazonaws.com",
+            "x-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "x-amz-date:20210511T154045Z",
+            "x-amz-example-api-key:** redacted (length=21) **",
+            "x-amz-meta-color:** redacted (length=4) **",
+        ] {
+            assert!(output.lines().any(|l| l == line), "{line}: {output}");
+        }
+        assert!(
+            creq.to_string()
+                .contains("x-amz-example-api-key:SECRETUNMODELEDMARKER\n"),
+            "the raw canonical request is unchanged"
+        );
     }
 
     #[test]

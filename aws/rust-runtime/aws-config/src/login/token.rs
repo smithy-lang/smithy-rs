@@ -72,8 +72,8 @@ impl fmt::Debug for LoginToken {
         f.debug_struct("CachedSsoToken")
             .field("access_token", &self.access_token)
             .field("token_type", &self.token_type)
-            .field("identity_token", &self.identity_token)
-            .field("refresh_token", &self.refresh_token)
+            .field("identity_token", &"** redacted **")
+            .field("refresh_token", &"** redacted **")
             .field("client_id", &self.client_id)
             .field("dpop_key", &"** redacted **")
             .field("sign_in_region", &self.sign_in_region)
@@ -252,5 +252,45 @@ mod test {
         ] {
             assert!(!is_non_recoverable(err));
         }
+    }
+
+    #[test]
+    fn debug_redacts_tokens() {
+        let token = LoginToken {
+            access_token: Credentials::new(
+                "ANOTREAL",
+                "notarealsecretaccesskey",
+                Some("notarealsessiontoken".into()),
+                None,
+                "test",
+            ),
+            token_type: Some("aws_sigv4".into()),
+            identity_token: Some("notarealidentitytoken".into()),
+            refresh_token: Zeroizing::new("notarealrefreshtoken".into()),
+            client_id: "arn:aws:signin:::devtools/same-device".into(),
+            dpop_key: Zeroizing::new("notarealdpopkey".into()),
+            sign_in_region: None,
+        };
+        let debug = format!("{token:?}");
+        for secret in [
+            "notarealsecretaccesskey",
+            "notarealsessiontoken",
+            "notarealidentitytoken",
+            "notarealrefreshtoken",
+            "notarealdpopkey",
+        ] {
+            assert!(!debug.contains(secret), "{secret}: {debug}");
+        }
+        // Some `zeroize` versions that `aws-config` allows print the inner value of `Zeroizing`
+        for field in ["identity_token", "refresh_token"] {
+            assert!(
+                debug.contains(&format!("{field}: \"** redacted **\"")),
+                "{field}: {debug}"
+            );
+        }
+        assert!(
+            debug.contains("client_id: \"arn:aws:signin:::devtools/same-device\""),
+            "{debug}"
+        );
     }
 }

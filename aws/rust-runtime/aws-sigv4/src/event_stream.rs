@@ -143,7 +143,15 @@ fn sign_payload<'a>(
         params,
     );
     let signature = calculate_signature(signing_key, &string_to_sign);
-    tracing::trace!(canonical_request = ?message_payload, string_to_sign = ?string_to_sign, "calculated signing parameters");
+    // The message is caller data, so only its length is logged
+    tracing::trace!(
+        canonical_request = %format_args!(
+            "** redacted (length={}) **",
+            message_payload.as_ref().map_or(0, Vec::len)
+        ),
+        string_to_sign = ?string_to_sign,
+        "calculated signing parameters"
+    );
 
     // Generate the signed wrapper event frame
     Ok(SigningOutput::new(

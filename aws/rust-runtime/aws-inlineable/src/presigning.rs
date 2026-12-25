@@ -178,6 +178,7 @@ impl PresigningConfigBuilder {
 /// The deprecated `http` 0.2.x equivalents, `make_http_02x_request` and `into_http_02x_request`,
 /// are only available when the `http-02x` feature is enabled.
 #[non_exhaustive]
+#[derive(Debug)]
 pub struct PresignedRequest {
     http_request: HttpRequest,
 }
@@ -264,12 +265,42 @@ impl PresignedRequest {
     }
 }
 
-impl fmt::Debug for PresignedRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PresignedRequest")
-            .field("method", &self.method())
-            .field("uri", &self.uri())
-            .field("headers", self.http_request.headers())
-            .finish()
+#[cfg(test)]
+mod tests {
+    use super::PresignedRequest;
+    use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
+    use aws_smithy_types::body::SdkBody;
+
+    #[test]
+    fn debug_redacts_query_param_values() {
+        let mut request = HttpRequest::new(SdkBody::empty());
+        request
+            .set_uri(
+                "https://bucket.s3.us-east-1.amazonaws.com/key?x-id=GetObject\
+                &X-Amz-Signature=notarealsignature&X-Amz-Security-Token=notarealsessiontoken",
+            )
+            .unwrap();
+        request.headers_mut().insert("content-type", "text/plain");
+        let presigned = PresignedRequest::new(request).unwrap();
+        let debug = format!("{presigned:?}");
+        for secret in ["notarealsignature", "notarealsessiontoken"] {
+            assert!(!debug.contains(secret), "{secret}: {debug}");
+        }
+        assert!(
+            debug.contains(
+                "\"https://bucket.s3.us-east-1.amazonaws.com/key?x-id=** redacted (length=9) **\
+                &X-Amz-Signature=** redacted (length=17) **\
+                &X-Amz-Security-Token=** redacted (length=20) **\""
+            ),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("\"content-type\": \"text/plain\""),
+            "{debug}"
+        );
+        // The values are still in the presigned URL itself
+        assert!(presigned
+            .uri()
+            .ends_with("X-Amz-Security-Token=notarealsessiontoken"));
     }
 }
