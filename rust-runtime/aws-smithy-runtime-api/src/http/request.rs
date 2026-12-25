@@ -53,12 +53,33 @@ pub struct Uri {
 }
 
 /// Prints the URI with the value of each query param replaced by its length. A value can be
-/// anything a caller or a service model puts in the query, so only the names are printed.
+/// anything a caller or a service model puts in the query, so only the names are printed. The
+/// user info of the authority, such as `user:password@`, is replaced by its length too.
 impl fmt::Debug for Uri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let uri = redact_user_info(&self.as_string);
         f.debug_struct("Uri")
-            .field("as_string", &redact_query_values(&self.as_string))
+            .field("as_string", &redact_query_values(&uri))
             .finish_non_exhaustive()
+    }
+}
+
+/// Returns `uri` with the user info of its authority, such as `user:password@`, replaced by its
+/// length.
+fn redact_user_info(uri: &str) -> Cow<'_, str> {
+    let Some(authority_start) = uri.find("://").map(|i| i + 3) else {
+        return Cow::Borrowed(uri);
+    };
+    let authority_end = uri[authority_start..]
+        .find(['/', '?', '#'])
+        .map_or(uri.len(), |i| authority_start + i);
+    match uri[authority_start..authority_end].rfind('@') {
+        Some(at) => Cow::Owned(format!(
+            "{}** redacted (length={at}) **{}",
+            &uri[..authority_start],
+            &uri[authority_start + at..]
+        )),
+        None => Cow::Borrowed(uri),
     }
 }
 
@@ -594,6 +615,22 @@ mod test {
         assert!(
             format!("{request:?}").contains("\"https://example.com/no-query\""),
             "the URI is printed as it is when it has no query"
+        );
+    }
+
+    #[test]
+    fn debug_redacts_user_info() {
+        let mut request = super::Request::new(SdkBody::empty());
+        request
+            .set_uri("https://user:notarealpassword@localhost:8443/a@b?key=value")
+            .unwrap();
+        let output = format!("{request:?}");
+        assert!(!output.contains("notarealpassword"), "{output}");
+        assert!(
+            output.contains(
+                "\"https://** redacted (length=21) **@localhost:8443/a@b?key=** redacted (length=5) **\""
+            ),
+            "{output}"
         );
     }
 
