@@ -10,6 +10,7 @@ import software.amazon.smithy.rulesengine.language.evaluation.value.BooleanValue
 import software.amazon.smithy.rulesengine.language.evaluation.value.StringValue
 import software.amazon.smithy.rulesengine.language.evaluation.value.Value
 import software.amazon.smithy.rulesengine.language.syntax.Identifier
+import software.amazon.smithy.rulesengine.language.syntax.parameters.BuiltIns
 import software.amazon.smithy.rulesengine.language.syntax.parameters.Parameters
 import software.amazon.smithy.rust.codegen.client.smithy.ClientCodegenContext
 import software.amazon.smithy.rust.codegen.client.smithy.ClientRustModule
@@ -191,8 +192,8 @@ class EndpointParamsGenerator(
     private fun generateEndpointsStruct(writer: RustWriter) {
         // Ensure that fields can be added in the future
         Attribute.NonExhaustive.render(writer)
-        // Automatically implement standard Rust functionality
-        Attribute(derive(RuntimeType.Debug, RuntimeType.PartialEq, RuntimeType.Clone)).render(writer)
+        // Automatically implement standard Rust functionality. `Debug` is implemented below.
+        Attribute(derive(RuntimeType.PartialEq, RuntimeType.Clone)).render(writer)
         // Generate the struct block:
         //    pub struct Params {
         //        ... members: pub(crate) field
@@ -205,6 +206,8 @@ class EndpointParamsGenerator(
                 rust("pub(crate) ${parameter.memberName()}: #T,", parameter.symbol())
             }
         }
+
+        generateEndpointsStructDebug(writer)
 
         // Generate the impl block for the struct
         writer.rustBlock("impl Params") {
@@ -243,6 +246,59 @@ class EndpointParamsGenerator(
             }
         }
     }
+
+    /**
+     * Generates `Debug` for `Params`, as `derive(Debug)` would, except that the value of the `SDK::Endpoint` built-in is
+     * printed with the user info of its authority, such as `user:password@`, replaced by its length.
+     */
+    private fun generateEndpointsStructDebug(writer: RustWriter) {
+        writer.rustBlockTemplate("impl #{Debug} for Params", "Debug" to RuntimeType.Debug) {
+            rustBlockTemplate(
+                "fn fmt(&self, f: &mut #{fmt}::Formatter<'_>) -> #{fmt}::Result",
+                "fmt" to RuntimeType.stdFmt,
+            ) {
+                rust("f.debug_struct(\"Params\")")
+                parameters.toList().forEach { parameter ->
+                    val name = parameter.memberName()
+                    val isEndpoint = parameter.builtIn.orNull() == BuiltIns.SDK_ENDPOINT.builtIn.get()
+                    when {
+                        isEndpoint && parameter.symbol().isOptional() ->
+                            rust(".field(${name.dq()}, &self.$name.as_deref().map(#T))", redactUserInfo())
+                        isEndpoint -> rust(".field(${name.dq()}, &#T(&self.$name))", redactUserInfo())
+                        else -> rust(".field(${name.dq()}, &self.$name)")
+                    }
+                }
+                rust(".finish()")
+            }
+        }
+    }
+
+    private fun redactUserInfo(): RuntimeType =
+        RuntimeType.forInlineFun("redact_user_info", ClientRustModule.Config.endpoint) {
+            rustTemplate(
+                """
+                /// Returns `url` with the user info of its authority, such as `user:password@`, replaced by its length.
+                fn redact_user_info(url: &str) -> #{Cow}<'_, str> {
+                    let #{Some}(authority_start) = url.find("://").map(|i| i + 3) else {
+                        return #{Cow}::Borrowed(url);
+                    };
+                    let authority_end = url[authority_start..]
+                        .find(['/', '?', '##'])
+                        .map_or(url.len(), |i| authority_start + i);
+                    match url[authority_start..authority_end].rfind('@') {
+                        #{Some}(at) => #{Cow}::Owned(format!(
+                            "{}** redacted (length={at}) **{}",
+                            &url[..authority_start],
+                            &url[authority_start + at..]
+                        )),
+                        #{None} => #{Cow}::Borrowed(url),
+                    }
+                }
+                """,
+                *preludeScope,
+                "Cow" to RuntimeType.Cow,
+            )
+        }
 
     private fun value(value: Value): String {
         return when (value) {
