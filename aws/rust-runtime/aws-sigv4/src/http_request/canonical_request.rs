@@ -562,12 +562,7 @@ impl CanonicalRequest<'_> {
         match canonical_headers.get(&HOST) {
             Some(header) => header.clone(),
             None => {
-                let port = uri.port();
                 let scheme = uri.scheme();
-                let authority = uri
-                    .authority()
-                    .expect("request uri authority must be set for signing")
-                    .as_str();
                 let host = uri
                     .host()
                     .expect("request uri host must be set for signing");
@@ -577,13 +572,15 @@ impl CanonicalRequest<'_> {
                 // sent in the Host header (and Hyper strips default ports if they are present)
                 // https://datatracker.ietf.org/doc/html/rfc2616#section-14.23
                 // https://github.com/awslabs/aws-sdk-rust/issues/1244
-                let header_value = if is_port_scheme_default(scheme, port) {
-                    host
-                } else {
-                    authority
+                // The user info of the authority, such as `user:password@`, is not sent either.
+                let header_value = match uri.port() {
+                    Some(port) if !is_port_scheme_default(scheme, uri.port()) => {
+                        Cow::Owned(format!("{host}:{port}"))
+                    }
+                    _ => Cow::Borrowed(host),
                 };
 
-                let header = HeaderValue::try_from(header_value)
+                let header = HeaderValue::try_from(header_value.as_ref())
                     .expect("endpoint must contain valid header characters");
                 canonical_headers.insert(HOST, header.clone());
                 header
@@ -1068,6 +1065,21 @@ mod tests {
         // HTTPS request with non-443 port should be signed with that port
         let https_1234_host_header = host_header_test_setup("https://localhost:1234".into());
         assert_eq!(https_1234_host_header, "localhost:1234",);
+
+        // HTTP clients send the host header without the user info of the URI
+        for (uri, host) in [
+            ("https://user:notarealpassword@localhost", "localhost"),
+            ("https://user:notarealpassword@localhost:443", "localhost"),
+            (
+                "https://user:notarealpassword@localhost:1234",
+                "localhost:1234",
+            ),
+            ("https://user@localhost:1234", "localhost:1234"),
+            ("https://[::1]:1234", "[::1]:1234"),
+            ("https://user:notarealpassword@[::1]:1234", "[::1]:1234"),
+        ] {
+            assert_eq!(host_header_test_setup(uri.into()), host, "{uri}");
+        }
     }
 
     #[test]
