@@ -61,6 +61,7 @@ struct RedactedUri<'a>(&'a Uri);
 impl Debug for RedactedUri<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let uri = self.0.to_string();
+        let uri = redact_user_info(&uri);
         match uri.split_once('?') {
             Some((before_query, query)) => {
                 write!(f, "{before_query}?")?;
@@ -68,6 +69,25 @@ impl Debug for RedactedUri<'_> {
             }
             None => f.write_str(&uri),
         }
+    }
+}
+
+/// Returns `uri` with the user info of its authority, such as `user:password@`, replaced by its
+/// length.
+fn redact_user_info(uri: &str) -> Cow<'_, str> {
+    let Some(authority_start) = uri.find("://").map(|i| i + 3) else {
+        return Cow::Borrowed(uri);
+    };
+    let authority_end = uri[authority_start..]
+        .find(['/', '?', '#'])
+        .map_or(uri.len(), |i| authority_start + i);
+    match uri[authority_start..authority_end].rfind('@') {
+        Some(at) => Cow::Owned(format!(
+            "{}** redacted (length={at}) **{}",
+            &uri[..authority_start],
+            &uri[authority_start + at..]
+        )),
+        None => Cow::Borrowed(uri),
     }
 }
 
@@ -1293,6 +1313,23 @@ mod tests {
             (\"x-amz-s3session-token\", ** redacted (length=20) **), \
             (\"x-amz-server-side-encryption-customer-\u{212A}ey\", ** redacted (length=32) **)], \
             body: UnsignedPayload }",
+            format!("{sut:?}")
+        );
+    }
+
+    #[test]
+    fn test_debug_signable_request_redacts_user_info() {
+        let sut = SignableRequest::new(
+            "GET",
+            "https://user:notarealpassword@localhost:8443/key?x-id=GetObject",
+            std::iter::empty(),
+            SignableBody::UnsignedPayload,
+        )
+        .unwrap();
+        assert_eq!(
+            "SignableRequest { method: \"GET\", \
+            uri: https://** redacted (length=21) **@localhost:8443/key?x-id=** redacted (length=9) **, \
+            headers: [], body: UnsignedPayload }",
             format!("{sut:?}")
         );
     }
