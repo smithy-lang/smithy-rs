@@ -8,8 +8,8 @@ use super::{PayloadChecksumKind, SignatureLocation};
 use crate::http_request::canonical_request::header;
 use crate::http_request::canonical_request::param;
 use crate::http_request::canonical_request::{
-    is_sensitive_query_param, is_sensitive_sigv4, write_redacted_query, CanonicalRequest,
-    StringToSign,
+    is_logged_header, is_sensitive_query_param, is_sensitive_sigv4, write_redacted_query,
+    CanonicalRequest, StringToSign,
 };
 use crate::http_request::error::CanonicalRequestError;
 use crate::http_request::SigningParams;
@@ -33,8 +33,8 @@ pub struct SignableRequest<'a> {
     body: SignableBody<'a>,
 }
 
-/// Redacts the values of sensitive headers, such as credentials and customer-provided keys, and
-/// every query param value except those the signer adds (see `write_redacted_query`).
+/// Redacts every header value except those in `SIGV4_LOGGED_HEADERS`, and every query param value
+/// except those the signer adds (see `write_redacted_query`).
 impl Debug for SignableRequest<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignableRequest")
@@ -45,7 +45,9 @@ impl Debug for SignableRequest<'_> {
                 &RedactedPairs {
                     pairs: &self.headers,
                     // Lowercase the name the same way the canonical request lowercases header names
-                    is_sensitive: |name: &str| is_sensitive_sigv4(&name.to_lowercase()),
+                    is_sensitive: |name: &str| {
+                        !is_logged_header(name) || is_sensitive_sigv4(&name.to_lowercase())
+                    },
                 },
             )
             .field("body", &self.body)
@@ -1224,6 +1226,8 @@ mod tests {
                 ("x-amz-server-side-encryption-customer-key", "SSECKEYMARKER"),
                 ("Authentication", "WORKDOCSTOKENMARKER"),
                 ("x-amz-meta-color", "blue"),
+                ("x-amz-example-api-key", "APIKEYMARKER"),
+                ("Content-Type", "text/plain"),
             ]
             .into_iter(),
             SignableBody::Bytes(&[]),
@@ -1232,6 +1236,7 @@ mod tests {
         let output = format!("{sut:?}");
         assert!(!output.contains("SSECKEYMARKER"), "{output}");
         assert!(!output.contains("WORKDOCSTOKENMARKER"), "{output}");
+        assert!(!output.contains("APIKEYMARKER"), "{output}");
         assert!(
             output.contains(
                 "(\"x-amz-server-side-encryption-customer-key\", ** redacted (length=13) **)"
@@ -1243,7 +1248,11 @@ mod tests {
             "{output}"
         );
         assert!(
-            output.contains("(\"x-amz-meta-color\", \"blue\")"),
+            output.contains("(\"x-amz-meta-color\", ** redacted (length=4) **)"),
+            "{output}"
+        );
+        assert!(
+            output.contains("(\"Content-Type\", \"text/plain\")"),
             "{output}"
         );
         assert!(
