@@ -554,7 +554,7 @@ class RequestBindingGeneratorTest {
 
                         let logs = logs_rx.contents();
                         assert!(logs.contains("transmitting request"));
-                        assert!(logs.contains("plain-value"));
+                        assert!(logs.contains("\"x-plain\": ** redacted (length=11) **"), "{logs}");
                         for value in ["SECRET_HEADER_VALUE", "SECRET_LIST_VALUE", "SECRET_KEYS_VALUE", "SECRET_BODY_VALUE"] {
                             assert!(!logs.contains(value), "a sensitive value was logged");
                         }
@@ -750,7 +750,7 @@ class RequestBindingGeneratorTest {
                         let request = request.expect_request().try_into_http1x().unwrap();
                         assert_eq!(request.headers()["x-meta-owner"], "SECRET_PREFIX_VALUE");
                         let logs = logs_rx.contents();
-                        assert!(logs.contains("plain-value"));
+                        assert!(logs.contains("\"x-plain\": ** redacted (length=11) **"), "{logs}");
                         assert!(!logs.contains("SECRET_PREFIX_VALUE"), "a sensitive prefix header value was logged");
                         assert!(request.headers()["x-meta-owner"].is_sensitive(), "x-meta-owner should be marked sensitive");
                         assert!(!request.headers()["x-plain"].is_sensitive());

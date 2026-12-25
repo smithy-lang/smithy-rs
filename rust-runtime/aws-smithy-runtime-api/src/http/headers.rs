@@ -60,6 +60,53 @@ fn is_sensitive(name: &str) -> bool {
     DENYLIST.iter().any(|d| name.eq_ignore_ascii_case(d))
 }
 
+/// Header names whose values are written in `Debug` output. These values describe the message or
+/// the SDK that sends it, such as its length, its content type or its request ID. Every other
+/// value is written as its length, because a caller, a service model or a service can put a
+/// secret in it.
+///
+/// Keep the request headers in sync with `SIGV4_LOGGED_HEADERS` in aws-sigv4's
+/// `canonical_request.rs`.
+const LOGGED_HEADERS: &[&str] = &[
+    // Requests
+    "amz-sdk-invocation-id",
+    "amz-sdk-request",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "expect",
+    "host",
+    "range",
+    "smithy-protocol",
+    "transfer-encoding",
+    "user-agent",
+    "x-amz-content-sha256",
+    "x-amz-date",
+    "x-amz-decoded-content-length",
+    "x-amz-region-set",
+    "x-amz-target",
+    "x-amz-trailer",
+    "x-amz-user-agent",
+    "x-amzn-trace-id",
+    // Responses
+    "connection",
+    "content-range",
+    "date",
+    "retry-after",
+    "server",
+    "x-amz-bucket-region",
+    "x-amz-cf-id",
+    "x-amz-id-2",
+    "x-amz-request-id",
+    "x-amzn-errortype",
+    "x-amzn-query-error",
+    "x-amzn-requestid",
+];
+
+fn is_logged(name: &str) -> bool {
+    LOGGED_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h))
+}
+
 /// An immutable view of headers
 ///
 /// Header values are stored exactly as received and are *not* required to be valid UTF-8: an HTTP
@@ -82,7 +129,7 @@ impl Debug for Headers {
         let mut map = f.debug_map();
         for (key, value) in self.headers.iter() {
             let name = key.as_str();
-            if is_sensitive(name) || value.is_sensitive() {
+            if !is_logged(name) || is_sensitive(name) || value.is_sensitive() {
                 map.entry(
                     &name,
                     &format_args!("** redacted (length={}) **", value.as_bytes().len()),
@@ -1068,11 +1115,12 @@ mod tests {
     #[test]
     fn debug_marks_non_utf8_values_without_panicking() {
         let mut map = http_1x::HeaderMap::new();
-        map.insert("bad", non_utf8_header_value());
+        // A name in `LOGGED_HEADERS`, so the value is not redacted
+        map.insert("content-type", non_utf8_header_value());
         let headers = Headers::try_from(map).expect("non-UTF-8 values are admitted");
 
         let output = format!("{headers:?}");
-        assert!(output.contains("bad"), "{output}");
+        assert!(output.contains("content-type"), "{output}");
         assert!(output.contains("non-utf8"), "{output}");
     }
 
@@ -1192,6 +1240,19 @@ mod redaction_tests {
         assert_eq!(headers.get("x-modeled-secret"), Some("SECRETMODELEDMARKER"));
     }
 
+    #[test]
+    fn debug_redacts_values_marked_sensitive_under_a_logged_name() {
+        let mut value = http_1x::HeaderValue::from_static("SECRETMODELEDMARKER");
+        value.set_sensitive(true);
+        let mut headers = Headers::new();
+        headers.insert("content-type", value);
+        let output = format!("{headers:?}");
+        assert!(
+            output.contains("\"content-type\": ** redacted (length=19) **"),
+            "{output}"
+        );
+    }
+
     #[cfg(feature = "http-1x")]
     #[test]
     fn sensitive_values_stay_sensitive_through_inserts_and_conversions() {
@@ -1248,6 +1309,30 @@ mod redaction_tests {
     }
 
     #[test]
+    fn debug_redacts_headers_not_in_logged_list() {
+        let mut headers = Headers::new();
+        // Not in a service model and not in `DENYLIST`
+        headers.insert("x-amz-example-api-key", "SECRETUNMODELEDMARKER");
+        headers.insert("x-amz-meta-color", "blue");
+        headers.insert("Content-Type", "application/json");
+        headers.insert("x-amz-request-id", "notarealrequestid");
+        let output = format!("{headers:?}");
+        assert!(!output.contains("SECRETUNMODELEDMARKER"), "{output}");
+        for entry in [
+            "\"x-amz-example-api-key\": ** redacted (length=21) **",
+            "\"x-amz-meta-color\": ** redacted (length=4) **",
+            "\"content-type\": \"application/json\"",
+            "\"x-amz-request-id\": \"notarealrequestid\"",
+        ] {
+            assert!(output.contains(entry), "{entry}: {output}");
+        }
+        assert_eq!(
+            headers.get("x-amz-example-api-key"),
+            Some("SECRETUNMODELEDMARKER")
+        );
+    }
+
+    #[test]
     fn debug_handles_sse_customer_key() {
         let mut headers = Headers::new();
         headers.insert(
@@ -1280,7 +1365,10 @@ mod redaction_tests {
         headers.append("append", value.clone());
         headers.try_insert("try-insert", value.clone()).unwrap();
         headers.try_append("try-append", value).unwrap();
-        headers.insert("plain", http_02x::HeaderValue::from_static("plain-value"));
+        headers.insert(
+            "content-type",
+            http_02x::HeaderValue::from_static("plain-value"),
+        );
         let output = format!("{headers:?}");
         assert!(!output.contains("LEGACYMARKER"), "{output}");
         assert!(output.contains("plain-value"), "{output}");
@@ -1289,7 +1377,7 @@ mod redaction_tests {
         for name in ["insert", "append", "try-insert", "try-append"] {
             assert!(converted[name].is_sensitive(), "{name}");
         }
-        assert!(!converted["plain"].is_sensitive());
+        assert!(!converted["content-type"].is_sensitive());
     }
 
     #[test]

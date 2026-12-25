@@ -94,7 +94,8 @@ class SensitiveHeaderRedactionTest {
                         for name in ["x-token", "x-codes", "x-meta-owner"] {
                             assert!(logs.contains(&format!("\"{name}\": ** redacted")), "{name}: {logs}");
                         }
-                        assert!(logs.contains("\"x-color\": \"blue\""), "{logs}");
+                        // Not `@sensitive`, but not a header whose value is logged either
+                        assert!(logs.contains("\"x-color\": ** redacted (length=4) **"), "{logs}");
                         """,
                         "capture_test_logs" to
                             CargoDependency.smithyRuntimeTestUtil(rc).toType()
