@@ -102,6 +102,8 @@ impl Builder {
         path: impl Into<String>,
     ) -> HttpCredentialProvider {
         let provider_config = self.provider_config.unwrap_or_default();
+        let settings = self.http_connector_settings.unwrap_or_default();
+
         let path = path.into();
 
         let mut builder = Operation::builder()
@@ -112,8 +114,12 @@ impl Builder {
             .no_auth()
             .timeout_config(
                 TimeoutConfig::builder()
-                    .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
-                    .read_timeout(DEFAULT_READ_TIMEOUT)
+                    .connect_timeout(
+                        settings
+                            .connect_timeout()
+                            .unwrap_or(DEFAULT_CONNECT_TIMEOUT),
+                    )
+                    .read_timeout(settings.read_timeout().unwrap_or(DEFAULT_READ_TIMEOUT))
                     .build(),
             )
             .runtime_plugin(StaticRuntimePlugin::new().with_config({
