@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
