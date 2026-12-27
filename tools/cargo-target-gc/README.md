@@ -12,7 +12,7 @@ The hook does nothing until you turn it on:
 git config --global smithy-rs.cargoTargetGc true
 ```
 
-Then, once you have run `pre-commit install`, `.pre-commit-hooks/cargo-target-gc.sh` runs `cargo-target-gc --hook --worktrees` on every commit. It deletes idle build output in this repo's other worktrees, never in the worktree you commit in, in the background at low priority, so the commit does not wait. It runs at most every 6 hours, on the same clock as the global hook below. Skip it for one commit with `SKIP=cargo-target-gc git commit`, keep a worktree's build with a `.cargo-target-gc-keep` file, or turn the hook off with `git config --global --unset smithy-rs.cargoTargetGc`.
+Then, once you have run `pre-commit install`, `.pre-commit-hooks/cargo-target-gc.sh` runs `cargo-target-gc --hook --worktrees` on every commit. It deletes idle build output in this repo's other worktrees, never in the worktree you commit in, in the background at low priority, so the commit does not wait. It runs at most every 6 hours, on the same clock as the global hook below. Skip it for one commit with `SKIP=cargo-target-gc git commit`, keep a worktree's builds with a `.cargo-target-gc-keep` file at its top, or turn the hook off with `git config --global --unset smithy-rs.cargoTargetGc`.
 
 ## Running it for every checkout
 

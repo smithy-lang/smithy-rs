@@ -21,7 +21,7 @@ and anything else in it (criterion baselines, notes) stay.
 Never touched: dirs a cargo holds a lock on, dirs a running program was started
 from, dirs that look like a project (Cargo.toml or .git inside), the worktree
 whose git command started the run, and dirs with a .cargo-target-gc-keep file
-inside or next to them.
+inside them or in any dir above them, such as the top of a worktree.
 
 From git it deletes in the background, at most every 6 hours (hourly after a
 run that could not see or check everything, and on every git command while the
@@ -267,7 +267,7 @@ def classify(t, now, check_locks=True):
         return t.set("guarded", "it is a scan root or holds one")
     if "Cargo.toml" in names or ".git" in names:
         return t.set("guarded", "it looks like a project")
-    if KEEP_MARKER in names or os.path.lexists(os.path.join(os.path.dirname(path), KEEP_MARKER)):
+    if KEEP_MARKER in names or has_keep_marker_above(path):
         return t.set("keep", KEEP_MARKER)
     # A root nested in an in-use worktree is another worktree, so its targets are not spared.
     if any(contains(p, path) and not any(r != p and contains(p, r) and contains(r, path) for r in ctx.roots)
@@ -300,6 +300,18 @@ def classify(t, now, check_locks=True):
     if problem:
         return t.set("error", problem)
     return t.set("stale")
+
+
+def has_keep_marker_above(path):
+    """A keep file in any dir above `path`: next to it, or at the top of its worktree,
+    which keeps tools/target as well as target/."""
+    while True:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+        if os.path.lexists(os.path.join(path, KEEP_MARKER)):
+            return True
 
 
 def survey(path, cutoff):

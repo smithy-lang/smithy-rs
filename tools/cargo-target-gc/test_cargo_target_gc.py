@@ -286,6 +286,15 @@ class FindTargets(Base):
         age_tree(t, 30)
         self.assertEqual(self.plan(), {"proj/target": "keep"})
 
+    def test_keep_marker_any_level_up_keeps_target(self):
+        proj = os.path.join(self.root, "proj")
+        make_target(os.path.join(proj, "tools"), days=30)
+        make_target(os.path.join(proj, "a", "b"), days=30)
+        make_target(os.path.join(self.root, "other"), days=30)
+        write(os.path.join(proj, ".cargo-target-gc-keep"), b"")
+        self.assertEqual(self.plan(), {"proj/tools/target": "keep", "proj/a/b/target": "keep",
+                                       "other/target": "stale"})
+
     def test_symlinks_are_not_followed(self):
         outside = os.path.join(self.tmp, "outside")
         make_target(outside, days=30)
@@ -1045,6 +1054,16 @@ class Cli(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assert_cleaned(wt_target)
         self.assert_untouched(main_target)
+
+    def test_worktrees_keep_marker_at_a_worktrees_top_keeps_its_nested_targets(self):
+        # smithy-rs builds into tools/target, rust-runtime/target and so on
+        self.repo_with_worktree()
+        wt = os.path.join(self.root, "wt")
+        nested = make_target(os.path.join(wt, "tools"), days=30)
+        write(os.path.join(wt, ".cargo-target-gc-keep"), b"")
+        r = self.run_cli("--worktrees", "--delete", cwd=os.path.join(self.root, "main"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_untouched(nested)
 
     def worktree_added_in_another_case(self):
         """A worktree added as ~/Work/feature where ~/work is on disk. git lists it as
