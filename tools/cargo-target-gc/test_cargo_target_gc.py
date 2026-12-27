@@ -931,6 +931,27 @@ class Cli(Base):
         self.assertIn("another run is in progress", r.stderr)
         self.assert_untouched(t)
 
+    def test_delete_refuses_while_another_copy_of_the_script_runs(self):
+        # The global hook runs ~/bin/cargo-target-gc, the pre-commit hook each worktree's own copy.
+        t = make_target(os.path.join(self.root, "proj"), days=30)
+        other_copy = os.path.join(self.root, "bin", "cargo-target-gc")
+        os.makedirs(os.path.dirname(other_copy))
+        shutil.copy(SCRIPT, other_copy)
+        nothing = os.path.join(self.tmp, "nothing-to-scan")
+        os.makedirs(nothing)
+        env = dict(os.environ, HOME=self.root, XDG_CACHE_HOME=self.cache, CARGO_TARGET_GC_ROOTS=nothing,
+                   CARGO_TARGET_GC_TEST_DELAY="10")
+        other_run = subprocess.Popen([sys.executable, other_copy, "--background"], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(other_run.wait)
+        self.addCleanup(other_run.kill)
+        time.sleep(1)
+        self.assertIsNone(other_run.poll(), "the other run exited early")
+        r = self.run_cli("--delete")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("another run is in progress", r.stderr)
+        self.assert_untouched(t)
+
     def test_stray_arguments_are_rejected_outside_hook_mode(self):
         r = self.run_cli("--delete", "oops")
         self.assertNotEqual(r.returncode, 0)

@@ -764,19 +764,27 @@ def run(delete_mode, days, roots, say, in_use=(), hint="cargo target-gc --delete
 
 
 def take_run_lock():
-    """Lock the script file itself: it always exists, even on a full disk."""
+    """Lock the script file, which exists even on a full disk, and the state dir,
+    which every copy of the script shares. None if another run holds either."""
     import fcntl
 
     try:
-        fd = os.open(os.path.realpath(__file__), os.O_RDONLY)
+        os.makedirs(state_dir(), exist_ok=True)
     except OSError:
-        return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        return None
-    return fd
+        pass
+    fds = []
+    for path in (os.path.realpath(__file__), state_dir()):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        fds.append(fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            unlock(fds)
+            return None
+    return fds or None
 
 
 def rewind_stamp():
