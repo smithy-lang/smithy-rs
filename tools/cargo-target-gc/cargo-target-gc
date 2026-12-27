@@ -159,12 +159,12 @@ def scan(roots, home, now, max_age, running=None, in_use=(), unreadable=None, wo
     """Find every cargo target dir under `roots` and decide what to do with it.
     With `worktrees`, the roots are a repo's worktrees, and other repos inside
     them are not scanned."""
-    home = os.path.realpath(home)
-    roots = [os.path.realpath(r) for r in roots]
-    cargo_home = os.path.realpath(os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo"))
+    home = canonical(home)
+    roots = [canonical(r) for r in roots]
+    cargo_home = canonical(os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo"))
     # A worktree that is a root, or at or above $HOME (a dotfiles repo), would spare everything.
     tops = roots + [home]
-    in_use = [p for p in map(os.path.realpath, in_use) if p not in tops and not contains(p, home)]
+    in_use = [p for p in map(canonical, in_use) if p not in tops and not contains(p, home)]
     ctx = Context(max_age, set(tops) | {os.sep}, running or Procs(), in_use, roots)
     targets, seen = [], set()
     for root in roots:
@@ -788,6 +788,26 @@ def rewind_stamp():
         pass
 
 
+def canonical(path):
+    """realpath, with every name in the case it has on disk. git lists a worktree as it
+    was typed, but the kernel names a running program, and git its top dir, as on disk."""
+    path = os.path.realpath(path)
+    if sys.platform == "darwin":
+        import fcntl
+
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            return path
+        try:
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]) or path
+        except OSError:
+            return path
+        finally:
+            os.close(fd)
+    return path
+
+
 def contains(parent, path):
     return path == parent or path.startswith(parent.rstrip(os.sep) + os.sep)
 
@@ -803,13 +823,13 @@ def other_worktrees():
         return subprocess.run(("git",) + args, capture_output=True, env=env, timeout=60, check=True).stdout
 
     try:
-        here = os.path.realpath(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
-        common = os.path.realpath(os.fsdecode(
+        here = canonical(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
+        common = canonical(os.fsdecode(
             git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip(b"\n")))
         listing = git("worktree", "list", "--porcelain", "-z")
     except (OSError, subprocess.SubprocessError):
         return None
-    home = os.path.realpath(os.path.expanduser("~"))
+    home = canonical(os.path.expanduser("~"))
     others = []
     # One record per worktree. git still lists a worktree removed with rm -rf, as
     # prunable, or as a worktree when something with a .git is now at its path.
@@ -818,7 +838,7 @@ def other_worktrees():
         labels = {f.split(b" ", 1)[0] for f in fields[1:]}
         if not fields[0].startswith(b"worktree ") or labels & {b"bare", b"prunable"}:
             continue
-        path = os.path.realpath(os.fsdecode(fields[0][len(b"worktree "):]))
+        path = canonical(os.fsdecode(fields[0][len(b"worktree "):]))
         # A worktree at or above $HOME (a dotfiles repo) would mean scanning everything.
         if path != here and path not in others and not contains(path, home) and is_worktree_of(path, common):
             others.append(path)
@@ -833,7 +853,7 @@ def is_worktree_of(path, common):
     except OSError:
         return False
     if stat.S_ISDIR(st.st_mode):
-        return os.path.realpath(dotgit) == common  # the main worktree
+        return canonical(dotgit) == common  # the main worktree
     if not stat.S_ISREG(st.st_mode):
         return False
     try:
@@ -843,7 +863,7 @@ def is_worktree_of(path, common):
         return False
     if not line.startswith(b"gitdir: "):
         return False
-    gitdir = os.path.realpath(os.path.join(path, os.fsdecode(line[len(b"gitdir: "):])))
+    gitdir = canonical(os.path.join(path, os.fsdecode(line[len(b"gitdir: "):])))
     return gitdir == common or os.path.dirname(gitdir) == os.path.join(common, "worktrees")
 
 

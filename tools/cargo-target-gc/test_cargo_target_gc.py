@@ -1025,6 +1025,60 @@ class Cli(Base):
         self.assert_cleaned(wt_target)
         self.assert_untouched(main_target)
 
+    def worktree_added_in_another_case(self):
+        """A worktree added as ~/Work/feature where ~/work is on disk. git lists it as
+        typed; git's top dir and the kernel's process paths use the case on disk."""
+        main = os.path.join(self.root, "main")
+        os.makedirs(os.path.join(self.root, "work"))
+        if not os.path.isdir(os.path.join(self.root, "WORK")):
+            self.skipTest("needs a case-insensitive file system")
+        self.git("-C", main, "worktree", "add", "-q", os.path.join(self.root, "Work", "feature"))
+        return main, os.path.join(self.root, "work", "feature")
+
+    def test_worktrees_spares_its_own_worktree_listed_in_another_case(self):
+        main_target, _ = self.repo_with_worktree()
+        _, here = self.worktree_added_in_another_case()
+        here_target = make_target(here, days=30)
+        r = self.run_cli("--worktrees", "--delete", cwd=here)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_cleaned(main_target)
+        self.assert_untouched(here_target)
+
+    def test_worktrees_sees_a_program_running_in_a_worktree_listed_in_another_case(self):
+        self.repo_with_worktree()
+        main, other = self.worktree_added_in_another_case()
+        t = make_target(other, days=30)
+        self.start_program_in(t)
+        r = self.run_cli("--worktrees", "--delete", cwd=main)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_untouched(t)
+
+    def test_worktrees_sees_cargo_working_in_a_worktree_listed_in_another_case(self):
+        self.repo_with_worktree()
+        main, other = self.worktree_added_in_another_case()
+        t = make_target(other, days=30)
+        tools = os.path.join(self.tmp, "bin")
+        os.makedirs(tools)
+        cargo = os.path.join(tools, "cargo")
+        shutil.copy(sleeper(), cargo)
+        proc = subprocess.Popen([cargo], cwd=os.path.join(self.root, "Work", "feature"))
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        time.sleep(0.3)
+        self.assertIsNone(proc.poll(), "the test program died at launch")
+        r = self.run_cli("--worktrees", "--delete", cwd=main)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_untouched(t)
+
+    def test_a_root_typed_in_another_case_still_sees_running_programs(self):
+        t = make_target(os.path.join(self.root, "Desktop", "proj"), days=30)
+        if not os.path.isdir(os.path.join(self.root, "DESKTOP")):
+            self.skipTest("needs a case-insensitive file system")
+        self.start_program_in(t)
+        r = self.run_cli("--root", os.path.join(self.root, "desktop"), "--delete")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_untouched(t)
+
     def test_worktrees_hint_keeps_the_flag(self):
         self.repo_with_worktree()
         r = self.run_cli("--worktrees", cwd=os.path.join(self.root, "wt"))
