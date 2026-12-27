@@ -1136,6 +1136,34 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_prefix_accepts_a_header_repeated_by_a_proxy() {
+        // DataExchange's `SendApiAsset` binds every response header to a map, and CloudFront
+        // can send `x-amz-cf-pop` twice.
+        static ALL_HEADERS: Schema<'static> = Schema::new_member(ID, ShapeType::Map, "meta", 0)
+            .with_http_prefix_headers("")
+            .with_map_members(&PREFIX_KEY, &PREFIX_VALUE);
+        static SCHEMA: Schema<'static> =
+            Schema::new_struct(ID, ShapeType::Structure, &[&ALL_HEADERS]);
+        let h = headers(&[
+            ("content-type", b"application/json"),
+            ("x-amz-cf-pop", b"IAD12-P1"),
+            ("x-amz-cf-pop", b"IAD61-P2"),
+        ]);
+        let log = RefCell::new(BodyLog::default());
+        let mut out = Populated::default();
+        output(NO_BODY_MEMBERS, &log, &h, 200, Some(b""))
+            .read_struct(&SCHEMA, &mut consume(&mut out))
+            .unwrap();
+        assert_eq!(
+            out.maps.get("meta"),
+            Some(&HashMap::from([
+                ("content-type".to_string(), "application/json".to_string()),
+                ("x-amz-cf-pop".to_string(), "IAD12-P1, IAD61-P2".to_string()),
+            ]))
+        );
+    }
+
+    #[test]
     fn a_prefix_with_no_matches_is_an_empty_map_not_an_absent_member() {
         let h = headers(&[("x-other", b"2")]);
         let log = RefCell::new(BodyLog::default());
