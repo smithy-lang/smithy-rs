@@ -24,8 +24,8 @@ whose git command started the run, and dirs with a .cargo-target-gc-keep file
 inside them or in any dir above them, such as the top of a worktree.
 
 From git it deletes in the background, at most every 6 hours (hourly after a
-run that could not see or check everything, and on every git command while the
-disk is full):
+run that could not see or check everything, and on every git command while
+under 1 GiB is free):
 
     mkdir -p ~/bin && rm -f ~/bin/cargo-target-gc && install -m 755 cargo-target-gc ~/bin/
     git config --global hook.cargo-target-gc.command '"$HOME/bin/cargo-target-gc" --hook >/dev/null 2>&1 || true'
@@ -57,6 +57,7 @@ TRASH = ".cargo-target-gc-trash"
 DEFAULT_DAYS = 7.0
 HOOK_INTERVAL = 6 * 3600
 RETRY_AFTER = 3600  # after a run that could not see or check everything
+DISK_FULL = 1 << 30  # under this many bytes free, the hook runs on every git command
 MAX_LOG_BYTES = 1 << 20
 DAY = 86400
 # Never descended into.
@@ -887,13 +888,22 @@ def is_worktree_of(path, common):
     return gitdir == common or os.path.dirname(gitdir) == os.path.join(common, "worktrees")
 
 
+def disk_full():
+    """Whether the file system git runs in, or $HOME's, has under DISK_FULL free."""
+    for path in (".", os.path.expanduser("~")):
+        free = free_bytes(path)
+        if free is not None and free < DISK_FULL:
+            return True
+    return False
+
+
 def hook(argv):
     """What git runs: return at once, print nothing, never fail the git command."""
     if os.geteuid() == 0:
         return 0
     stamp = os.path.join(state_dir(), "last-run")
     try:
-        if time.time() - os.stat(stamp).st_mtime < HOOK_INTERVAL:
+        if time.time() - os.stat(stamp).st_mtime < HOOK_INTERVAL and not disk_full():
             return 0
     except FileNotFoundError:
         pass

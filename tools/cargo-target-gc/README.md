@@ -16,7 +16,7 @@ Then, once you have run `pre-commit install`, `.pre-commit-hooks/cargo-target-gc
 
 ## Running it for every checkout
 
-As a global git hook, it deletes idle build output, as `--delete` does, in the background at low priority after checkouts, switches, `git worktree add`, merges, and pulls. It runs at most every 6 hours: hourly after a run that could not see or check everything, and on every git command while the disk is full. It spares the worktree of the git command that starts the run; for `git worktree add`, that is the new worktree.
+As a global git hook, it deletes idle build output, as `--delete` does, in the background at low priority after checkouts, switches, `git worktree add`, merges, and pulls. It runs at most every 6 hours: hourly after a run that could not see or check everything, and on every git command while under 1 GiB is free. It spares the worktree of the git command that starts the run; for `git worktree add`, that is the new worktree.
 
 ```sh
 mkdir -p ~/bin && rm -f ~/bin/cargo-target-gc && install -m 755 tools/cargo-target-gc/cargo-target-gc ~/bin/

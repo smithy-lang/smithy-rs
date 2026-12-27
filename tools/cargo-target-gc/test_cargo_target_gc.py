@@ -1232,6 +1232,20 @@ class Hook(Base):
         self.assertEqual(popen.call_count, 1)
         self.assertIn("--background", popen.call_args[0][0])
 
+    def hook_runs_within_the_interval(self, free):
+        write(self.stamp(), b"")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}), \
+                mock.patch.object(gc, "free_bytes", lambda path: free), \
+                mock.patch("subprocess.Popen") as popen:
+            self.assertEqual(gc.hook(["--hook"]), 0)
+        return popen.call_count == 1
+
+    def test_hook_runs_on_every_git_command_while_the_disk_is_full(self):
+        self.assertTrue(self.hook_runs_within_the_interval(free=gc.DISK_FULL - 1))
+
+    def test_hook_waits_out_the_interval_while_space_is_free(self):
+        self.assertFalse(self.hook_runs_within_the_interval(free=gc.DISK_FULL))
+
     def test_hook_exits_zero_when_the_state_dir_is_read_only(self):
         # e.g. ~/.cache made by sudo; post-checkout's exit code becomes git checkout's
         state = os.path.join(self.cache, "cargo-target-gc")
