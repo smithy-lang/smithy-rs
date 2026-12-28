@@ -56,12 +56,10 @@ fi
 # crypto libraries that reach an SDK binary, neither of which is the validated module. Presence
 # alone is not the failure -- who reaches them is, which is what the reverse tree below decides.
 #
-# `crypto-bigint`, `subtle`, `p256` and `ecdsa` are deliberately absent. A `sigv4a` FIPS build
-# still compiles them, which is understood and documented: `crypto-bigint` does the integer math
-# of the SigV4a key derivation defined by the signing spec (`subtle` comes along underneath it),
-# and `p256`/`ecdsa` are no longer called but cannot be dropped, because the `sigv4a` feature has
-# to keep declaring them whichever backend does the signing.
-FORBIDDEN_IN_FIPS=(hmac sha2 sha1 md-5 ring aws-lc-sys)
+# `crypto-bigint` and `subtle` remain because they do the integer math of the SigV4a key
+# derivation; they are not crypto implementations. `p256` and `ecdsa` are RustCrypto
+# implementations, so they must stay out of the FIPS production graph even when SigV4a is enabled.
+FORBIDDEN_IN_FIPS=(hmac sha2 sha1 md-5 ring aws-lc-sys p256 ecdsa)
 
 # The two crates that own a RustCrypto backend. A forbidden crate reached through either of them is
 # a propagation failure.
@@ -125,27 +123,25 @@ $(cat "${probe_err}")"
     checked=$((checked + 1))
     echo -e "${C_YELLOW}## Checking ${crate}${C_RESET}"
 
-    # Deliberately without `sigv4a`, the one configuration this check cannot assert. `sigv4a` has
-    # to declare `p256` unconditionally, and `sha2` arrives under `p256` while `hmac` arrives under
-    # `ecdsa`'s RFC 6979 nonce derivation, so a `sigv4a` FIPS build compiles two crates on the
-    # forbidden list by a route nothing can close. Adding `sigv4a` here would make this check red
-    # with no fix available. What keeps that honest is the cfg in `aws-sigv4`'s `crypto` module,
-    # which leaves the RustCrypto backend uncompiled in a FIPS build so nothing calls them; a graph
-    # is the wrong instrument for "present but unreachable". Note the asymmetry if you change this:
-    # `p256` and `ecdsa` are exempt by name above, their `hmac` and `sha2` are not.
-    # `--cfg aws_sdk_fips_only` is what removes the RustCrypto crates. They are unconditional
-    # dependencies of `aws-sigv4` and `aws-smithy-checksums`, gated on `cfg(not(aws_sdk_fips_only))`
-    # rather than on a Cargo feature, so `--features aws-lc-fips` alone selects AWS-LC without
-    # excluding RustCrypto and every assertion below would fail. `cargo tree` honours the cfg the
-    # same way the build does.
+    # `aws-sdk-s3` enables SigV4a by default, so keep that feature on in its FIPS graph. This
+    # asserts that `p256` and `ecdsa` stay out even when the AWS-LC signer supports SigV4a.
+    # DynamoDB does not expose SigV4a, so its graph exercises the ordinary FIPS service path.
+    #
+    # `--cfg aws_sdk_fips_only` removes the RustCrypto crates. They are gated on
+    # `cfg(not(aws_sdk_fips_only))` rather than a Cargo feature, so `--features aws-lc-fips` alone
+    # selects AWS-LC without excluding RustCrypto and every assertion below would fail.
+    # `cargo tree` honours the cfg the same way the build does.
     #
     # `default-https-client` and `rt-tokio` are named because the TLS arm of `aws-lc-fips` is
     # `aws-smithy-http-client?/rustls-aws-lc-fips`, a weak reference that is a no-op unless
     # something installs that client. Without them this check asserts on a graph with no HTTPS
     # client at all -- not the graph anyone ships, and the one configuration where the TLS arm it
     # is supposed to cover is absent.
-    fips_args=(-p "${crate}" --no-default-features
-        --features aws-lc-fips,default-https-client,rt-tokio,behavior-version-latest -e normal)
+    fips_features=aws-lc-fips,default-https-client,rt-tokio,behavior-version-latest
+    if [[ "${crate}" == "aws-sdk-s3" ]]; then
+        fips_features="${fips_features},sigv4a"
+    fi
+    fips_args=(-p "${crate}" --no-default-features --features "${fips_features}" -e normal)
     # Sort separately from the capture so the exit status is cargo's. Piping into `sort -u` would
     # discard it, and with stderr dropped an unresolvable graph would surface as the "validated
     # module is absent" failure below -- a compliance-sounding alarm for a lockfile problem.
@@ -286,6 +282,14 @@ ${parents}"
  RustCrypto backend; it is the only one that works on every target the SDK supports."
         fi
     done
+    if [[ "${crate}" == "aws-sdk-s3" ]]; then
+        for dep in p256 ecdsa; do
+            if ! grep -q "^${dep} " <<<"${default_tree}"; then
+                fail "${crate}: a default build with SigV4a resolves no ${dep}. The ordinary build\
+ must keep the RustCrypto implementation available."
+            fi
+        done
+    fi
 done
 
 if [[ "${checked}" -eq 0 ]]; then
