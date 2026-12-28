@@ -38,6 +38,9 @@
 //! cancellation raced with the install acknowledgement. The extracted sender
 //! must complete its terminal transition before cancellation can finish.
 
+#[cfg(all(test, not(smithy_http_client_loom)))]
+mod test_util;
+
 use super::{
     AdmissionAction, DeliveryGuard, DemandAssignmentOutcome, DemandId, DemandSchedule,
     IntrusiveLinks, IntrusiveOrder, OriginAdmission, SupplyRevision,
@@ -62,7 +65,7 @@ const MAX_H1_SUPPLIER_CHECKS: usize = 3;
 /// The fixed-size representation keeps the miss path allocation-free and
 /// prevents a supplier that re-enters the FIFO from being checked twice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct H1IdleProbeSet {
+pub(super) struct H1IdleProbeSet {
     suppliers: [Option<PartitionId>; MAX_H1_SUPPLIER_CHECKS],
     len: usize,
 }
@@ -98,7 +101,7 @@ impl H1IdleProbeSet {
 }
 
 /// Identity of one retained HTTP/1 demand-to-supplier match.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(in crate::client::pool) struct H1MatchId(u64);
 
 impl H1MatchId {
@@ -219,25 +222,25 @@ impl H1SupplyIndexState {
 
 /// Admission-owned state for one nonterminal demand/supplier match.
 #[derive(Clone, Debug)]
-struct H1Match {
+pub(super) struct H1Match {
     /// Cell whose connection is reserved by this match.
-    supplier: PartitionId,
+    pub(super) supplier: PartitionId,
     /// Cell whose demand caused this match.
-    requester: PartitionId,
+    pub(super) requester: PartitionId,
     /// Exact requesting-cell demand generation that caused this match.
-    demand: DemandId,
+    pub(super) demand: DemandId,
     /// Whether resolution borrows a sender or reclaims its capacity.
-    kind: H1MatchKind,
+    pub(super) kind: H1MatchKind,
     /// Admission-side progress of the match.
-    state: H1MatchState,
+    pub(super) state: H1MatchState,
     /// Whether requesting cell demand became stale before connection-cell
     /// resolution.
-    cancelled: bool,
+    pub(super) cancelled: bool,
 }
 
 /// Origin-side progress of one retained H1 match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum H1MatchState {
+pub(super) enum H1MatchState {
     /// Admission is checking bounded supplier cells for an idle sender.
     ProbingIdle {
         /// Exact suppliers already checked by this search.
@@ -278,29 +281,12 @@ pub(super) enum PreparedH1Match {
     Reserve(PreparedH1Reservation),
 }
 
-#[cfg(test)]
-impl PreparedH1Match {
-    fn match_id(&self) -> H1MatchId {
-        match self {
-            Self::ProbeIdle(prepared) => prepared.match_id,
-            Self::Reserve(prepared) => prepared.match_id,
-        }
-    }
-
-    fn supplier(&self) -> PartitionId {
-        match self {
-            Self::ProbeIdle(prepared) => prepared.supplier,
-            Self::Reserve(prepared) => prepared.supplier,
-        }
-    }
-}
-
 /// Work required to cancel a reservation outside the admission lock.
 pub(super) struct PreparedH1Cancellation {
     /// Match whose supplier reservation must be cleared.
-    match_id: H1MatchId,
+    pub(super) match_id: H1MatchId,
     /// Cell that owns the reservation.
-    supplier: PartitionId,
+    pub(super) supplier: PartitionId,
 }
 
 impl H1SupplyIndex {
@@ -615,7 +601,7 @@ impl H1SupplyIndex {
 }
 
 impl H1Supply {
-    fn apply_revision(
+    pub(super) fn apply_revision(
         &mut self,
         supplier: PartitionId,
         eligibility_group: EligibilityGroup,
@@ -753,7 +739,7 @@ impl H1Supply {
     ///
     /// Only the supplier-cell probe reply path calls this method. The supplier
     /// named by `outcome` is still reserved by `match_id` on entry.
-    fn prepare_next_idle_probe(
+    pub(super) fn prepare_next_idle_probe(
         &mut self,
         match_id: H1MatchId,
         demand: &DemandSchedule,
@@ -821,7 +807,7 @@ impl H1Supply {
     }
 
     /// Advances one successful idle probe to candidate resolution.
-    fn settle_idle_probe_candidate(&mut self, match_id: H1MatchId) -> Option<H1Match> {
+    pub(super) fn settle_idle_probe_candidate(&mut self, match_id: H1MatchId) -> Option<H1Match> {
         let retained = self.matches.get_mut(&match_id)?;
         if !matches!(retained.state, H1MatchState::ProbingIdle { .. }) {
             return None;
@@ -848,7 +834,11 @@ impl H1Supply {
         None
     }
 
-    fn settle_reservation(&mut self, match_id: H1MatchId, resolved: bool) -> Option<H1Match> {
+    pub(super) fn settle_reservation(
+        &mut self,
+        match_id: H1MatchId,
+        resolved: bool,
+    ) -> Option<H1Match> {
         let retained = self.matches.get_mut(&match_id)?;
         if retained.state != H1MatchState::Reserving {
             return None;
@@ -882,7 +872,11 @@ impl H1Supply {
         Some(retained)
     }
 
-    fn settle_match(&mut self, match_id: H1MatchId, outcome: H1SupplyOutcome) -> Option<H1Match> {
+    pub(super) fn settle_match(
+        &mut self,
+        match_id: H1MatchId,
+        outcome: H1SupplyOutcome,
+    ) -> Option<H1Match> {
         let outcome_supplier = *outcome.supplier();
         self.apply_h1_supply_outcome(outcome);
         let retained = self.remove_match(match_id);
@@ -1463,23 +1457,33 @@ pub(super) fn settle_reservation(
     }
 }
 
-pub(super) fn resolve_match(
-    admission: &Arc<OriginAdmission>,
+/// Action to take with the candidate after updating the retained match.
+#[derive(Debug)]
+pub(super) enum H1Resolution {
+    Reject,
+    Borrow {
+        assignment: super::DemandAssignment,
+        supplier: PartitionId,
+    },
+    Reclaim {
+        requester: PartitionId,
+    },
+}
+
+/// Applies the admission-side transition once a supplier has a candidate sender.
+pub(super) fn resolve_candidate(
+    state: &mut super::AdmissionState,
     match_id: H1MatchId,
-    candidate: H1Candidate,
-) -> Option<AdmissionAction> {
-    let mut state = admission.state.lock();
+) -> H1Resolution {
     let Some(retained) = state.h1_supply.begin_resolution(match_id) else {
-        drop(state);
-        return reject_candidate(admission, match_id, candidate);
+        return H1Resolution::Reject;
     };
     if retained.cancelled
         || !state
             .demand
             .is_current_queued(&retained.requester, retained.demand)
     {
-        drop(state);
-        return reject_candidate(admission, match_id, candidate);
+        return H1Resolution::Reject;
     }
     match retained.kind {
         H1MatchKind::BorrowSender => {
@@ -1490,22 +1494,45 @@ pub(super) fn resolve_match(
                 retained.demand,
                 assignment_id,
             ) else {
-                drop(state);
-                return reject_candidate(admission, match_id, candidate);
+                return H1Resolution::Reject;
             };
             state.reconcile_demand_indexes(&assignment.requester, old_group);
-            Some(AdmissionAction::Deliver(DeliveryGuard::borrowed_h1(
-                admission.clone(),
+            H1Resolution::Borrow {
                 assignment,
-                match_id,
-                retained.supplier,
-                candidate,
-            )))
+                supplier: retained.supplier,
+            }
         }
-        H1MatchKind::ReclaimCapacity => Some(AdmissionAction::ReclaimCapacity(
+        H1MatchKind::ReclaimCapacity => H1Resolution::Reclaim {
+            requester: retained.requester,
+        },
+    }
+}
+
+pub(super) fn resolve_match(
+    admission: &Arc<OriginAdmission>,
+    match_id: H1MatchId,
+    candidate: H1Candidate,
+) -> Option<AdmissionAction> {
+    let mut state = admission.state.lock();
+    match resolve_candidate(&mut state, match_id) {
+        H1Resolution::Reject => {
+            drop(state);
+            reject_candidate(admission, match_id, candidate)
+        }
+        H1Resolution::Borrow {
+            assignment,
+            supplier,
+        } => Some(AdmissionAction::Deliver(DeliveryGuard::borrowed_h1(
+            admission.clone(),
+            assignment,
+            match_id,
+            supplier,
+            candidate,
+        ))),
+        H1Resolution::Reclaim { requester } => Some(AdmissionAction::ReclaimCapacity(
             super::CapacityReclaim::FromH1(H1CapacityReclaim::new(
                 admission.clone(),
-                retained.requester,
+                requester,
                 match_id,
                 candidate,
             )),

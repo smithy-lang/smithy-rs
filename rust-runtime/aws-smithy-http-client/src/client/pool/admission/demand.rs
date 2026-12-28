@@ -22,6 +22,9 @@
 //! handoff. The other resource cannot select the same demand while the first
 //! handoff runs outside the admission lock.
 
+#[cfg(all(test, not(smithy_http_client_loom)))]
+mod test_util;
+
 use super::{CapacityPermit, IntrusiveLinks, IntrusiveOrder};
 use crate::client::pool::partition::{EligibilityGroup, PartitionId};
 use std::collections::HashMap;
