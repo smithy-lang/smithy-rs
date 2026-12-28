@@ -28,6 +28,7 @@ import software.amazon.smithy.model.shapes.StructureShape
 import software.amazon.smithy.model.shapes.TimestampShape
 import software.amazon.smithy.model.shapes.UnionShape
 import software.amazon.smithy.model.traits.EnumTrait
+import software.amazon.smithy.model.traits.SensitiveTrait
 import software.amazon.smithy.model.traits.SparseTrait
 import software.amazon.smithy.model.traits.StreamingTrait
 import software.amazon.smithy.model.traits.TimestampFormatTrait
@@ -54,6 +55,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.traits.SyntheticInputTrai
 import software.amazon.smithy.rust.codegen.core.smithy.traits.SyntheticOutputTrait
 import software.amazon.smithy.rust.codegen.core.util.PANIC
 import software.amazon.smithy.rust.codegen.core.util.dq
+import software.amazon.smithy.rust.codegen.core.util.hasTrait
 import software.amazon.smithy.rust.codegen.core.util.isTargetUnit
 import software.amazon.smithy.model.traits.Trait as SmithyTrait
 
@@ -97,7 +99,7 @@ class SchemaGenerator(
     private val codegenContext: CodegenContext,
     private val writer: RustWriter,
     private val shape: Shape,
-    private val traitFilter: SchemaTraitFilter = SchemaTraitFilter(codegenContext.model),
+    private val traitFilter: SchemaTraitFilter = codegenContext.schemaTraitFilter,
     private val traitExtension: SchemaTraitExtension = SchemaTraitExtension(),
     /** Override the prefix used for generated static names. Defaults to the symbol name uppercased. */
     val schemaPrefix: String? = null,
@@ -1527,31 +1529,36 @@ class SchemaGenerator(
             else -> throw IllegalArgumentException("Unsupported shape type: ${shape.type}")
         }
 
-    /** Generates `map.insert(...)` calls for traits that are NOT known direct fields on Schema. */
-    private fun generateUnknownTraitInsertions(shape: Shape) =
-        writable {
-            val traits = traitFilter.traitsFor(shape)
-            val codegenScope =
-                arrayOf(
-                    "AnnotationTrait" to smithySchema.resolve("AnnotationTrait"),
-                    "StringTrait" to smithySchema.resolve("StringTrait"),
-                    "DocumentTrait" to smithySchema.resolve("DocumentTrait"),
-                    "ShapeId" to smithySchema.resolve("ShapeId"),
-                    "Document" to RuntimeType.smithyTypes(runtimeConfig).resolve("Document"),
-                    "traits" to smithySchema.resolve("traits"),
-                )
-            for (trait in traits) {
-                // Skip known traits — they're handled by with_*() setters
-                if (knownTraitSetter(trait) != null) continue
+    /** Scope for the `Box<dyn Trait>` entries of traits that are NOT known direct fields on Schema. */
+    private val unknownTraitScope by lazy {
+        arrayOf(
+            "AnnotationTrait" to smithySchema.resolve("AnnotationTrait"),
+            "StringTrait" to smithySchema.resolve("StringTrait"),
+            "DocumentTrait" to smithySchema.resolve("DocumentTrait"),
+            "ShapeId" to smithySchema.resolve("ShapeId"),
+            "Document" to RuntimeType.smithyTypes(runtimeConfig).resolve("Document"),
+            "traits" to smithySchema.resolve("traits"),
+        )
+    }
 
+    /** The filtered traits on [shape] that are NOT known direct fields on Schema. */
+    private fun unknownTraits(shape: Shape) = traitFilter.traitsFor(shape).filter { knownTraitSetter(it) == null }
+
+    /**
+     * Generates one `Box<dyn Trait>` array element per trait in [traits], each followed by a
+     * comma.
+     */
+    private fun generateUnknownTraitEntries(traits: List<SmithyTrait>) =
+        writable {
+            val codegenScope = unknownTraitScope
+            for (trait in traits) {
                 // Check extension for custom rendering
                 val customProvider = traitExtension.providerFor(trait)
                 if (customProvider != null) {
                     val customWritable = customProvider.render(trait)
                     if (customWritable != null) {
-                        rust("map.insert(")
                         customWritable(this)
-                        rust(");")
+                        rust(",")
                         continue
                     }
                 }
@@ -1562,12 +1569,12 @@ class SchemaGenerator(
                 val stringValue = trait.stringValue()
                 if (trait.isAnnotationTrait()) {
                     rustTemplate(
-                        """map.insert(Box::new(#{AnnotationTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"))));""",
+                        """Box::new(#{AnnotationTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"))),""",
                         *codegenScope,
                     )
                 } else if (stringValue != null) {
                     rustTemplate(
-                        """map.insert(Box::new(#{StringTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), ${stringValue.dq()})));""",
+                        """Box::new(#{StringTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), ${templateEscape(stringValue).dq()})),""",
                         *codegenScope,
                     )
                 } else {
@@ -1579,7 +1586,7 @@ class SchemaGenerator(
                     // unknown trait values "should be represented with a document data
                     // type").
                     rustTemplate(
-                        """map.insert(Box::new(#{DocumentTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), #{docValue})));""",
+                        """Box::new(#{DocumentTrait}::new(#{ShapeId}::from_parts("$traitNs##$traitName", "$traitNs", "$traitName"), #{docValue})),""",
                         *codegenScope,
                         "docValue" to nodeToDocument(trait.toNode()),
                     )
@@ -1599,14 +1606,17 @@ class SchemaGenerator(
      * dependency is registered on the generated crate. `#` inside string literals
      * is escaped as `##` so the result is safe inside a `rustTemplate`.
      */
+    private val documentScope by lazy {
+        arrayOf(
+            "Document" to RuntimeType.smithyTypes(runtimeConfig).resolve("Document"),
+            "Number" to RuntimeType.smithyTypes(runtimeConfig).resolve("Number"),
+            "HashMap" to RuntimeType.HashMap,
+        )
+    }
+
     private fun nodeToDocument(node: Node): Writable =
         writable {
-            val docScope =
-                arrayOf(
-                    "Document" to RuntimeType.smithyTypes(runtimeConfig).resolve("Document"),
-                    "Number" to RuntimeType.smithyTypes(runtimeConfig).resolve("Number"),
-                    "HashMap" to RuntimeType.HashMap,
-                )
+            val docScope = documentScope
 
             fun escape(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("#", "##")
             when {
@@ -1636,13 +1646,13 @@ class SchemaGenerator(
                     rust("])")
                 }
                 node.isObjectNode -> {
-                    rustTemplate("{ let mut obj = #{HashMap}::new(); ", *docScope)
+                    rustTemplate("#{Document}::Object(#{HashMap}::from([", *docScope)
                     node.expectObjectNode().stringMap.entries.forEach { (key, value) ->
-                        rust("""obj.insert("${escape(key)}".to_string(), """)
+                        rust("""("${escape(key)}".to_string(), """)
                         nodeToDocument(value)(this)
-                        rust("); ")
+                        rust("), ")
                     }
-                    rustTemplate("#{Document}::Object(obj) }", *docScope)
+                    rust("]))")
                 }
                 // Node is sealed over the cases above; this is unreachable for valid models.
                 else -> rustTemplate("#{Document}::Null", *docScope)
@@ -1679,6 +1689,10 @@ class SchemaGenerator(
      *    so a member can never carry it directly, and without propagation a
      *    combined member schema cannot distinguish a streaming payload from a
      *    buffered one at runtime.
+     *  - `@sensitive` propagated from the target shape, as `ServerSchemaGenerator`
+     *    does. A simple-typed member schema has no link to its target's schema,
+     *    so without propagation the runtime could not tell that, for example, a
+     *    header bound to a member targeting a `@sensitive` string must be redacted.
      *
      * Used for struct/union members, list members, map keys, and map values —
      * any [MemberShape] that gets emitted as a `_MEMBER` / `_KEY` / `_VALUE`
@@ -1720,7 +1734,13 @@ class SchemaGenerator(
             } else {
                 ""
             }
-        return baseChain + targetTimestampFormat + targetMediaType + targetStreaming
+        val targetSensitive =
+            if (!member.hasTrait<SensitiveTrait>() && target.hasTrait<SensitiveTrait>()) {
+                "\n    .with_sensitive()"
+            } else {
+                ""
+            }
+        return baseChain + targetTimestampFormat + targetMediaType + targetStreaming + targetSensitive
     }
 
     /**
@@ -1923,71 +1943,93 @@ class SchemaGenerator(
     ): String =
         when (target) {
             is MapShape -> {
-                val keyTarget = model.expectShape(target.key.target)
-                val valueTarget = model.expectShape(target.value.target)
-                val escapedKeyId = target.key.id.toString().replace("#", "##")
-                val escapedValueId = target.value.id.toString().replace("#", "##")
-                val keyTraitChain = memberTraitChain(target.key)
-                val valueTraitChain = memberTraitChain(target.value)
                 // Recurse before emitting so nested chains attach correctly.
-                val keyAggChain = emitAggregateMemberChain(writer, "${prefix}_KEY", keyTarget, codegenScope)
-                val valueAggChain = emitAggregateMemberChain(writer, "${prefix}_VALUE", valueTarget, codegenScope)
-                writer.rustTemplate(
-                    """
-                    static ${prefix}_KEY: #{Schema}<'static> = #{Schema}::new_member(
-                        #{ShapeId}::from_parts(
-                            "$escapedKeyId",
-                            "${target.key.id.namespace}",
-                            "${target.key.id.name}",
-                        ),
-                        #{ShapeType}::${shapeTypeVariant(keyTarget)},
-                        "key",
-                        0,
-                    )$keyTraitChain$keyAggChain;
-                    static ${prefix}_VALUE: #{Schema}<'static> = #{Schema}::new_member(
-                        #{ShapeId}::from_parts(
-                            "$escapedValueId",
-                            "${target.value.id.namespace}",
-                            "${target.value.id.name}",
-                        ),
-                        #{ShapeType}::${shapeTypeVariant(valueTarget)},
-                        "value",
-                        1,
-                    )$valueTraitChain$valueAggChain;
-                    """,
-                    *codegenScope,
-                )
+                val keyAggChain =
+                    emitAggregateMemberChain(writer, "${prefix}_KEY", model.expectShape(target.key.target), codegenScope)
+                val valueAggChain =
+                    emitAggregateMemberChain(writer, "${prefix}_VALUE", model.expectShape(target.value.target), codegenScope)
+                emitMemberSchema(writer, "${prefix}_KEY", target.key, "\"key\"", 0, keyAggChain, codegenScope)
+                emitMemberSchema(writer, "${prefix}_VALUE", target.value, "\"value\"", 1, valueAggChain, codegenScope)
                 "\n    .with_map_members(&${prefix}_KEY, &${prefix}_VALUE)"
             }
             is ListShape -> {
-                val listMemberTarget = model.expectShape(target.member.target)
-                val escapedListMemberId = target.member.id.toString().replace("#", "##")
-                val listMemberTraitChain = memberTraitChain(target.member)
                 val nestedChain =
-                    emitAggregateMemberChain(writer, "${prefix}_MEMBER", listMemberTarget, codegenScope)
-                writer.rustTemplate(
-                    """
-                    static ${prefix}_MEMBER: #{Schema}<'static> = #{Schema}::new_member(
-                        #{ShapeId}::from_parts(
-                            "$escapedListMemberId",
-                            "${target.member.id.namespace}",
-                            "${target.member.id.name}",
-                        ),
-                        #{ShapeType}::${shapeTypeVariant(listMemberTarget)},
-                        "member",
-                        0,
-                    )$listMemberTraitChain$nestedChain;
-                    """,
-                    *codegenScope,
-                )
+                    emitAggregateMemberChain(writer, "${prefix}_MEMBER", model.expectShape(target.member.target), codegenScope)
+                emitMemberSchema(writer, "${prefix}_MEMBER", target.member, "\"member\"", 0, nestedChain, codegenScope)
                 "\n    .with_list_member(&${prefix}_MEMBER)"
             }
             else -> ""
         }
 
-    /** Returns true if the shape has any filtered traits that are NOT known direct fields. */
-    private fun hasUnknownTraits(shape: Shape): Boolean =
-        traitFilter.traitsFor(shape).any { knownTraitSetter(it) == null }
+    /**
+     * Emits a `TraitMap` static for [shape]'s filtered traits that are NOT known direct fields on
+     * `Schema` and returns the `.with_traits(..)` call to append to its schema, or an empty string
+     * when it has no such traits. Known traits are applied by [traitSetterChain] / [memberTraitChain].
+     * One emitter for shape and member schemas, so a custom trait retained by the
+     * [SchemaTraitFilter] is reachable from either at runtime.
+     */
+    private fun unknownTraitChain(
+        writer: RustWriter,
+        constName: String,
+        shape: Shape,
+    ): String {
+        val traits = unknownTraits(shape)
+        if (traits.isEmpty()) {
+            return ""
+        }
+        // An array with an explicit element type, so each entry coerces to `Box<dyn Trait>`, and
+        // `from_iter` allocates the map's entries once.
+        writer.rustTemplate(
+            """
+            static ${constName}_TRAITS: std::sync::LazyLock<#{TraitMap}> = std::sync::LazyLock::new(|| {
+                let traits: [#{Box}<dyn #{Trait}>; ${traits.size}] = [
+                    #{entries}
+                ];
+                #{TraitMap}::from_iter(traits)
+            });
+            """,
+            *RuntimeType.preludeScope,
+            "TraitMap" to smithySchema.resolve("TraitMap"),
+            "Trait" to smithySchema.resolve("Trait"),
+            "entries" to generateUnknownTraitEntries(traits),
+        )
+        return "\n.with_traits(&${constName}_TRAITS)"
+    }
+
+    /**
+     * Emits the `Schema::new_member` static [constName] for [member]: its known-trait setters, its
+     * `TraitMap` when it has retained traits without a dedicated field, and [aggregateChain], the
+     * list/map sub-schemas of its target emitted beforehand by [emitAggregateMemberChain].
+     * [memberNameLiteral] is the Rust string literal of the member's wire name.
+     */
+    private fun emitMemberSchema(
+        writer: RustWriter,
+        constName: String,
+        member: MemberShape,
+        memberNameLiteral: String,
+        index: Int,
+        aggregateChain: String,
+        codegenScope: Array<out Pair<String, Any>>,
+    ) {
+        val target = model.expectShape(member.target)
+        val traitChain = memberTraitChain(member)
+        val unknownTraitChain = unknownTraitChain(writer, constName, member)
+        writer.rustTemplate(
+            """
+            static $constName: #{Schema}<'static> = #{Schema}::new_member(
+                #{ShapeId}::from_parts(
+                    "${templateEscape(member.id.toString())}",
+                    "${member.id.namespace}",
+                    "${member.id.name}",
+                ),
+                #{ShapeType}::${shapeTypeVariant(target)},
+                $memberNameLiteral,
+                $index,
+            )$traitChain$unknownTraitChain$aggregateChain;
+            """,
+            *codegenScope,
+        )
+    }
 
     /**
      * Returns a `.with_*()` call for a known trait, or null if the trait
@@ -2085,37 +2127,17 @@ class SchemaGenerator(
                         s3UnwrappedXmlOutputChain(shape) + noBodyMembersChain(shape) +
                         payloadHintChain(shape) +
                         originalNameChain(shape)
-                if (hasUnknownTraits(shape)) {
-                    writer.rustTemplate(
-                        """
-                        static ${schemaPrefix}_TRAITS: std::sync::LazyLock<#{TraitMap}> = std::sync::LazyLock::new(|| {
-                            let mut map = #{TraitMap}::new();
-                            #{insertions}
-                            map
-                        });
-                        static ${schemaPrefix}_SCHEMA: #{Schema}<'static> = #{Schema}::new_struct(
-                            $schemaIdExpr,
-                            #{ShapeType}::${shapeTypeVariant(shape)},
-                            $membersArray,
-                        )$traitChain
-                        .with_traits(&${schemaPrefix}_TRAITS);
-                        """,
-                        *codegenScope,
-                        "TraitMap" to smithySchema.resolve("TraitMap"),
-                        "insertions" to generateUnknownTraitInsertions(shape),
-                    )
-                } else {
-                    writer.rustTemplate(
-                        """
-                        static ${schemaPrefix}_SCHEMA: #{Schema}<'static> = #{Schema}::new_struct(
-                            $schemaIdExpr,
-                            #{ShapeType}::${shapeTypeVariant(shape)},
-                            $membersArray,
-                        )$traitChain;
-                        """,
-                        *codegenScope,
-                    )
-                }
+                val unknownTraitChain = unknownTraitChain(writer, schemaPrefix, shape)
+                writer.rustTemplate(
+                    """
+                    static ${schemaPrefix}_SCHEMA: #{Schema}<'static> = #{Schema}::new_struct(
+                        $schemaIdExpr,
+                        #{ShapeType}::${shapeTypeVariant(shape)},
+                        $membersArray,
+                    )$traitChain$unknownTraitChain;
+                    """,
+                    *codegenScope,
+                )
             }
 
             is ListShape -> {
@@ -2171,92 +2193,30 @@ class SchemaGenerator(
         when (shape) {
             is StructureShape, is UnionShape -> {
                 shape.members().forEachIndexed { idx, member ->
-                    val rustMemberName = symbolProvider.toMemberName(member)
-                    val smithyMemberName = member.memberName
-                    val target = model.expectShape(member.target)
-                    val escapedMemberId = member.id.toString().replace("#", "##")
-                    val traitChain = memberTraitChain(member)
-                    val memberConstName = "${schemaPrefix}_MEMBER_${constantName(rustMemberName)}"
-
+                    val memberConstName = "${schemaPrefix}_MEMBER_${constantName(symbolProvider.toMemberName(member))}"
                     // For map / list members, emit key/value/element sub-schemas so the XML
                     // codec can resolve entry element names. Recurses through nested
                     // list/map shapes so the entire aggregate sub-graph is reachable from
                     // the runtime via Schema::key() / .value() / .member().
-                    val mapMembersChain =
-                        emitAggregateMemberChain(writer, memberConstName, target, codegenScope)
-
-                    writer.rustTemplate(
-                        """
-                        static $memberConstName: #{Schema}<'static> = #{Schema}::new_member(
-                            #{ShapeId}::from_parts(
-                                "$escapedMemberId",
-                                "${member.id.namespace}",
-                                "${member.id.name}",
-                            ),
-                            #{ShapeType}::${shapeTypeVariant(target)},
-                            ${templateEscape(smithyMemberName.dq())},
-                            $idx,
-                        )$traitChain$mapMembersChain;
-                        """,
-                        *codegenScope,
+                    val aggregateChain =
+                        emitAggregateMemberChain(writer, memberConstName, model.expectShape(member.target), codegenScope)
+                    emitMemberSchema(
+                        writer,
+                        memberConstName,
+                        member,
+                        templateEscape(member.memberName.dq()),
+                        idx,
+                        aggregateChain,
+                        codegenScope,
                     )
                 }
             }
 
-            is ListShape -> {
-                val target = model.expectShape(shape.member.target)
-                val escapedMemberId = shape.member.id.toString().replace("#", "##")
-                val traitChain = memberTraitChain(shape.member)
-                writer.rustTemplate(
-                    """
-                    static ${schemaPrefix}_MEMBER: #{Schema}<'static> = #{Schema}::new_member(
-                        #{ShapeId}::from_parts(
-                            "$escapedMemberId",
-                            "${shape.member.id.namespace}",
-                            "${shape.member.id.name}",
-                        ),
-                        #{ShapeType}::${shapeTypeVariant(target)},
-                        "member",
-                        0,
-                    )$traitChain;
-                    """,
-                    *codegenScope,
-                )
-            }
+            is ListShape -> emitMemberSchema(writer, "${schemaPrefix}_MEMBER", shape.member, "\"member\"", 0, "", codegenScope)
 
             is MapShape -> {
-                val keyTarget = model.expectShape(shape.key.target)
-                val valueTarget = model.expectShape(shape.value.target)
-                val escapedKeyId = shape.key.id.toString().replace("#", "##")
-                val escapedValueId = shape.value.id.toString().replace("#", "##")
-                val keyTraitChain = memberTraitChain(shape.key)
-                val valueTraitChain = memberTraitChain(shape.value)
-                writer.rustTemplate(
-                    """
-                    static ${schemaPrefix}_KEY: #{Schema}<'static> = #{Schema}::new_member(
-                        #{ShapeId}::from_parts(
-                            "$escapedKeyId",
-                            "${shape.key.id.namespace}",
-                            "${shape.key.id.name}",
-                        ),
-                        #{ShapeType}::${shapeTypeVariant(keyTarget)},
-                        "key",
-                        0,
-                    )$keyTraitChain;
-
-                    static ${schemaPrefix}_VALUE: #{Schema}<'static> = #{Schema}::new_member(
-                        #{ShapeId}::from_parts(
-                            "$escapedValueId",
-                            "${shape.value.id.namespace}",
-                            "${shape.value.id.name}",
-                        ),
-                        #{ShapeType}::${shapeTypeVariant(valueTarget)},
-                        "value",
-                        1,
-                    )$valueTraitChain;
-                    """,
-                    *codegenScope,
-                )
+                emitMemberSchema(writer, "${schemaPrefix}_KEY", shape.key, "\"key\"", 0, "", codegenScope)
+                emitMemberSchema(writer, "${schemaPrefix}_VALUE", shape.value, "\"value\"", 1, "", codegenScope)
             }
         }
     }

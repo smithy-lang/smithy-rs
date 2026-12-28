@@ -50,9 +50,9 @@ pub(super) struct ElidedMembers {
 pub(super) struct ElidedDeclaration {
     /// Where the member is declared.
     pub(super) location: SourceLocation,
-    /// The trait its `= value` sugar applies, if any, which belongs to this definition. Traits
-    /// applied to the member replace it, as they replace the sugar of a declared member.
-    pub(super) sugar: TraitMap,
+    /// The trait its `= value` assignment applies, if any, which belongs to this definition.
+    /// Traits applied to the member replace it, as they replace a declared member's.
+    pub(super) value_assignment: TraitMap,
 }
 
 /// A later definition of a shape with mixins.
@@ -68,6 +68,9 @@ pub(super) struct Duplicate {
     /// The applied traits of the members the kept definition declares and this one does not, by
     /// member ID.
     pub(super) kept_member_traits: IndexMap<ShapeId, TraitMap>,
+    /// The `(member, trait)` pairs that the value assignments this definition declares apply,
+    /// as the traits its members held before the applied traits were added.
+    pub(super) declared_value_assignment_traits: Vec<(ShapeId, ShapeId)>,
 }
 
 /// The results of [`resolve`] that the assembler still has to act on.
@@ -81,10 +84,34 @@ pub(super) struct Outcome {
 /// A later definition of a shape with mixins, resolved so it can be compared with the kept one.
 pub(super) struct ResolvedDuplicate {
     pub(super) shape: Shape,
-    /// The `(member, trait)` pairs that the definition's `$name` sugar applies (see
-    /// [`ElidedDeclaration::sugar`]). Like the sugar of a declared member, they belong to the
-    /// definition, so an equal later definition provides their values and locations.
-    pub(super) sugar_traits: Vec<(ShapeId, ShapeId)>,
+    /// The `(member, trait)` pairs that the definition's value assignments apply: the ones it
+    /// declares and its `$name` ones (see [`ElidedDeclaration::value_assignment`]). They belong to
+    /// the definition, so an equal later definition provides their values and locations.
+    pub(super) value_assignment_traits: Vec<(ShapeId, ShapeId)>,
+    /// The `(member, trait)` pairs that the kept definition's `$name` value assignments apply and
+    /// that no held trait replaces. This definition is equal to the kept one, so its values for
+    /// them are its own, which an equal later definition provides.
+    pub(super) kept_value_assignment_traits: Vec<(ShapeId, ShapeId)>,
+}
+
+/// The `(member, trait)` pairs that the `$name` value assignments of `elided` (the members of
+/// one definition of `id`) apply and that no held trait replaces.
+fn surviving_value_assignments(
+    id: &ShapeId,
+    elided: &IndexMap<String, ElidedDeclaration>,
+    held: &IndexMap<ShapeId, TraitMap>,
+) -> Vec<(ShapeId, ShapeId)> {
+    let mut pairs = Vec::new();
+    for (name, declaration) in elided {
+        let member = member_id(id, name);
+        let held = held.get(&member);
+        for trait_id in declaration.value_assignment.keys() {
+            if !held.is_some_and(|held| held.contains_key(trait_id)) {
+                pairs.push((member.clone(), trait_id.clone()));
+            }
+        }
+    }
+    pairs
 }
 
 /// Resolves the mixins of every shape that has them, mixins before the shapes that use them.
@@ -144,21 +171,25 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                 .map_or(&no_elided_members, |elided| &elided.members)
         };
         // Later definitions first: they read the held traits, which the kept one then claims.
+        let kept_value_assignment_traits =
+            surviving_value_assignments(&id, elided_members(&shapes[&id]), &inherited_traits);
         let mut others = Vec::new();
         for Duplicate {
             shape: mut duplicate,
             kept_member_traits,
+            declared_value_assignment_traits,
         } in duplicates.remove(&id).unwrap_or_default()
         {
-            let sugar_traits = elided_members(&duplicate)
+            let value_assignment_traits = elided_members(&duplicate)
                 .iter()
                 .flat_map(|(name, elided)| {
                     let member = member_id(&id, name);
                     elided
-                        .sugar
+                        .value_assignment
                         .keys()
                         .map(move |id| (member.clone(), id.clone()))
                 })
+                .chain(declared_value_assignment_traits)
                 .collect();
             let declared = Declared::take_from(&mut duplicate);
             let resolved = Inheritance {
@@ -176,7 +207,8 @@ pub(super) fn resolve(resolution: Resolution<'_>) -> Outcome {
                 resolved.put_into(&mut duplicate);
                 others.push(ResolvedDuplicate {
                     shape: duplicate,
-                    sugar_traits,
+                    value_assignment_traits,
+                    kept_value_assignment_traits: kept_value_assignment_traits.clone(),
                 });
             }
         }
@@ -408,7 +440,7 @@ fn report_cycles(
             diagnostics.push(
                 Diagnostic::error(DiagnosticCode::InvalidShape, message)
                     .with_shape_id(id.clone())
-                    .with_source_location(shapes[id].source_location().child("/mixins")),
+                    .with_source_location(shapes[id].source_location().child_here("/mixins")),
             );
             in_cycle.insert(id.clone());
         }
@@ -579,12 +611,23 @@ impl<'a> Inheritance<'a> {
                 .then(|| shapes.get(mixin).or_else(|| prelude?.get(mixin)))
                 .flatten();
             let Some(found) = found else {
+                // As in the reference implementation, which looks for the mixin while giving a
+                // `$name` member its target: at the first such member that no earlier mixin
+                // provides, or else at the shape. A member bound to a resource isn't in
+                // `elided`, so it never counts. The list, not the entry: the loaders drop
+                // repeated mixins, so an index into `mixins()` may not be the entry's.
+                let location = self
+                    .elided
+                    .iter()
+                    .find(|(name, _)| !mixins.iter().any(|m: &&Shape| m.member(name).is_some()))
+                    .map_or_else(
+                        || shape.source_location().child_here("/mixins"),
+                        |(_, elided)| elided.location.clone(),
+                    );
                 let error = self.error(
                     DiagnosticCode::UnresolvedReference,
                     format!("cannot apply mixin `{mixin}` to `{id}`: `{mixin}` not found"),
-                    // The list, not the entry: the loaders drop repeated mixins, so an index into
-                    // `mixins()` may not be the entry's.
-                    shape.source_location().child("/mixins"),
+                    location,
                 );
                 self.diagnostics.push(error);
                 return None;
@@ -614,7 +657,7 @@ impl<'a> Inheritance<'a> {
                 self.id(),
                 wrong.join("`, `")
             ),
-            self.shape.source_location().child("/mixins"),
+            self.shape.source_location().child_here("/mixins"),
         );
         self.diagnostics.push(error);
         None
@@ -672,6 +715,8 @@ impl<'a> Inheritance<'a> {
                             .push(member_conflict(previous, location, mixin_member));
                         continue;
                     }
+                    // As in the reference implementation, at the member of the mixin that
+                    // conflicts, which the inherited member would otherwise take its location from.
                     let error = self.error(
                         DiagnosticCode::InvalidShape,
                         format!(
@@ -682,7 +727,7 @@ impl<'a> Inheritance<'a> {
                             mixin_member.target,
                             mixin_member.id
                         ),
-                        self.shape.source_location().child("/mixins"),
+                        mixin_member.source.clone(),
                     );
                     self.diagnostics.push(error);
                     return None;
@@ -727,14 +772,14 @@ impl<'a> Inheritance<'a> {
                 continue;
             };
             // A declared member may also have applied traits that another definition holds. The
-            // trait a `$name` member's `= value` sugar applies comes first, so applied traits
+            // trait a `$name` member's `= value` assignment applies comes first, so applied traits
             // replace it.
             let elided = self.elided.get(name);
             let mut own = if is_local {
                 std::mem::take(&mut member.traits)
             } else {
                 elided
-                    .map(|elided| elided.sugar.clone())
+                    .map(|elided| elided.value_assignment.clone())
                     .unwrap_or_default()
             };
             own.extend(self.held.own_traits(&member.id));

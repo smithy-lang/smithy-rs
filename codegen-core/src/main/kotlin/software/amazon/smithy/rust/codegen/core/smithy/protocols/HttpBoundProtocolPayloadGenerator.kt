@@ -348,7 +348,14 @@ class HttpBoundProtocolPayloadGenerator(
                                         """,
                                     )
 
-                                is StructureShape -> rust("#T()", serializerGenerator.unsetStructure(targetShape))
+                                is StructureShape ->
+                                    when (httpMessageType) {
+                                        // Responses send an empty body, which deserializes as an unset member.
+                                        HttpMessageType.RESPONSE -> rust("Vec::new()")
+                                        // Requests send the protocol's empty structure.
+                                        HttpMessageType.REQUEST ->
+                                            rust("#T()", serializerGenerator.unsetStructure(targetShape))
+                                    }
                                 is UnionShape -> rust("#T()", serializerGenerator.unsetUnion(targetShape))
                                 else -> throw CodegenException("`httpPayload` on member shapes targeting shapes of type ${targetShape.type} is unsupported")
                             }

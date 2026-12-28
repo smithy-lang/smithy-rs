@@ -41,6 +41,50 @@ async fn request_body_preserves_buffered_bytes_and_trailers() {
 }
 
 #[tokio::test]
+async fn request_body_wraps_a_body_that_is_not_sync() {
+    use http_body_util::BodyExt;
+
+    // `UnsyncBoxBody` is `Send` but not `Sync`.
+    let unsync = http_body_util::Full::new(Bytes::from_static(b"data"))
+        .map_err(Error::new)
+        .boxed_unsync();
+    let mut body = RequestBody::new(unsync);
+    fn assert_sync<T: Sync>(_: &T) {}
+    assert_sync(&body);
+    assert!(!body.is_end_stream());
+    assert_eq!(body.size_hint().exact(), Some(4));
+    assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), "data");
+    assert_eq!(
+        body.size_hint().exact(),
+        Some(0),
+        "the size hint accounts for data read"
+    );
+    assert!(body.frame().await.is_none());
+    assert!(body.is_end_stream());
+}
+
+#[test]
+fn request_body_records_the_state_of_a_body_that_is_not_sync_when_wrapped() {
+    use http_body_util::BodyExt;
+
+    let empty = http_body_util::Empty::<Bytes>::new().boxed_unsync();
+    let body = RequestBody::new(empty);
+    assert!(body.is_end_stream());
+    assert_eq!(body.size_hint().exact(), Some(0));
+}
+
+#[test]
+fn request_body_does_not_rewrap_a_sync_boxed_body() {
+    let boxed = boxed_sync(http_body_util::Full::new(Bytes::from_static(b"data")));
+    let body = RequestBody::new(boxed);
+    // The `BoxBodySync` is stored as it is, rather than wrapped and boxed again.
+    match &body.inner {
+        BodyInner::Boxed(_) => {}
+        other => panic!("unexpected state: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn request_body_boxes_custom_stream_without_polling_ahead() {
     use http_body_util::BodyExt;
     use std::sync::{
@@ -59,7 +103,7 @@ async fn request_body_boxes_custom_stream_without_polling_ahead() {
         })
     });
     let mut body = RequestBody::new(http_body_util::StreamBody::new(frames));
-    assert!(matches!(&body.0, BodyInner::Boxed(_)));
+    assert!(matches!(&body.inner, BodyInner::Boxed(_)));
     assert_eq!(polls.load(Ordering::SeqCst), 0);
     assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), "data");
     assert_eq!(polls.load(Ordering::SeqCst), 1);

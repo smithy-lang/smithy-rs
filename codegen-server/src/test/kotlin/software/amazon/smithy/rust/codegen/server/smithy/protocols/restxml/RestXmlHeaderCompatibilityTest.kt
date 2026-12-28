@@ -103,9 +103,10 @@ internal class RestXmlHeaderCompatibilityTest {
             }
         }
         val legacy = Files.readString(observations.resolve("false.txt"))
-        // Observed against generated fresh-mainline servers with this same model and fixtures.
+        // Observed against generated fresh-mainline servers with this same model and fixtures, except
+        // that the empty `b` and `c` are now sent as empty headers (`NullAndEmptyHeaders`).
         assertEquals(
-            "/empty: 200 [(\"content-length\", \"0\")] []\n" +
+            "/empty: 200 [(\"content-length\", \"0\"), (\"x-b\", \"\"), (\"x-c\", \"\")] []\n" +
                 "/prefix: 200 [(\"content-length\", \"0\"), (\"hello\", \"Hello\"), (\"hello\", \"There\"), (\"x-foo\", \"Foo\")] []\n",
             legacy,
             observations.toString(),

@@ -67,6 +67,8 @@ import software.amazon.smithy.rust.codegen.core.util.hasTrait
 import software.amazon.smithy.rust.codegen.core.util.isTargetUnit
 import software.amazon.smithy.rust.codegen.core.util.letIf
 import java.math.BigDecimal
+import java.util.Base64
+import java.util.logging.Logger
 import kotlin.jvm.optionals.getOrNull
 
 /**
@@ -492,6 +494,8 @@ class PrimitiveInstantiator(
     private val symbolProvider: SymbolProvider,
     withinTest: Boolean = false,
 ) {
+    private val logger = Logger.getLogger(javaClass.name)
+
     val codegenScope =
         listOf(
             "DateTime" to RuntimeType.dateTime(runtimeConfig),
@@ -509,6 +513,48 @@ class PrimitiveInstantiator(
                     it.second
                 }
         }.toTypedArray()
+
+    /**
+     * Instantiates the `@default` value of a non-streaming blob.
+     *
+     * The `@default` value of a blob is a base64-encoded string
+     * (https://smithy.io/2.0/spec/type-refinement-traits.html#default-value-constraints), unlike protocol test
+     * `params`, which hold the raw value and go through [instantiate]. The value is decoded at codegen time and the
+     * decoded bytes are rendered as a byte string literal. A value that is not valid base64 logs a warning and is
+     * used as is.
+     */
+    fun blobFromBase64Default(
+        shape: BlobShape,
+        encoded: String,
+    ): Writable {
+        val decoded =
+            try {
+                Base64.getDecoder().decode(encoded)
+            } catch (e: IllegalArgumentException) {
+                // Smithy only emits a warning for an invalid base64 blob default, so don't fail codegen. Keep the
+                // previous behavior of using the bytes of the string as is.
+                logger.warning(
+                    "The `@default` value `$encoded` of blob shape `${shape.id}` is not a valid base64-encoded " +
+                        "string; using the bytes of the string as is",
+                )
+                return instantiate(shape, StringNode.from(encoded))
+            }
+        return writable { rustTemplate("#{Blob}::new(b\"${decoded.toRustByteStringContent()}\")", *codegenScope) }
+    }
+
+    /**
+     * Renders [this] as the contents of a Rust byte string literal. Printable ASCII is kept as is, everything else
+     * is hex-escaped. `#` is hex-escaped too because it is the [RustWriter] template character.
+     */
+    private fun ByteArray.toRustByteStringContent(): String =
+        joinToString("") { byte ->
+            when (val c = byte.toInt() and 0xff) {
+                '"'.code, '\\'.code -> "\\${c.toChar()}"
+                '#'.code -> "\\x23"
+                in 0x20..0x7e -> c.toChar().toString()
+                else -> "\\x%02x".format(c)
+            }
+        }
 
     fun instantiate(
         shape: SimpleShape,

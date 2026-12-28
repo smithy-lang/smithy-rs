@@ -635,6 +635,51 @@ class SchemaGeneratorTest {
     }
 
     @Test
+    fun `members inherit sensitive from their targets`() {
+        val sensitiveModel =
+            """
+            namespace test
+            @sensitive
+            string Secret
+            list Secrets {
+                member: Secret
+            }
+            map SecretValues {
+                key: String,
+                value: Secret
+            }
+            structure Credentials {
+                token: Secret,
+                codes: Secrets,
+                values: SecretValues,
+                color: String
+            }
+            """.asSmithyModel()
+
+        val sensitiveProvider = testSymbolProvider(sensitiveModel)
+        val sensitiveContext = testCodegenContext(sensitiveModel)
+        val project = TestWorkspace.testProject(sensitiveProvider)
+        val shape = sensitiveModel.lookup<StructureShape>("test#Credentials")
+        project.useShapeWriter(shape) {
+            renderStructWithSchema(this, sensitiveModel, sensitiveProvider, sensitiveContext, shape, project)
+            unitTest(
+                "members_inherit_sensitive",
+                """
+                let s = Credentials::SCHEMA;
+                let member = |name| s.member_schema(name).expect(name);
+                assert!(member("token").sensitive().is_some());
+                assert!(member("codes").sensitive().is_none(), "the list itself is not sensitive");
+                assert!(member("codes").member().unwrap().sensitive().is_some());
+                assert!(member("values").key().unwrap().sensitive().is_none());
+                assert!(member("values").member().unwrap().sensitive().is_some());
+                assert!(member("color").sensitive().is_none());
+                """,
+            )
+        }
+        project.compileAndTest()
+    }
+
+    @Test
     fun `unknown traits stored in fallback TraitMap`() {
         val customTraitModel =
             """
@@ -754,6 +799,81 @@ class SchemaGeneratorTest {
                 assert_eq!(traits.len(), 3);
                 """,
             )
+        }
+        project.compileAndTest()
+    }
+
+    @Test
+    fun `requested core traits read the same way as in runtime-built schemas`() {
+        val coreTraitModel =
+            """
+            namespace test
+
+            @error("server")
+            @retryable(throttling: true)
+            structure Busy {
+                @required
+                message: String,
+                @default(0)
+                @addedDefault
+                @clientOptional
+                count: Integer,
+                plain: String
+            }
+            """.asSmithyModel(smithyVersion = "2")
+
+        val coreProvider = testSymbolProvider(coreTraitModel)
+        val coreContext = testCodegenContext(coreTraitModel)
+        // Not in the defaults; requested the way server codegen and decorators request traits.
+        val filter =
+            SchemaTraitFilter(
+                coreTraitModel,
+                setOf(
+                    "smithy.api#error",
+                    "smithy.api#retryable",
+                    "smithy.api#required",
+                    "smithy.api#default",
+                    "smithy.api#addedDefault",
+                    "smithy.api#clientOptional",
+                ).map { software.amazon.smithy.model.shapes.ShapeId.from(it) }.toSet(),
+            )
+        val project = TestWorkspace.testProject(coreProvider)
+        val shape = coreTraitModel.lookup<StructureShape>("test#Busy")
+        project.useShapeWriter(shape) {
+            renderStructWithSchema(this, coreTraitModel, coreProvider, coreContext, shape, project, filter)
+            unitTest(
+                "core_traits",
+                """
+                use aws_smithy_types::{Document, Number};
+                let s = Busy::SCHEMA;
+
+                // Read the way runtime-built schemas are read, whatever the entries' types.
+                let traits = s.traits().expect("should have a fallback trait map");
+                assert_eq!(traits.len(), 2);
+                assert_eq!(traits.string_fqn("smithy.api#error"), Some("server"));
+                let retryable = traits.document_fqn("smithy.api#retryable").expect("retryable");
+                assert_eq!(retryable.as_object().unwrap()["throttling"], Document::Bool(true));
+
+                let message = s.member_schema("message").unwrap().traits().expect("message traits");
+                assert_eq!(message.len(), 1);
+                assert!(message.contains_fqn("smithy.api#required"));
+
+                let count = s.member_schema("count").unwrap().traits().expect("count traits");
+                assert_eq!(count.len(), 3);
+                assert_eq!(
+                    count.document_fqn("smithy.api#default"),
+                    Some(&Document::Number(Number::PosInt(0)))
+                );
+                assert!(count.contains_fqn("smithy.api#addedDefault"));
+                assert!(count.contains_fqn("smithy.api#clientOptional"));
+
+                assert!(s.member_schema("plain").unwrap().traits().is_none());
+                """,
+            )
+            // One array per map, so each map's entries are allocated once.
+            val rendered = toString()
+            rendered shouldContain "TraitMap::from_iter(traits)"
+            rendered shouldNotContain "map.insert("
         }
         project.compileAndTest()
     }

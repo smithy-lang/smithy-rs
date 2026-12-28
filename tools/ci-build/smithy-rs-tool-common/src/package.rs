@@ -17,6 +17,9 @@ use std::{
 pub const SMITHY_PREFIX: &str = "aws-smithy-";
 pub const SDK_PREFIX: &str = "aws-sdk-";
 
+/// Crates that aren't part of the SDK despite their names starting with `aws-`.
+const NON_SDK_AWS_CRATES: &[&str] = &["aws-lc-rs", "aws-lc-sys", "aws-lc-fips-sys"];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize)]
 pub enum PackageCategory {
     SmithyRuntime,
@@ -37,7 +40,7 @@ impl PackageCategory {
             PackageCategory::SmithyRuntime
         } else if name.starts_with(SDK_PREFIX) {
             PackageCategory::AwsSdk
-        } else if name.starts_with("aws-") {
+        } else if name.starts_with("aws-") && !NON_SDK_AWS_CRATES.contains(&name) {
             PackageCategory::AwsRuntime
         } else {
             PackageCategory::Unknown
@@ -341,5 +344,22 @@ mod tests {
             &["aws-sdk-rust-ci"],
             smithy_runtime_package.expected_owners()
         );
+    }
+
+    #[test]
+    fn test_package_category_from_package_name() {
+        use PackageCategory::*;
+        for (name, category) in [
+            ("aws-smithy-types", SmithyRuntime),
+            ("aws-sdk-s3", AwsSdk),
+            ("aws-config", AwsRuntime),
+            ("aws-sigv4", AwsRuntime),
+            ("aws-lc-rs", Unknown),
+            ("aws-lc-sys", Unknown),
+            ("aws-lc-fips-sys", Unknown),
+            ("tokio", Unknown),
+        ] {
+            assert_eq!(category, PackageCategory::from_package_name(name), "{name}");
+        }
     }
 }

@@ -47,9 +47,8 @@ pub(crate) struct RestPolicy {
     /// The response media type of a non-streaming `@httpPayload` blob without `@mediaType`.
     /// restJson1 sets none, restXml `application/octet-stream`.
     pub(crate) untyped_blob_payload_content_type: Option<&'static str>,
-    /// Whether the codec's empty document (`{}` on restJson1) stands in for a missing body: a
-    /// user-modeled output with no body members, or an unset structure `@httpPayload`. restXml
-    /// sends an empty body in both cases.
+    /// Whether the codec's empty document (`{}` on restJson1) stands in for a missing body of a
+    /// user-modeled output with no body members. restXml sends an empty body.
     pub(crate) empty_document: bool,
 }
 

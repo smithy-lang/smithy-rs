@@ -26,6 +26,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.RuntimeType
 import software.amazon.smithy.rust.codegen.core.util.hasTrait
 import software.amazon.smithy.rust.codegen.core.util.letIf
 import software.amazon.smithy.rustsdk.AwsRuntimeType
+import software.amazon.smithy.rustsdk.awsErrorCodeClassifierPlugin
 import java.util.logging.Logger
 
 class STSDecorator : ClientCodegenDecorator {
@@ -64,7 +65,6 @@ class STSDecorator : ClientCodegenDecorator {
         baseCustomizations +
             object : OperationCustomization() {
                 private val runtimeConfig = codegenContext.runtimeConfig
-                private val symbolProvider = codegenContext.symbolProvider
 
                 override fun section(section: OperationSection): Writable =
                     writable {
@@ -74,25 +74,26 @@ class STSDecorator : ClientCodegenDecorator {
                             // `IDPCommunicationErrorException` shape (which the @retryable trait
                             // above already covers). Classify it by error code so every STS
                             // operation retries it.
-                            is OperationSection.RetryClassifiers -> {
-                                section.registerRetryClassifier(this) {
-                                    rustTemplate(
-                                        """
-                                        #{AwsErrorCodeClassifier}::<#{OperationError}>::builder().transient_errors({
-                                            let mut transient_errors: Vec<&'static str> = #{TRANSIENT_ERRORS}.into();
-                                            transient_errors.push("IDPCommunicationError");
-                                            #{Cow}::Owned(transient_errors)
-                                            }).build()""",
-                                        "AwsErrorCodeClassifier" to
-                                            AwsRuntimeType.awsRuntime(runtimeConfig)
-                                                .resolve("retries::classifiers::AwsErrorCodeClassifier"),
-                                        "Cow" to RuntimeType.Cow,
-                                        "OperationError" to symbolProvider.symbolForOperationError(operation),
-                                        "TRANSIENT_ERRORS" to
-                                            AwsRuntimeType.awsRuntime(runtimeConfig)
-                                                .resolve("retries::classifiers::TRANSIENT_ERRORS"),
-                                    )
-                                }
+                            is OperationSection.AdditionalRuntimePlugins -> {
+                                val transientErrors =
+                                    writable {
+                                        rustTemplate(
+                                            """
+                                            .transient_errors({
+                                                let mut transient_errors: Vec<&'static str> = #{TRANSIENT_ERRORS}.into();
+                                                transient_errors.push("IDPCommunicationError");
+                                                #{Cow}::Owned(transient_errors)
+                                            })""",
+                                            "Cow" to RuntimeType.Cow,
+                                            "TRANSIENT_ERRORS" to
+                                                AwsRuntimeType.awsRuntime(runtimeConfig)
+                                                    .resolve("retries::classifiers::TRANSIENT_ERRORS"),
+                                        )
+                                    }
+                                section.addOperationRuntimePlugin(
+                                    this,
+                                    awsErrorCodeClassifierPlugin(codegenContext, operation, transientErrors),
+                                )
                             }
 
                             else -> {}

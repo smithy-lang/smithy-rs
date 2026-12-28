@@ -82,6 +82,8 @@ class ServerProtocolTestGenerator(
     /** Whether the generated service runs the schema-driven request and response path. */
     private val schemaSerde =
         (codegenContext as? ServerCodegenContext)?.usesSchemaHttpSerde == true
+    private val supportsStandardMetrics =
+        (codegenContext as? ServerCodegenContext)?.supportsStandardMetrics == true
 
     companion object {
         private val ExpectFail: Set<FailingTest> =
@@ -90,8 +92,6 @@ class ServerProtocolTestGenerator(
                 FailingTest.RequestTest(REST_JSON, "RestJsonEndpointTrait"),
                 FailingTest.RequestTest(REST_JSON, "RestJsonEndpointTraitWithHostLabel"),
                 FailingTest.RequestTest(REST_JSON, "RestJsonOmitsEmptyListQueryValues"),
-                FailingTest.ResponseTest(REST_JSON, "RestJsonNullAndEmptyHeaders"),
-                FailingTest.ResponseTest(REST_JSON, "RestJsonHttpPayloadWithStructureAndEmptyResponseBody"),
                 // Tests involving `@range` on floats.
                 // Pending resolution from the Smithy team, see https://github.com/smithy-lang/smithy-rs/issues/2007.
                 FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedRangeFloat_case0"),
@@ -120,31 +120,6 @@ class ServerProtocolTestGenerator(
                 FailingTest.RequestTest(AWS_JSON_11, "AwsJson11EndpointTraitWithHostLabel"),
                 FailingTest.RequestTest(AWS_JSON_11, "AwsJson11EndpointTrait"),
                 FailingTest.ResponseTest(AWS_JSON_11, "parses_the_request_id_from_the_response"),
-                // TODO(https://github.com/awslabs/smithy/issues/1683): This has been marked as failing until resolution of said issue
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsBlobList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsBooleanList_case0"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsBooleanList_case1"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsStringList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsByteList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsShortList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsIntegerList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsLongList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsTimestampList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsDateTimeList"),
-                FailingTest.MalformedRequestTest(
-                    REST_JSON_VALIDATION,
-                    "RestJsonMalformedUniqueItemsHttpDateList_case0",
-                ),
-                FailingTest.MalformedRequestTest(
-                    REST_JSON_VALIDATION,
-                    "RestJsonMalformedUniqueItemsHttpDateList_case1",
-                ),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsEnumList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsIntEnumList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsListList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsStructureList"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsUnionList_case0"),
-                FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedUniqueItemsUnionList_case1"),
                 FailingTest.MalformedRequestTest(
                     REST_JSON,
                     "RestJsonWithoutBodyEmptyInputExpectsEmptyContentType",
@@ -176,6 +151,20 @@ class ServerProtocolTestGenerator(
                 FailingTest.RequestTest(REST_JSON, "RestJsonServerPopulatesDefaultsWhenMissingInRequestBody"),
                 // TODO(https://github.com/smithy-lang/smithy-rs/issues/4184): Issue in both Client and Server with httpPrefixHeaders
                 FailingTest.ResponseTest(REST_JSON, "RestJsonHttpEmptyPrefixHeadersResponseServer"),
+            )
+
+        /**
+         * Tests in [ExpectFail] that pass on the schema-driven path (`schemaSerde`), which fills modeled defaults
+         * through the builders in both requests and responses. On the legacy path they still fail for the reasons
+         * given in [ExpectFail].
+         */
+        private val PassingWithSchemaSerde =
+            setOf<FailingTest>(
+                FailingTest.ResponseTest(AWS_JSON_10, "AwsJson10ServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.ResponseTest(RPC_V2_CBOR, "RpcV2CborServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.ResponseTest(REST_JSON, "RestJsonServerPopulatesDefaultsInResponseWhenMissingInParams"),
+                FailingTest.RequestTest(RPC_V2_CBOR, "RpcV2CborServerPopulatesDefaultsWhenMissingInRequestBody"),
+                FailingTest.RequestTest(REST_JSON, "RestJsonServerPopulatesDefaultsWhenMissingInRequestBody"),
             )
 
         private val BrokenTests:
@@ -220,12 +209,11 @@ class ServerProtocolTestGenerator(
 
         private val LegacyRestXmlHeaderFailures =
             setOf(
-                // Reproduced against fresh mainline: empty bound headers are omitted, and an
-                // empty-prefix header collision appends both values. Keep the upstream
+                // Reproduced against fresh mainline: an empty-prefix header collision appends
+                // both values. Keep the upstream
                 // assertions executing as expected failures, with exact wire parity covered
                 // by RestXmlHeaderCompatibilityTest. See protocol-compat/review-20261020.md.
                 "HttpEmptyPrefixHeadersResponseServer",
-                "NullAndEmptyHeaders",
             )
 
         private fun fixRestJsonMalformedPatternReDOSString(
@@ -264,6 +252,8 @@ class ServerProtocolTestGenerator(
                     LegacyRestXmlHeaderFailures.map {
                         FailingTest.ResponseTest(codegenContext.serviceShape.id.toString(), it)
                     }
+            } else if (schemaSerde) {
+                ExpectFail - PassingWithSchemaSerde
             } else {
                 ExpectFail
             }
@@ -715,7 +705,8 @@ class ServerProtocolTestGenerator(
             ##[allow(unused_mut)]
             let (sender, mut receiver) = #{Tokio}::sync::mpsc::channel(1);
             let config = crate::service::${serviceName}Config::builder().build();
-            let service = crate::service::$serviceName::builder${if (schemaSerde) {
+            let service = crate::service::$serviceName::builder${if (schemaSerde || supportsStandardMetrics) {
+                // The builder's request body type is fixed.
                 ""
             } else {
                 "::<#{BodyType}, _, _, _>"

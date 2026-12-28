@@ -7,7 +7,7 @@
 //!
 //! This module contains the crate's only `unsafe` implementation apart from the call sites of
 //! its `unsafe` methods. [`Storage`] owns the data that schemas borrow (the model) and every
-//! schema and member slice built from it. Schemas are built in batches with
+//! schema, member slice, and fallback trait map built from it. Schemas are built in batches with
 //! [`Storage::with_builder`] and the safe [`Builder`], which returns borrow-free
 //! [`SchemaHandle`]s and [`SliceHandle`]s. Batches may run after the storage is shared
 //! between threads, so a lazily built set can add schemas while other threads read earlier
@@ -76,8 +76,8 @@
 //! The numbered invariants are cited by every `unsafe` block below and by the tests that
 //! exercise it (search for `INV-`).
 //!
-//! - **INV-1 stable addresses.** Every schema and member slice is allocated with `Box` and
-//!   immediately converted to a raw pointer. The pointer, not the `Box`, is what moves when the
+//! - **INV-1 stable addresses.** Every schema, member slice, and trait map is allocated with
+//!   `Box` and immediately converted to a raw pointer. The pointer, not the `Box`, is what moves when the
 //!   allocation vectors grow or the storage moves, so pointees never move and moving the
 //!   storage does not invalidate references into it.
 //! - **INV-2 append-only.** Allocations may be added while the storage is shared, but no
@@ -95,7 +95,8 @@
 //!   does not move what the schemas borrow.
 //! - **INV-5 harmless drop.** Dropping a `Schema` only drops its extension cache, whose values
 //!   are `'static`. It never reads the references it holds, so release order inside storage
-//!   does not matter, and references may already dangle when the storage drops.
+//!   does not matter, and references may already dangle when the storage drops. A trait map
+//!   borrows nothing: it owns its documents and shares its IDs through `Arc`s.
 //! - **INV-6 complete publication.** A handle is only returned once its pointee and everything
 //!   the pointee references are fully built; handles are published (in a [`SchemaSlot`] or a
 //!   [`RecordSlot`](super::plan::RecordSlot)) only after that.
@@ -115,12 +116,12 @@
 //!   [`RecordSlot::set`](super::plan::RecordSlot::set)) is `unsafe` too, so that a foreign
 //!   handle cannot be stored for a later read without an `unsafe` block.
 
-use aws_smithy_schema::Schema;
+use aws_smithy_schema::{Schema, TraitMap};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// A schema whose data lifetime has been erased. Never dereferenced as `'static`; see
 /// [`Storage::schema`].
@@ -267,22 +268,50 @@ struct Allocations {
     schemas: Vec<NonNull<ErasedSchema>>,
     /// Every member slice allocated, released when this drops.
     slices: Vec<NonNull<ErasedSlice>>,
+    /// Every fallback trait map allocated, released when this drops.
+    trait_maps: Vec<NonNull<LazyLock<TraitMap>>>,
 }
 
 impl Drop for Allocations {
     fn drop(&mut self) {
-        // Schemas first, then the slices that reference them (INV-5 makes either order sound).
-        for schema in self.schemas.drain(..) {
-            // SAFETY: INV-1 and INV-3: `schema` came from `Box::leak` in `Builder::alloc`
-            // and is released only here. INV-5: dropping it reads no borrowed data.
-            drop(unsafe { Box::from_raw(schema.as_ptr()) });
-        }
-        for slice in self.slices.drain(..) {
-            // SAFETY: INV-1 and INV-3, as above, for `Builder::alloc_slice`. A slice of
-            // references has no drop glue for its elements.
-            drop(unsafe { Box::from_raw(slice.as_ptr()) });
-        }
+        // SAFETY: INV-1 and INV-3: every pointer came from `Box::leak` in `Builder::alloc`,
+        // `Builder::alloc_slice`, or `Builder::alloc_traits`, and is released only here.
+        let (schemas, slices, trait_maps) = unsafe {
+            (
+                into_boxes(&mut self.schemas),
+                into_boxes(&mut self.slices),
+                into_boxes(&mut self.trait_maps),
+            )
+        };
+        // Dropping the boxes rather than looping over the pointers releases every allocation
+        // even if dropping one panics: a `Vec` drops the rest of its elements, and the vectors
+        // not yet dropped are locals, dropped while the panic unwinds.
+        //
+        // Schemas first, then the slices that reference them (INV-5 makes any order sound).
+        // INV-5: dropping a schema reads no borrowed data, a slice of references has no drop
+        // glue for its elements, and a trait map borrows nothing, so it may be released after
+        // the schemas that borrow it.
+        drop(schemas);
+        drop(slices);
+        drop(trait_maps);
     }
+}
+
+/// Takes back the boxes `pointers` were leaked from, leaving it empty.
+///
+/// `Box<T>` and `NonNull<T>` are the same size, so the standard library collects the mapped
+/// iterator in place and this allocates nothing. That reuse is an implementation detail of
+/// `std`; without it, this would allocate once per vector when a storage drops.
+///
+/// # Safety
+///
+/// Each pointer must have come from `Box::leak` and must not be used again (INV-1, INV-3).
+unsafe fn into_boxes<T: ?Sized>(pointers: &mut Vec<NonNull<T>>) -> Vec<Box<T>> {
+    std::mem::take(pointers)
+        .into_iter()
+        // SAFETY: the caller's contract.
+        .map(|pointer| unsafe { Box::from_raw(pointer.as_ptr()) })
+        .collect()
 }
 
 /// Owns `data` and the schemas built from it, which may borrow it.
@@ -316,6 +345,7 @@ impl<T: StableData> Storage<T> {
             allocations: Mutex::new(RefCell::new(Allocations {
                 schemas: Vec::new(),
                 slices: Vec::new(),
+                trait_maps: Vec::new(),
             })),
             schema_count: AtomicUsize::new(0),
             #[cfg(debug_assertions)]
@@ -371,6 +401,17 @@ impl<T: StableData> Storage<T> {
         // as long as `self`, so shortening `Schema<'static>` to `Schema<'a>` (covariance)
         // yields a valid reference.
         unsafe { handle.pointer.as_ref() }
+    }
+
+    /// The number of trait maps allocated so far.
+    #[cfg(test)]
+    pub(super) fn trait_map_count(&self) -> usize {
+        let allocations = self
+            .allocations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = allocations.borrow().trait_maps.len();
+        count
     }
 
     /// The member slice `handle` refers to, with its lifetime shortened to `'a`.
@@ -459,6 +500,24 @@ impl<'b> Builder<'b> {
         // SAFETY: INV-1, INV-2, INV-3 exactly as in `alloc`. The elements are references into
         // the storage, valid for `'b`.
         (handle, unsafe { pointer.as_ref() })
+    }
+
+    /// Moves `traits` to a stable address and returns a reference to it, for
+    /// [`Schema::with_traits`]. Fill the map first, with `LazyLock::force_mut`: it is shared
+    /// once allocated.
+    ///
+    /// No handle is returned, because only the schemas that borrow a map refer to it.
+    pub(super) fn alloc_traits(self, traits: LazyLock<TraitMap>) -> &'b LazyLock<TraitMap> {
+        let mut allocations = self.allocations.borrow_mut();
+        allocations.trait_maps.reserve(1);
+        let pointer = NonNull::from(Box::leak(Box::new(traits)));
+        allocations.trait_maps.push(pointer);
+        drop(allocations);
+        #[cfg(test)]
+        tests::observe_allocation();
+        // SAFETY: INV-1, INV-2, INV-3 exactly as in `alloc`. A trait map borrows nothing
+        // (INV-5), so no lifetime is erased.
+        unsafe { pointer.as_ref() }
     }
 
     /// The schema `handle` refers to, for use in this batch's schemas.
@@ -742,6 +801,136 @@ pub(super) mod tests {
             // but its extension was never forced.
             assert_eq!(DROPS.load(Ordering::SeqCst) - before, forced.get());
         }
+    }
+
+    /// A trait map holding one runtime entry under `id`.
+    fn trait_map(id: &Arc<str>) -> LazyLock<TraitMap> {
+        let mut traits = LazyLock::<TraitMap>::default();
+        LazyLock::force_mut(&mut traits)
+            .insert_runtime_document(id.clone(), aws_smithy_types::Document::Bool(true));
+        traits
+    }
+
+    /// INV-1, INV-3, INV-5: a trait map stays at its address while the allocation vectors
+    /// grow and the storage moves, schemas borrow it, and it is released once with the
+    /// storage, after those schemas.
+    #[test]
+    fn trait_maps_are_borrowed_and_released_once() {
+        let tag: Arc<str> = Arc::from("ex#tag");
+        let storage = Storage::new(names(0));
+        let handle = storage.with_builder(|_, builder| {
+            let traits = builder.alloc_traits(trait_map(&tag));
+            for _ in 0..64 {
+                builder.alloc_traits(trait_map(&tag));
+            }
+            let schema = Schema::new(id("ns#Tagged"), ShapeType::String).with_traits(traits);
+            builder.alloc(schema).0
+        });
+        assert_eq!(Arc::strong_count(&tag), 1 + 65);
+        let moved = Box::new(storage);
+        let storage = *moved;
+        // SAFETY: INV-9: `handle` comes from `storage`.
+        let schema = unsafe { storage.schema(handle) };
+        let traits = schema.traits().unwrap();
+        assert_eq!(
+            traits.document_fqn("ex#tag"),
+            Some(&aws_smithy_types::Document::Bool(true))
+        );
+        assert_eq!(storage.trait_map_count(), 65);
+        drop(storage);
+        assert_eq!(Arc::strong_count(&tag), 1);
+    }
+
+    /// INV-3, INV-8: a panic during a batch that allocated a trait map keeps the map owned,
+    /// and it is released once with the storage.
+    #[test]
+    fn panicking_batches_release_their_trait_maps() {
+        let tag: Arc<str> = Arc::from("ex#tag");
+        // A trait map, then a schema that borrows it.
+        for fail_after in 0..2 {
+            let storage = Storage::new(names(0));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_panic_after(fail_after, || {
+                    storage.with_builder(|_, builder| {
+                        let traits = builder.alloc_traits(trait_map(&tag));
+                        let schema =
+                            Schema::new(id("ns#Tagged"), ShapeType::String).with_traits(traits);
+                        builder.alloc(schema);
+                    })
+                })
+            }));
+            assert!(result.is_err(), "allocation {fail_after} did not fail");
+            assert_eq!(Arc::strong_count(&tag), 2);
+            drop(storage);
+            assert_eq!(Arc::strong_count(&tag), 1);
+        }
+    }
+
+    /// A trait and an extension value whose `Drop` panics.
+    #[derive(Debug)]
+    struct PanicOnDrop;
+
+    static PANIC_ID: ShapeId<'static> = ShapeId::from_parts("ex#panic", "ex", "panic");
+
+    impl aws_smithy_schema::Trait for PanicOnDrop {
+        fn trait_id(&self) -> &ShapeId<'static> {
+            &PANIC_ID
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("drop panicked");
+        }
+    }
+
+    /// INV-3: if dropping a trait map panics, the storage still releases the maps after it.
+    #[test]
+    fn trait_maps_are_released_when_an_earlier_map_panics_on_drop() {
+        let tag: Arc<str> = Arc::from("ex#tag");
+        let storage = Storage::new(names(0));
+        storage.with_builder(|_, builder| {
+            let mut first = LazyLock::<TraitMap>::default();
+            LazyLock::force_mut(&mut first).insert(Box::new(PanicOnDrop));
+            builder.alloc_traits(first);
+            builder.alloc_traits(trait_map(&tag));
+            builder.alloc_traits(trait_map(&tag));
+        });
+        assert_eq!(Arc::strong_count(&tag), 3);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(storage)));
+        assert!(result.is_err());
+        assert_eq!(Arc::strong_count(&tag), 1, "later trait maps leaked");
+    }
+
+    /// INV-3, INV-5: if dropping a schema panics, the storage still releases the schemas after
+    /// it, and every slice and trait map.
+    #[test]
+    fn allocations_are_released_when_a_schema_panics_on_drop() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        static COUNTED: SchemaExtensionKey<Sentinel> =
+            SchemaExtensionKey::new(|_| Sentinel(&DROPS));
+        static PANICS: SchemaExtensionKey<PanicOnDrop> = SchemaExtensionKey::new(|_| PanicOnDrop);
+        let tag: Arc<str> = Arc::from("ex#tag");
+        // The members are allocated before the root.
+        let ((root, _), storage) = build(names(2));
+        // SAFETY: INV-9: `root` comes from `storage`.
+        let root = unsafe { storage.schema(root) };
+        root.members()[0].extension(&PANICS);
+        root.members()[1].extension(&COUNTED);
+        root.extension(&COUNTED);
+        storage.with_builder(|_, builder| {
+            builder.alloc_traits(trait_map(&tag));
+        });
+        let before = DROPS.load(Ordering::SeqCst);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(storage)));
+        assert!(result.is_err());
+        let dropped = DROPS.load(Ordering::SeqCst) - before;
+        assert_eq!(dropped, 2, "later schemas leaked");
+        assert_eq!(Arc::strong_count(&tag), 1, "trait maps leaked");
     }
 
     /// INV-9: debug builds reject a handle from another storage.

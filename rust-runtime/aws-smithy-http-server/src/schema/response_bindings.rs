@@ -8,8 +8,9 @@
 //! Serializing an output (or error) structure on a REST protocol splits its
 //! top-level members by binding, read off each member schema:
 //!
-//! - `@httpHeader` — diverted to response headers (empty strings skipped,
-//!   mirroring the generated `ser_*_headers` functions).
+//! - `@httpHeader` — diverted to response headers. Empty values (e.g. `""`
+//!   or an empty list) are sent as empty headers, mirroring the generated
+//!   `ser_*_headers` functions.
 //! - `@httpPrefixHeaders` — map entries become `prefix + key` headers.
 //! - `@httpResponseCode` — captured as the response status; never written to
 //!   the body.
@@ -48,8 +49,7 @@ pub(crate) enum ResponseValueKind {
     /// Successful operation output. With no body members the HTTP body is empty, unless
     /// `empty_document` is set and the schema was modeled by the user (it then carries an
     /// original name): the JSON and CBOR protocols write an empty document, `{}` or `bf ff`, for
-    /// such outputs, exactly as the generated serde serializers do. The same flag makes an unset
-    /// structure `@httpPayload` an empty document rather than an empty body.
+    /// such outputs, exactly as the generated serde serializers do.
     OperationOutput { empty_document: bool },
     /// The head of a streaming output: bound members only, nothing is written to the body.
     StreamingOutput,
@@ -219,8 +219,6 @@ enum ResponseMemberPlan {
 pub(crate) struct CompiledResponsePlan {
     strategy: ResponseStrategy,
     members: Box<[ResponseMemberPlan]>,
-    /// An unset structure `@httpPayload` is written as the codec's empty document.
-    unset_structure_payload_is_document: bool,
     /// A REST modeled error with an `@httpPayload` member: generated serde servers drop the payload and
     /// write the error as a document of its unbound members, which a payload shape has none of
     /// (`{}` on restJson1, `<Error></Error>` on restXml), whether or not the payload is set.
@@ -248,8 +246,6 @@ impl CompiledResponsePlan {
                 has_output_body_members(schema, bindings) || (empty_document && schema.original_name().is_some())
             }
         };
-        let unset_structure_payload_is_document =
-            matches!(value_kind, ResponseValueKind::OperationOutput { empty_document: true });
         let payload_dropped_for_error_document = bindings == ResponseBindings::Rest
             && matches!(value_kind, ResponseValueKind::ModeledError)
             && schema.members().iter().any(|member| member.http_payload().is_some());
@@ -294,7 +290,6 @@ impl CompiledResponsePlan {
         Ok(Self {
             strategy,
             members,
-            unset_structure_payload_is_document,
             payload_dropped_for_error_document,
         })
     }
@@ -417,20 +412,8 @@ impl CompiledResponsePlan {
                 status: captured.status,
             });
         }
-        let body = match captured.payload {
-            Some(payload) => payload.bytes,
-            // Some protocols require an empty serialized structure for an unset payload.
-            None if self.unset_structure_payload_is_document
-                && schema.members().iter().any(|m| {
-                    m.http_payload().is_some() && m.shape_type() == aws_smithy_schema::ShapeType::Structure
-                }) =>
-            {
-                let mut serializer = codec.create_serializer();
-                serializer.write_struct(schema, &EmptyDocument(schema))?;
-                serializer.finish().into()
-            }
-            None => bytes::Bytes::new(),
-        };
+        // An unset payload is an empty body, which clients deserialize as an unset member.
+        let body = captured.payload.map_or_else(bytes::Bytes::new, |payload| payload.bytes);
         Ok(ResponseParts {
             body,
             headers: captured.headers,
@@ -675,11 +658,6 @@ fn capture_header(
     formatted: &str,
     sensitive: bool,
 ) -> Result<(), SerdeError> {
-    // Mirror the generated `ser_*_headers` functions: empty string
-    // values are skipped rather than sent as empty headers.
-    if formatted.is_empty() {
-        return Ok(());
-    }
     let value = header_value(formatted, sensitive)?;
     sink.push((name.clone(), value));
     Ok(())
@@ -802,6 +780,7 @@ impl<C: Codec> ShapeSerializer for ResponseBindingSplitter<'_, C> {
         {
             // Each element becomes its own header value under the same name.
             // Formatting also uses element traits inherited from its target.
+            let captured_before = self.captured.headers.len();
             let mut collector = HeaderListCollector {
                 sink: &mut self.captured.headers,
                 name,
@@ -809,7 +788,12 @@ impl<C: Codec> ShapeSerializer for ResponseBindingSplitter<'_, C> {
                 timestamp_format: *timestamp_format,
                 sensitive: *sensitive,
             };
-            write_elements(&mut collector)
+            write_elements(&mut collector)?;
+            // An empty list is sent as an empty header value.
+            if self.captured.headers.len() == captured_before {
+                capture_header(&mut self.captured.headers, name, "", *sensitive)?;
+            }
+            Ok(())
         } else {
             self.body.write_list(schema, write_elements)
         }
@@ -1028,13 +1012,13 @@ impl ShapeSerializer for HeaderListCollector<'_> {
 
     fn write_string(&mut self, schema: &Schema<'_>, value: &str) -> Result<(), SerdeError> {
         // Generated serde encodes media-typed strings before emitting each list element.
-        // Base64 has no list delimiters to quote; capture_header also skips empty values.
+        // Base64 has no list delimiters to quote.
         if self.media_type || schema.media_type().is_some() {
             let encoded = aws_smithy_types::base64::encode(value.as_bytes());
             return capture_header(self.sink, self.name, &encoded, self.sensitive);
         }
-        // Elements of a header-bound list are quoted when they contain `,` or
-        // `"` (RFC 9110 list syntax) — mirroring the generated
+        // Elements of a header-bound list are quoted when they are empty, contain
+        // `,` or `"` (RFC 9110 list syntax) — mirroring the generated
         // serializers' `quote_header_value` usage.
         let quoted = aws_smithy_http::header::quote_header_value(value);
         capture_header(self.sink, self.name, quoted.as_ref(), self.sensitive)
@@ -1311,6 +1295,85 @@ mod tests {
             panic!("control characters are still rejected");
         };
         assert!(err.to_string().contains("cannot be used as a header value"), "{err}");
+    }
+
+    #[test]
+    fn empty_headers_are_sent() {
+        // restJson1 `RestJsonNullAndEmptyHeaders` / restXml `NullAndEmptyHeaders`: an unset member
+        // is not sent, and a set empty string or empty list is sent as an empty header.
+        static UNSET: Schema<'static> = Schema::new_member(
+            ShapeId::from_parts("test#Empty$a", "test", "Empty"),
+            ShapeType::String,
+            "a",
+            0,
+        )
+        .with_http_header("x-a");
+        static EMPTY_STRING: Schema<'static> = Schema::new_member(
+            ShapeId::from_parts("test#Empty$b", "test", "Empty"),
+            ShapeType::String,
+            "b",
+            1,
+        )
+        .with_http_header("x-b");
+        static EMPTY_LIST: Schema<'static> = Schema::new_member(
+            ShapeId::from_parts("test#Empty$c", "test", "Empty"),
+            ShapeType::List,
+            "c",
+            2,
+        )
+        .with_list_member(&aws_smithy_schema::prelude::STRING)
+        .with_http_header("x-c");
+        static LIST_WITH_EMPTY: Schema<'static> = Schema::new_member(
+            ShapeId::from_parts("test#Empty$d", "test", "Empty"),
+            ShapeType::List,
+            "d",
+            3,
+        )
+        .with_list_member(&aws_smithy_schema::prelude::STRING)
+        .with_http_header("x-d");
+        static SCHEMA: Schema<'static> = Schema::new_struct(
+            ShapeId::from_parts("test#Empty", "test", "Empty"),
+            ShapeType::Structure,
+            &[&UNSET, &EMPTY_STRING, &EMPTY_LIST, &LIST_WITH_EMPTY],
+        );
+        struct Empty;
+        impl SerializableStruct for Empty {
+            fn schema(&self) -> &Schema<'_> {
+                &SCHEMA
+            }
+
+            fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+                s.write_null(&UNSET)?;
+                s.write_string(&EMPTY_STRING, "")?;
+                s.write_list(&EMPTY_LIST, &|_| Ok(()))?;
+                s.write_list(&LIST_WITH_EMPTY, &|s| {
+                    s.write_string(&aws_smithy_schema::prelude::STRING, "")?;
+                    s.write_string(&aws_smithy_schema::prelude::STRING, "one")
+                })
+            }
+        }
+        let split = serialize_response_parts(
+            &json_codec(),
+            &SCHEMA,
+            &Empty,
+            ResponseBindings::Rest,
+            ResponseValueKind::OperationOutput { empty_document: false },
+        )
+        .unwrap();
+        let headers: Vec<(String, String)> = split
+            .headers
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            headers,
+            vec![
+                ("x-b".to_string(), "".to_string()),
+                ("x-c".to_string(), "".to_string()),
+                ("x-d".to_string(), "\"\"".to_string()),
+                ("x-d".to_string(), "one".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -1818,8 +1881,7 @@ mod tests {
         .unwrap();
         assert!(split.body.is_empty());
 
-        // An unset structure payload is the codec's empty document where the protocol asks for
-        // one (restJson1's generated serde serializer writes `{}`), an empty body elsewhere.
+        // An unset structure payload is an empty body.
         struct Unset;
         impl SerializableStruct for Unset {
             fn schema(&self) -> &Schema<'_> {
@@ -1832,7 +1894,7 @@ mod tests {
         }
         let split =
             serialize_response_parts(&codec, &STRUCT_OUT_SCHEMA, &Unset, ResponseBindings::Rest, OUTPUT).unwrap();
-        assert_eq!(String::from_utf8(split.body.to_vec()).unwrap(), "{}");
+        assert!(split.body.is_empty(), "{:?}", split.body);
         let split = serialize_response_parts(
             &codec,
             &STRUCT_OUT_SCHEMA,

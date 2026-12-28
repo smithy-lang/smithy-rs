@@ -1252,6 +1252,222 @@ structure NotMixin with [M, M, P] {}
 }
 
 #[test]
+fn mixin_diagnostics_are_located_like_the_reference_impl() {
+    // The lines are the reference implementation's: it reports errors about a shape's mixins at
+    // the shape (here, at the shape's name), and two mixins that give a member different targets
+    // at the later mixin's member.
+    fn errors(validated: Validated<Model>) -> Vec<(Option<u32>, Option<u32>)> {
+        validated
+            .diagnostics()
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .map(|d| {
+                let location = d.source_location().unwrap();
+                (location.line(), location.column())
+            })
+            .collect()
+    }
+    let idl = |text: &str| errors(Model::assembler().add_idl_str("a.smithy", text).assemble());
+    let header = "$version: \"2\"\nnamespace ex\n\n";
+
+    // A missing mixin in a list that spans lines.
+    let missing = "@mixin\nstructure M { m: String }\n\nstructure S with [\n    M\n    M\n    Missing\n] {}\n";
+    assert_eq!(idl(&format!("{header}{missing}")), [(Some(7), Some(11))]);
+    // A shape that isn't a mixin.
+    let not_mixin = "structure N { n: String }\n\nstructure S with [N] {}\n";
+    assert_eq!(idl(&format!("{header}{not_mixin}")), [(Some(6), Some(11))]);
+    // A mixin of another shape type.
+    let wrong_type =
+        "@mixin\nstructure M { m: String }\n\n@mixin\nstring T\n\nstructure S with [M, T] {}\n";
+    assert_eq!(
+        idl(&format!("{header}{wrong_type}")),
+        [(Some(10), Some(11))]
+    );
+    // A cycle.
+    let cycle = "@mixin\nstructure A with [B] {}\n\n@mixin\nstructure B with [A] {}\n";
+    let mut cycle = idl(&format!("{header}{cycle}"));
+    cycle.sort();
+    assert_eq!(cycle, [(Some(5), Some(11)), (Some(8), Some(11))]);
+    // Different targets, at `x` in `M2`.
+    let targets = "@mixin\nstructure M1 { x: String }\n\n@mixin\nstructure M2 { x: Integer }\n\nstructure S with [\n    M1\n    M2\n] {}\n";
+    assert_eq!(idl(&format!("{header}{targets}")), [(Some(8), Some(16))]);
+
+    // A missing mixin in the JSON AST, at the shape's key.
+    let json = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "ex#M": {
+            "type": "structure",
+            "members": {},
+            "traits": {"smithy.api#mixin": {}}
+        },
+        "ex#S": {
+            "type": "structure",
+            "mixins": [
+                {"target": "ex#M"},
+                {"target": "ex#Missing"}
+            ],
+            "members": {}
+        }
+    }
+}"#;
+    let validated = Model::assembler().add_json_str("a.json", json).assemble();
+    assert_eq!(errors(validated), [(Some(9), Some(9))]);
+}
+
+/// The positions of the errors of an IDL document.
+fn idl_error_positions(text: &str) -> Vec<(Option<u32>, Option<u32>)> {
+    Model::assembler()
+        .add_idl_str("a.smithy", text)
+        .assemble()
+        .diagnostics()
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .map(|d| {
+            let location = d.source_location().unwrap();
+            (location.line(), location.column())
+        })
+        .collect()
+}
+
+#[test]
+fn a_missing_mixin_is_located_at_an_elided_member_like_the_reference_impl() {
+    // The reference implementation looks for each mixin while it gives `$name` members their
+    // targets, so it reports a missing mixin at the first `$name` member that neither the bound
+    // resource nor an earlier mixin provides, and otherwise at the shape. The lines are the
+    // reference implementation's; the shape's column is this crate's convention (its name).
+    let header = "$version: \"2\"\nnamespace ex\n\n";
+    let with_member = "@mixin\nstructure M {\n    x: String\n}\n\n";
+    let cases = [
+        // No mixin before the missing one.
+        ("structure S with [Missing] {\n    $x\n}\n", (5, 5)),
+        // `M` doesn't have `x`, so the missing mixin is reached while eliding it.
+        (
+            "@mixin\nstructure M {\n    y: String\n}\n\nstructure S with [\n    M\n    Missing\n] {\n    $x\n}\n",
+            (13, 5),
+        ),
+        // The missing mixin comes first, so `M` is never reached.
+        (
+            &format!("{with_member}structure S with [\n    Missing\n    M\n] {{\n    $x\n}}\n"),
+            (13, 5),
+        ),
+        // `M` provides `x` but not `y`.
+        (
+            &format!("{with_member}structure S with [\n    M\n    Missing\n] {{\n    $x\n    $y\n}}\n"),
+            (14, 5),
+        ),
+        // Every `$name` member is provided by an earlier mixin.
+        (
+            &format!("{with_member}structure S with [\n    M\n    Missing\n] {{\n    $x\n}}\n"),
+            (9, 11),
+        ),
+        // A member bound to a resource doesn't count.
+        (
+            "resource R {\n    identifiers: { x: String }\n}\n\nstructure S for R with [Missing] {\n    $x\n}\n",
+            (8, 11),
+        ),
+        // No `$name` member.
+        ("structure S with [Missing] {\n    y: String\n}\n", (4, 11)),
+    ];
+    for (body, (line, column)) in cases {
+        assert_eq!(
+            idl_error_positions(&format!("{header}{body}")),
+            [(Some(line), Some(column))],
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_inherited_value_assignment_takes_its_location_and_ownership_from_a_later_equal_definition() {
+    // The reference implementation keeps the later of two equal definitions. So when the later
+    // one declares a member's value assignment that the kept one inherits, the value's location
+    // is the later definition's, and the value is the member's own trait; and when the later
+    // one inherits what the kept one declares, it is not.
+    let mixins =
+        "$version: \"2\"\nnamespace ex\n\n@mixin\nstructure M {\n    x: String = \"a\"\n}\n\n\
+                  @mixin\nenum N {\n    A = \"a\"\n}\n";
+    let inherits = format!("{mixins}\nstructure S with [M] {{}}\n\nenum E with [N] {{}}\n");
+    let declares =
+        "$version: \"2\"\nnamespace ex\n\nstructure S with [M] {\n    x: String = \"a\"\n}\n\n\
+                    enum E with [N] {\n    A = \"a\"\n}\n";
+    // `(file, line, column, is the member's own trait)` of a member's trait.
+    let trait_of = |model: &Model, member: (&str, &str), trait_id: &str| {
+        let shape = model
+            .expect_shape(&ShapeId::new(member.0).unwrap())
+            .unwrap();
+        let member = shape
+            .members()
+            .iter()
+            .find(|m| m.name() == member.1)
+            .unwrap();
+        let id = ShapeId::new(trait_id).unwrap();
+        let applied = member.traits().iter().find(|t| *t.id() == id).unwrap();
+        let location = applied.source_location();
+        let own = member.introduced_traits().any(|t| *t.id() == id);
+        (
+            location.source().to_owned(),
+            location.line(),
+            location.column(),
+            own,
+        )
+    };
+    let assemble = |first: &str, second: &str| {
+        Model::assembler()
+            .add_idl_str("a.smithy", first)
+            .add_idl_str("b.smithy", second)
+            .assemble()
+            .into_result()
+            .unwrap()
+    };
+    let default = "smithy.api#default";
+    let enum_value = "smithy.api#enumValue";
+
+    let model = assemble(&inherits, declares);
+    assert_eq!(
+        trait_of(&model, ("ex#S", "x"), default),
+        ("b.smithy".to_owned(), Some(5), Some(17), true)
+    );
+    assert_eq!(
+        trait_of(&model, ("ex#E", "A"), enum_value),
+        ("b.smithy".to_owned(), Some(9), Some(9), true)
+    );
+
+    // The reverse: the kept definition declares the value, the later one inherits it from the
+    // mixin, which `b.smithy` holds here (the mixin's value assignments are at 6:17 and 11:9).
+    let model = assemble(declares, &inherits);
+    assert_eq!(
+        trait_of(&model, ("ex#S", "x"), default),
+        ("b.smithy".to_owned(), Some(6), Some(17), false)
+    );
+    assert_eq!(
+        trait_of(&model, ("ex#E", "A"), enum_value),
+        ("b.smithy".to_owned(), Some(11), Some(9), false)
+    );
+
+    // Three equal definitions: inherits, declares, inherits. The last one provides everything,
+    // so the values are the mixins' again.
+    let model = Model::assembler()
+        .add_idl_str("a.smithy", &inherits)
+        .add_idl_str("b.smithy", declares)
+        .add_idl_str(
+            "c.smithy",
+            "$version: \"2\"\nnamespace ex\n\nstructure S with [M] {}\n\nenum E with [N] {}\n",
+        )
+        .assemble()
+        .into_result()
+        .unwrap();
+    assert_eq!(
+        trait_of(&model, ("ex#S", "x"), default),
+        ("a.smithy".to_owned(), Some(6), Some(17), false)
+    );
+    assert_eq!(
+        trait_of(&model, ("ex#E", "A"), enum_value),
+        ("a.smithy".to_owned(), Some(11), Some(9), false)
+    );
+}
+
+#[test]
 fn a_shape_with_mixins_built_in_code_replaces_an_earlier_one() {
     let mixins = Model::from_json_str(
         "m.json",

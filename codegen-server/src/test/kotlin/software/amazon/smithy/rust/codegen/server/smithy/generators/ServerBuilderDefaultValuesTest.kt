@@ -9,6 +9,7 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
+import org.junit.jupiter.params.provider.ValueSource
 import software.amazon.smithy.model.Model
 import software.amazon.smithy.model.shapes.EnumShape
 import software.amazon.smithy.model.shapes.StructureShape
@@ -23,6 +24,8 @@ import software.amazon.smithy.rust.codegen.core.rustlang.writable
 import software.amazon.smithy.rust.codegen.core.smithy.RustCrate
 import software.amazon.smithy.rust.codegen.core.smithy.RustSymbolProvider
 import software.amazon.smithy.rust.codegen.core.smithy.generators.StructureGenerator
+import software.amazon.smithy.rust.codegen.core.testutil.IntegrationTestParams
+import software.amazon.smithy.rust.codegen.core.testutil.ServerAdditionalSettings
 import software.amazon.smithy.rust.codegen.core.testutil.TestWorkspace
 import software.amazon.smithy.rust.codegen.core.testutil.asSmithyModel
 import software.amazon.smithy.rust.codegen.core.testutil.compileAndTest
@@ -35,6 +38,8 @@ import software.amazon.smithy.rust.codegen.server.smithy.ServerCodegenConfig
 import software.amazon.smithy.rust.codegen.server.smithy.customizations.SmithyValidationExceptionConversionGenerator
 import software.amazon.smithy.rust.codegen.server.smithy.generators.protocol.ServerRestJsonProtocol
 import software.amazon.smithy.rust.codegen.server.smithy.renderInlineMemoryModules
+import software.amazon.smithy.rust.codegen.server.smithy.testutil.HttpTestType
+import software.amazon.smithy.rust.codegen.server.smithy.testutil.serverIntegrationTest
 import software.amazon.smithy.rust.codegen.server.smithy.testutil.serverTestCodegenContext
 import software.amazon.smithy.rust.codegen.server.smithy.testutil.serverTestRustSettings
 import software.amazon.smithy.rust.codegen.server.smithy.testutil.serverTestSymbolProvider
@@ -156,6 +161,70 @@ class ServerBuilderDefaultValuesTest {
         project.renderInlineMemoryModules()
         // Run clippy because the builder's code for handling `@default` is prone to upset it.
         project.compileAndTest(runClippy = true)
+    }
+
+    @ParameterizedTest(name = "(#{index}) Blob default values are base64-decoded. Params = publicConstrainedTypes: {0}")
+    @ValueSource(booleans = [true, false])
+    fun `blob default values are base64-decoded`(publicConstrainedTypes: Boolean) {
+        // "blob: can be set to any valid base64-encoded string"
+        // https://smithy.io/2.0/spec/type-refinement-traits.html#default-value-constraints
+        val model =
+            """
+            namespace test
+
+            use aws.protocols#restJson1
+            use smithy.framework#ValidationException
+
+            @restJson1
+            service SampleService {
+                operations: [SampleOperation]
+            }
+
+            @http(uri: "/sample", method: "POST")
+            operation SampleOperation {
+                input := {
+                    // base64("abc")
+                    blob: Blob = "YWJj"
+                    // base64 of the bytes 0x00 0xff 0x22 0x5c 0x23 0x41.
+                    constrainedBlob: ConstrainedBlob = "AP8iXCNB"
+                }
+                output := {
+                    blob: Blob = "YWJj"
+                }
+                errors: [ValidationException]
+            }
+
+            @length(min: 1)
+            blob ConstrainedBlob
+            """.asSmithyModel(smithyVersion = "2")
+
+        // With public constrained types, the builder validates `ConstrainedBlob` and returns a `Result`, and the member
+        // holds the constrained wrapper type.
+        val unwrapInput = if (publicConstrainedTypes) ".unwrap()" else ""
+        val constrainedBlobBytes = if (publicConstrainedTypes) "constrained_blob().inner().as_ref()" else "constrained_blob().as_ref()"
+        serverIntegrationTest(
+            model,
+            IntegrationTestParams(
+                additionalSettings =
+                    ServerAdditionalSettings.builder()
+                        .publicConstrainedTypes(publicConstrainedTypes)
+                        .toObjectNode(),
+            ),
+            testCoverage = HttpTestType.Default,
+        ) { _, rustCrate ->
+            rustCrate.unitTest("blob_default_values_are_base64_decoded") {
+                rust(
+                    """
+                    let input = crate::input::SampleOperationInput::builder().build()$unwrapInput;
+                    assert_eq!(input.blob().as_ref(), b"abc");
+                    assert_eq!(input.$constrainedBlobBytes, &[0x00, 0xff, 0x22, 0x5c, 0x23, 0x41]);
+
+                    let output = crate::output::SampleOperationOutput::builder().build();
+                    assert_eq!(output.blob().as_ref(), b"abc");
+                    """,
+                )
+            }
+        }
     }
 
     private fun setupRustValuesForTest(valuesMap: Map<String, String?>): Map<String, String?> {

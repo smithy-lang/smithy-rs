@@ -67,6 +67,11 @@ sealed class OperationSection(name: String) : Section(name) {
 
     /**
      * Hook for adding additional things to config inside operation runtime plugins.
+     *
+     * The emitted code runs once per process, the first time the operation's runtime plugin config is
+     * requested, and every later request and client of the operation shares the resulting layer. It must
+     * only store values that are fixed at codegen time. Store per-request values in the config bag's
+     * interceptor state from an interceptor instead.
      */
     data class AdditionalRuntimePluginConfig(
         override val customizations: List<OperationCustomization>,
@@ -74,6 +79,13 @@ sealed class OperationSection(name: String) : Section(name) {
         val operationShape: OperationShape,
     ) : OperationSection("AdditionalRuntimePluginConfig")
 
+    /**
+     * Hook for registering interceptors in operation runtime plugins.
+     *
+     * The emitted code runs once per process, and every request and client of the operation, including
+     * concurrent requests, shares the registered interceptor instances. Interceptors registered here must
+     * not keep per-request state on `self`; store it in the config bag's interceptor state instead.
+     */
     data class AdditionalInterceptors(
         override val customizations: List<OperationCustomization>,
         val operationShape: OperationShape,
@@ -134,6 +146,12 @@ sealed class OperationSection(name: String) : Section(name) {
         }
     }
 
+    /**
+     * Hook for registering retry classifiers in operation runtime plugins.
+     *
+     * As with [AdditionalInterceptors], the emitted code runs once per process, and every request and
+     * client of the operation shares the registered classifiers.
+     */
     data class RetryClassifiers(
         override val customizations: List<OperationCustomization>,
         val operationShape: OperationShape,

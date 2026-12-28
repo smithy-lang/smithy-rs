@@ -203,14 +203,14 @@ impl Writer<'_> {
     }
 
     /// Documentation comments and trait applications, each on its own line. Returns the
-    /// value of `sugar`, which the caller writes as an `= value` assignment.
+    /// value of the `assignment` trait, which the caller writes as an `= value` assignment.
     fn traits(
         &self,
         out: &mut String,
         indent: &str,
         namespace: &str,
         traits: Option<&Node>,
-        sugar: Option<&str>,
+        assignment: Option<&str>,
     ) -> Option<String> {
         let traits = traits.and_then(Node::as_object)?;
         if let Some(docs) = traits.get(DOCUMENTATION).and_then(Node::as_str) {
@@ -225,7 +225,7 @@ impl Writer<'_> {
             if id == DOCUMENTATION && value.as_str().is_some_and(|d| !d.contains('\r')) {
                 continue;
             }
-            if Some(id) == sugar {
+            if Some(id) == assignment {
                 assigned = Some(value.to_json_string());
                 continue;
             }
@@ -250,8 +250,14 @@ impl Writer<'_> {
         enum_member: bool,
     ) {
         let object = member.as_object().unwrap();
-        let sugar = if enum_member { ENUM_VALUE } else { DEFAULT };
-        let value = self.traits(out, "    ", namespace, object.get("traits"), Some(sugar));
+        let assignment = if enum_member { ENUM_VALUE } else { DEFAULT };
+        let value = self.traits(
+            out,
+            "    ",
+            namespace,
+            object.get("traits"),
+            Some(assignment),
+        );
         if enum_member {
             let _ = write!(out, "    {name}");
         } else {

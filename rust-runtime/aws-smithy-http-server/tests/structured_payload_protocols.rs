@@ -247,9 +247,8 @@ async fn shared_structured_payloads_preserve_rpc_documents_and_rest_framing() {
                         };
                         assert_eq!(body.as_ref(), expected.as_bytes(), "{name} {kind} present={present}");
                     }
-                    // Generated serde REST JSON writes {} for an unset structure
-                    // payload, and an empty body for an unset union payload.
-                    "restJson1" if !present && kind == "union" => assert!(body.is_empty()),
+                    // REST JSON writes an empty body for an unset structure or union payload.
+                    "restJson1" if !present => assert!(body.is_empty(), "{name} {kind} present={present}"),
                     _ => {
                         let document = if *name == "rpcv2Cbor" {
                             cbor_document(&body)
@@ -258,7 +257,6 @@ async fn shared_structured_payloads_preserve_rpc_documents_and_rest_framing() {
                         };
                         let expected = match (*name, present) {
                             ("restJson1", true) => br#"{"child":"value"}"#.as_slice(),
-                            ("restJson1", false) => b"{}".as_slice(),
                             (_, true) => br#"{"body":{"child":"value"},"header":"hv"}"#.as_slice(),
                             (_, false) => br#"{"header":"hv"}"#.as_slice(),
                         };

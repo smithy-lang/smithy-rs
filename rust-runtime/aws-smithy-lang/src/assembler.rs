@@ -53,8 +53,9 @@ mod mixins;
 ///   built in code merge first (in input order), then `add_trait` traits, then the traits
 ///   written on shapes in IDL documents, then the traits of IDL `apply` statements (each in
 ///   input order), which decides the order of concatenated arrays (the specification leaves
-///   that order unspecified). The IDL syntactic sugar for default and enum values
-///   (`member: T = value` and enum `NAME = value`) is instead part of the definition, as in the
+///   that order unspecified). IDL value assignments for default and enum values
+///   (`member: T = value` and enum `NAME = value`, `ValueAssignment` in the IDL grammar) are
+///   instead part of the definition, as in the
 ///   reference implementation: different values in two definitions conflict, and an applied trait
 ///   with the same ID replaces the value.
 /// - **`apply`.** An IDL `apply` statement or JSON AST `"type": "apply"` entry applies traits to
@@ -719,10 +720,10 @@ impl From<Document> for LoadedDocument {
 ///   every [`add_trait`](ModelAssembler::add_trait), and every trait of a shape built in code or
 ///   taken from a model is an applied trait. Applied traits are merged per target (shape or
 ///   member) with [`merge_trait_values`], across every definition of the shape.
-/// - The IDL syntactic sugar for default and enum values (`member: T = value` and enum
-///   `NAME = value`) is part of the
-///   definition, as in the reference implementation, whose IDL loader sets them on the shape
-///   builder. An applied trait with the same ID replaces such a value.
+/// - IDL value assignments for default and enum values (`member: T = value` and enum
+///   `NAME = value`) are part of the definition, as in the reference implementation, whose IDL
+///   loader sets them on the shape builder. An applied trait with the same ID replaces such a
+///   value.
 ///
 /// Repeated definitions of a shape are compared only after every input is merged, once every
 /// applied trait is known: two definitions are equal when they are equal with every applied
@@ -897,12 +898,13 @@ impl Merge {
                     self.apply(entry.apply, defer_traits);
                 }
                 // Their traits are written on the member, so they are merged like the traits of
-                // the shape's other members. The trait its `= value` sugar applies stays with this definition.
+                // the shape's other members. The trait its `= value` assignment applies stays with
+                // this definition.
                 for ElidedMember {
                     id,
                     location,
                     traits,
-                    sugar,
+                    value_assignment,
                 } in elided_members
                 {
                     let name = id.member().expect("elided members are members").to_owned();
@@ -919,7 +921,10 @@ impl Merge {
                             elided.len() - 1
                         }
                     };
-                    let declaration = mixins::ElidedDeclaration { location, sugar };
+                    let declaration = mixins::ElidedDeclaration {
+                        location,
+                        value_assignment,
+                    };
                     elided[index].members.insert(name, declaration);
                     self.deferred_traits
                         .extend(traits.into_iter().map(|(trait_id, value)| AppliedTrait {
@@ -1223,6 +1228,17 @@ impl Merge {
         for duplicate in std::mem::take(&mut self.duplicates) {
             let id = duplicate.id().clone();
             let kept = &self.shapes[&id];
+            // Until the applied traits are added, the members hold only the definition's own
+            // value assignments.
+            let declared_value_assignment_traits: Vec<_> = duplicate
+                .members()
+                .flat_map(|member| {
+                    member
+                        .traits
+                        .keys()
+                        .map(|trait_id| (member.id.clone(), trait_id.clone()))
+                })
+                .collect();
             let duplicate = with_applied_traits(duplicate, kept, &self.definition_traits);
             if !kept.mixins().is_empty() && !duplicate.mixins().is_empty() {
                 // The reference implementation compares built shapes, so two definitions that
@@ -1236,19 +1252,28 @@ impl Merge {
                     .push(mixins::Duplicate {
                         shape: duplicate,
                         kept_member_traits,
+                        declared_value_assignment_traits,
                     });
                 continue;
             }
-            self.compare_duplicate(duplicate, &[]);
+            self.compare_duplicate(duplicate, &HashSet::new());
         }
     }
 
     /// Compares a later definition with the kept one. Like the reference implementation, an equal
     /// definition replaces the kept one (so the last of equal definitions provides the source
-    /// locations), with a note; a different one conflicts and is dropped. `sugar_traits` are the
-    /// `(member, trait)` pairs the later definition's `$name` sugar applies, which belong to it
-    /// like definition traits.
-    fn compare_duplicate(&mut self, duplicate: Shape, sugar_traits: &[(ShapeId, ShapeId)]) {
+    /// locations), with a note; a different one conflicts and is dropped.
+    /// `value_assignment_traits` are the `(member, trait)` pairs of value assignments whose
+    /// values the later definition provides, like definition traits: the ones it declares, its own
+    /// `$name` ones, and the kept definition's `$name` ones that no applied trait replaced (see
+    /// [`mixins::ResolvedDuplicate`]). Once the later definition has replaced the kept one, they
+    /// are definition traits of the kept definition, so a still later definition that inherits one
+    /// provides it in turn.
+    fn compare_duplicate(
+        &mut self,
+        duplicate: Shape,
+        value_assignment_traits: &HashSet<(ShapeId, ShapeId)>,
+    ) {
         let id = duplicate.id().clone();
         let kept = &self.shapes[&id];
         let (location, kept_location) = (duplicate.source_location(), kept.source_location());
@@ -1283,10 +1308,12 @@ impl Merge {
             .get_mut(&id)
             .expect("duplicates have a kept shape");
         let definition_traits = &self.definition_traits;
-        adopt_locations(kept, &duplicate, |member, id| {
+        adopt_later_definition(kept, &duplicate, |member, id| {
             let pair = (member.clone(), id.clone());
-            definition_traits.contains(&pair) || sugar_traits.contains(&pair)
+            definition_traits.contains(&pair) || value_assignment_traits.contains(&pair)
         });
+        self.definition_traits
+            .extend(value_assignment_traits.iter().cloned());
     }
 
     /// Drops document definitions of shapes the prelude defines: as in the reference
@@ -1315,10 +1342,15 @@ impl Merge {
         });
         for mixins::ResolvedDuplicate {
             shape,
-            sugar_traits,
+            value_assignment_traits,
+            kept_value_assignment_traits,
         } in duplicates
         {
-            self.compare_duplicate(shape, &sugar_traits);
+            let traits: HashSet<_> = value_assignment_traits
+                .into_iter()
+                .chain(kept_value_assignment_traits)
+                .collect();
+            self.compare_duplicate(shape, &traits);
         }
         for (target, traits) in unclaimed {
             for (id, value) in traits {
@@ -1508,11 +1540,13 @@ fn first_trait_index(applied: &[AppliedTrait], first: Option<&FirstTrait>) -> us
     found.unwrap_or(0)
 }
 
-/// Gives `kept` the source locations of an equal later definition, which the reference
-/// implementation keeps instead: the shape's and its members' locations, and the values (with their
+/// Gives `kept` what an equal later definition provides, as the reference implementation keeps
+/// the later definition instead: the shape's and its members' locations, the values (with their
 /// locations) of the traits that belong to the definition, as `is_definition_trait(member, trait)`
-/// says: definition traits that no applied trait replaced, and the traits of `$name` sugar.
-fn adopt_locations(
+/// says (definition traits that no applied trait replaced, and the traits of `$name` value
+/// assignments), and which traits each inherited member introduces (its own traits), which depend
+/// on whether the definition declares a value assignment or inherits it.
+fn adopt_later_definition(
     kept: &mut Shape,
     duplicate: &Shape,
     is_definition_trait: impl Fn(&ShapeId, &ShapeId) -> bool,
@@ -1523,6 +1557,9 @@ fn adopt_locations(
             continue;
         };
         member.source = other.source.clone();
+        if let (Some(kept), Some(later)) = (member.inherited.as_mut(), other.inherited.as_ref()) {
+            kept.introduced = later.introduced.clone();
+        }
         for (id, value) in &other.traits {
             if is_definition_trait(&member.id, id) {
                 if let Some(slot) = member.traits.get_mut(id) {
@@ -1752,7 +1789,7 @@ fn critical_checks(data: &ModelData, diagnostics: &mut DiagnosticSet) {
                         ),
                     )
                     .with_shape_id(shape.id().clone())
-                    .with_source_location(source.child("/mixins")),
+                    .with_source_location(source.child_here("/mixins")),
                 );
             }
         }

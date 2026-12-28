@@ -1,0 +1,5 @@
+{
+    "description": "A member that inherits a value assignment, then an equal later definition that declares the same assignment (for a structure member and an enum member): the later definition provides the member's location and the value's.",
+    "steps": [{"addFile": "a.smithy"}, {"addFile": "b.smithy"}],
+    "locations": ["ex#S", "ex#S$x", "ex#S$x@smithy.api#default", "ex#E", "ex#E$A", "ex#E$A@smithy.api#enumValue"]
+}

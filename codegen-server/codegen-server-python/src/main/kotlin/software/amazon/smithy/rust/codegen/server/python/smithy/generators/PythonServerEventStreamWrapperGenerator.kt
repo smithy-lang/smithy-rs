@@ -214,6 +214,17 @@ class PythonServerEventStreamWrapperGenerator(
                     $name { inner }
                 }
 
+                /// Like `new`, but also rejects, without buffering it, a message that declares more than
+                /// 128 KiB of headers or 24 MiB of payload, as the event stream specification requires of services.
+                pub fn new_with_size_limits(
+                    unmarshaller: impl #{UnmarshallMessage}<Output = #{Inner}, Error = #{Error}> + #{Send} + #{Sync} + 'static,
+                    body: #{Body}
+                ) -> $name {
+                    let inner = #{Wrapped}::new_with_size_limits(unmarshaller, body);
+                    let inner = #{Arc}::new(#{AsyncMutex}::new(inner));
+                    $name { inner }
+                }
+
                 pub async fn try_recv_initial(
                     &mut self,
                     message_type: #{InitialMessageType},

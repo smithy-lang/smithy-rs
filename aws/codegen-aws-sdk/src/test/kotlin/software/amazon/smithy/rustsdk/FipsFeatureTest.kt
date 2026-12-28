@@ -120,6 +120,25 @@ internal class FipsFeatureTest {
     }
 
     @Test
+    fun `a documentation build does not enable aws-lc-fips`() {
+        val cargoToml = checksumCargoToml()
+
+        // `cargo doc` compiles the dependencies of every feature it enables, so documenting this feature
+        // would build the AWS-LC FIPS module from source and need CMake, Go and Perl. Cargo cannot exclude
+        // one feature from `--all-features`, so the manifest names the features a docs build may enable.
+        assert(cargoToml.contains("all-features = false")) {
+            "A crate carrying `aws-lc-fips` must not ask docs.rs for every feature.\n$cargoToml"
+        }
+        val docsFeatures = cargoToml.lines().first { it.startsWith("features = [") }
+        assert(!docsFeatures.contains("\"aws-lc-fips\"")) {
+            "A documentation build must not enable `aws-lc-fips`, but its feature list was: $docsFeatures"
+        }
+        assert(docsFeatures.contains("\"behavior-version-latest\"")) {
+            "The remaining features must still be documented, but the list was: $docsFeatures"
+        }
+    }
+
+    @Test
     fun `aws-lc-fips is not a default feature`() {
         val cargoToml = plainCargoToml()
 

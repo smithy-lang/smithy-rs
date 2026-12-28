@@ -24,6 +24,9 @@ use metrique_util::MetricsPoolHandle;
 /// }
 /// ```
 ///
+/// Names starting with the `smithy_server_` prefix, in any inflection, are reserved for the
+/// [default metrics](crate#default-metrics).
+///
 /// This is a newtype over the underlying pool handle so that it occupies its own
 /// slot in the extensions and cannot be confused with another middleware's own
 /// handle type.

@@ -31,6 +31,7 @@ import software.amazon.smithy.model.shapes.ShortShape
 import software.amazon.smithy.model.shapes.StringShape
 import software.amazon.smithy.model.shapes.TimestampShape
 import software.amazon.smithy.model.traits.DefaultTrait
+import software.amazon.smithy.model.traits.StreamingTrait
 import software.amazon.smithy.rust.codegen.core.rustlang.RustWriter
 import software.amazon.smithy.rust.codegen.core.rustlang.map
 import software.amazon.smithy.rust.codegen.core.rustlang.qualifiedName
@@ -45,6 +46,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.generators.PrimitiveInsta
 import software.amazon.smithy.rust.codegen.core.smithy.rustType
 import software.amazon.smithy.rust.codegen.core.util.dq
 import software.amazon.smithy.rust.codegen.core.util.expectTrait
+import software.amazon.smithy.rust.codegen.core.util.hasTrait
 import software.amazon.smithy.rust.codegen.core.util.isStreaming
 import software.amazon.smithy.rust.codegen.server.smithy.ServerCargoDependency
 import software.amazon.smithy.rust.codegen.server.smithy.hasPublicConstrainedWrapperTupleType
@@ -249,7 +251,14 @@ private fun defaultValue(
             }
         }
 
-        is BlobShape -> PrimitiveInstantiator(runtimeConfig, symbolProvider).instantiate(target, node)(this)
+        is BlobShape ->
+            if (target.hasTrait<StreamingTrait>()) {
+                PrimitiveInstantiator(runtimeConfig, symbolProvider).instantiate(target, node)(this)
+            } else {
+                // `@default` blob values are base64-encoded strings.
+                PrimitiveInstantiator(runtimeConfig, symbolProvider)
+                    .blobFromBase64Default(target, node.expectStringNode().value)(this)
+            }
 
         else -> throw unsupportedDefaultValueException
     }

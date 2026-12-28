@@ -359,8 +359,9 @@ open class ServerRootGenerator(
                 when (codegenContext.runtimeConfig.httpVersion) {
                     HttpVersion.Http0x ->
                         ServerCargoDependency.hyperDev(codegenContext.runtimeConfig).toType().resolve("Body")
+                    // `MetricsService` converts request bodies to `RequestBody` before routing.
                     HttpVersion.Http1x ->
-                        ServerCargoDependency.hyperDev(codegenContext.runtimeConfig).toType().resolve("body::Incoming")
+                        ServerCargoDependency.smithyHttpServer(codegenContext.runtimeConfig).toType().resolve("body::RequestBody")
                 },
             "ServeLink" to serveLink(codegenContext.runtimeConfig, crateName),
         )

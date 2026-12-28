@@ -22,7 +22,7 @@ apply Structure @documentation("Same value.")
 
 apply Structure @documentation("Same value.")
 
-// Applying the same default as the syntactic sugar.
+// Applying the same default as the value assignment.
 apply Structure$defaulted @default("a")
 
 /// Documentation comments before `apply` document nothing.

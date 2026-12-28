@@ -486,7 +486,12 @@ async fn test_streaming_operation_with_initial_data_missing() {
 
     harness.send_event("A").await;
 
-    assert!(harness.recv().await.is_none());
+    // The server answers with a validation error, which is not an event stream, so the
+    // client's frame decoder rejects the first prelude instead of waiting for more bytes.
+    assert!(matches!(
+        harness.recv().await,
+        Some(Err(RecvError::InvalidEventStreamFrame(_)))
+    ));
 
     // assert the server never received the request
     assert_eq!(

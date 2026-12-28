@@ -356,6 +356,7 @@ aws-smithy-types = "0.34.1"
 aws-smithy-http = { version = "0.34.1", features = ["test-util"] }
 something-else = { version = "0.1", no-default-features = true }
 tokio = { version = "1.18", features = ["net"] }
+aws-lc-rs = { version = "1.18.1", optional = true }
 
 [dev-dependencies.another-thing]
 # some comment
@@ -439,6 +440,7 @@ aws-smithy-types = { version = "0.10.0" }
 aws-smithy-http = { version = "0.9.0", features = ["test-util"] }
 something-else = { version = "0.1", no-default-features = true }
 tokio = { version = "1.18", features = ["net"] }
+aws-lc-rs = { version = "1.18.1", optional = true }
 
 [dev-dependencies.another-thing]
 # some comment
@@ -476,6 +478,7 @@ aws-smithy-types = { path = "../../../sdk/aws-smithy-types" }
 aws-smithy-http = { path = "../../../sdk/aws-smithy-http", features = ["test-util"] }
 something-else = { version = "0.1", no-default-features = true }
 tokio = { version = "1.18", features = ["net"] }
+aws-lc-rs = { version = "1.18.1", optional = true }
 
 [dev-dependencies.another-thing]
 # some comment
@@ -513,6 +516,7 @@ aws-smithy-types = { path = "a/dumb/path/to/aws-smithy-types" }
 aws-smithy-http = { path = "a/dumb/path/to/aws-smithy-http", features = ["test-util"] }
 something-else = { version = "0.1", no-default-features = true }
 tokio = { version = "1.18", features = ["net"] }
+aws-lc-rs = { version = "1.18.1", optional = true }
 
 [dev-dependencies.another-thing]
 # some comment
@@ -555,6 +559,7 @@ aws-smithy-types = { version = "0.10.0", path = "../../../../sdk/aws-smithy-type
 aws-smithy-http = { version = "0.9.0", path = "../../../../sdk/aws-smithy-http", features = ["test-util"] }
 something-else = { version = "0.1", no-default-features = true }
 tokio = { version = "1.18", features = ["net"] }
+aws-lc-rs = { version = "1.18.1", optional = true }
 
 [dev-dependencies.another-thing]
 # some comment

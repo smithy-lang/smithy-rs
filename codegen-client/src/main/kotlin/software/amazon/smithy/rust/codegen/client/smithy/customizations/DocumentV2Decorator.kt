@@ -196,6 +196,9 @@ class DocumentV2Decorator : ClientCodegenDecorator {
  * The symbol provider can't ask decorators (see [companionsEnabled]), so for such a client it has already removed the
  * `Debug` derive from structures with documents. They get no companions and use the manual `Debug` impl, which
  * prints the same fields as the derive.
+ *
+ * Nor can it see `ClientCodegenDecorator.requiresSchemaSerde`, so a client that a decorator puts on schema serde
+ * ahead of the allowlist gets no companions either, and keeps the `Debug` derive.
  */
 internal fun documentV2CompanionsEnabled(codegenContext: ClientCodegenContext): Boolean {
     val settings = codegenContext.settings
@@ -208,7 +211,8 @@ internal fun documentV2CompanionsEnabled(codegenContext: ClientCodegenContext): 
             "default protocol choice, which isn't `${codegenContext.protocol}`. Its symbol provider and its " +
             "customizations would disagree about which structures have `DocumentV2` companions."
     }
-    return SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)
+    return companionsEnabled(settings, codegenContext.model, service) &&
+        SchemaSerdeAllowlist.usesSchemaSerdeExclusively(codegenContext)
 }
 
 /**

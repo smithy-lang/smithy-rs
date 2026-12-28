@@ -281,6 +281,22 @@ impl SourceLocation {
         self.child_at(suffix, None)
     }
 
+    /// Like [`child`](Self::child), but always at this location's line and column, even when a
+    /// table records the child. For a diagnostic about a whole value, such as a shape's mixins,
+    /// that the reference implementation reports where its parent starts.
+    pub(crate) fn child_here(&self, suffix: &str) -> Self {
+        let Some(source) = self.source_arc() else {
+            return Self::none();
+        };
+        let position = self.position();
+        Self::data(LocationData {
+            source: source.clone(),
+            line: position.map(|p| p.line),
+            column: position.map(|p| p.column),
+            pointer: Some(format!("{}{suffix}", self.pointer().unwrap_or(""))),
+        })
+    }
+
     /// Like [`child`](Self::child), at `position` when known.
     ///
     /// When this location belongs to a table and the table records the child (every value of

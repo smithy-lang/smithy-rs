@@ -6,11 +6,13 @@
 package software.amazon.smithy.rust.codegen.core.smithy.generators
 
 import software.amazon.smithy.model.Model
+import software.amazon.smithy.model.shapes.BlobShape
 import software.amazon.smithy.model.shapes.BooleanShape
 import software.amazon.smithy.model.shapes.EnumShape
 import software.amazon.smithy.model.shapes.MemberShape
 import software.amazon.smithy.model.shapes.NumberShape
 import software.amazon.smithy.model.shapes.SimpleShape
+import software.amazon.smithy.model.traits.StreamingTrait
 import software.amazon.smithy.rust.codegen.core.rustlang.Writable
 import software.amazon.smithy.rust.codegen.core.rustlang.rust
 import software.amazon.smithy.rust.codegen.core.rustlang.writable
@@ -18,6 +20,7 @@ import software.amazon.smithy.rust.codegen.core.smithy.Default
 import software.amazon.smithy.rust.codegen.core.smithy.RuntimeConfig
 import software.amazon.smithy.rust.codegen.core.smithy.RustSymbolProvider
 import software.amazon.smithy.rust.codegen.core.smithy.defaultValue
+import software.amazon.smithy.rust.codegen.core.util.hasTrait
 
 class DefaultValueGenerator(
     runtimeConfig: RuntimeConfig,
@@ -40,7 +43,12 @@ class DefaultValueGenerator(
             is Default.NoDefault -> null
             is Default.RustDefault -> DefaultValue(isRustDefault = true, writable("Default::default"), complexType)
             is Default.NonZeroDefault -> {
-                val instantiation = instantiator.instantiate(target as SimpleShape, default.value)
+                val instantiation =
+                    if (target is BlobShape && !target.hasTrait<StreamingTrait>()) {
+                        instantiator.blobFromBase64Default(target, default.value.expectStringNode().value)
+                    } else {
+                        instantiator.instantiate(target as SimpleShape, default.value)
+                    }
                 DefaultValue(isRustDefault = false, writable { rust("#T", instantiation) }, complexType)
             }
         }

@@ -11,6 +11,7 @@ import software.amazon.smithy.model.shapes.ServiceShape
 import software.amazon.smithy.model.shapes.Shape
 import software.amazon.smithy.model.shapes.ShapeId
 import software.amazon.smithy.rust.codegen.core.smithy.generators.BuilderInstantiator
+import software.amazon.smithy.rust.codegen.core.smithy.generators.SchemaTraitFilter
 import software.amazon.smithy.rust.codegen.core.smithy.generators.StructSettings
 
 /**
@@ -68,6 +69,13 @@ abstract class CodegenContext(
      * `context.runtimeConfig`.
      */
     val runtimeConfig: RuntimeConfig by lazy { settings.runtimeConfig }
+
+    /**
+     * The trait filter every schema generated for this service is rendered with, built once per run so that the
+     * structure, union, error, operation and nested member schemas agree on which traits a schema's `TraitMap`
+     * carries. The default retains [SchemaTraitFilter.DEFAULT_INCLUDED_TRAITS]; a plugin's context may add to it.
+     */
+    open val schemaTraitFilter: SchemaTraitFilter by lazy { SchemaTraitFilter(model) }
 
     /**
      * The name of the cargo crate to generate e.g. `aws-sdk-s3`
