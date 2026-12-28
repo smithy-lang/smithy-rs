@@ -44,7 +44,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "aws-config"
-version = "1.15.0"
+version = "1.15.1"
 dependencies = [
  "aws-credential-types",
  "aws-runtime",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "aws-runtime"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "aws-sigv4"
-version = "1.7.1"
+version = "1.7.3"
 dependencies = [
  "aws-credential-types",
  "aws-lc-rs",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-json"
-version = "0.65.2"
+version = "0.65.3"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-observability"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.17.1"
+version = "1.17.3"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-http",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.3.1"
+version = "1.4.0"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
