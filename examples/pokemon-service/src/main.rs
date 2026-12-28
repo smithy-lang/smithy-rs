@@ -11,13 +11,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use aws_smithy_http_server_metrics::MetricsLayer;
+use aws_smithy_http_server_util::layer::alb_health_check::AlbHealthCheckLayer;
 use clap::Parser;
 
 use metrique_writer::stream::tee;
 use pokemon_service_server_sdk::serve;
 use pokemon_service_server_sdk::server::extension::OperationExtensionExt;
 use pokemon_service_server_sdk::server::instrumentation::InstrumentExt;
-use pokemon_service_server_sdk::server::layer::alb_health_check::AlbHealthCheckLayer;
 use pokemon_service_server_sdk::server::plugin::HttpPlugins;
 use pokemon_service_server_sdk::server::plugin::ModelPlugins;
 use pokemon_service_server_sdk::server::plugin::Scoped;

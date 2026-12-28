@@ -125,6 +125,7 @@ const SERVER_SPECIFIC_RUNTIMES: &[&str] = &[
     "aws-smithy-http-server-metrics",
     "aws-smithy-http-server-python",
     "aws-smithy-http-server-typescript",
+    "aws-smithy-http-server-util",
     "aws-smithy-legacy-http-server",
 ];
 

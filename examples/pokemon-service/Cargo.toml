@@ -34,6 +34,7 @@ pokemon-service-server-sdk = { package = "pokemon-service-server-schema-sdk", pa
 pokemon-service-common = { path = "../pokemon-service-common/" }
 aws-smithy-http-server-metrics = { path = "../../rust-runtime/aws-smithy-http-server-metrics" }
 aws-smithy-http-server = { path = "../../rust-runtime/aws-smithy-http-server" }
+aws-smithy-http-server-util = { path = "../../rust-runtime/aws-smithy-http-server-util" }
 
 [dev-dependencies]
 assert_cmd = "2.0"
