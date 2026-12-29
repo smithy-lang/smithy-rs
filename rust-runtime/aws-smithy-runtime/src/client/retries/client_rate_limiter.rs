@@ -38,6 +38,8 @@ const SMOOTH: f64 = 0.8;
 const BETA: f64 = 0.7;
 /// Controls how aggressively we scale up after being throttled
 const SCALE_CONSTANT: f64 = 0.4;
+/// Width of the time buckets used to measure the send rate
+const TX_RATE_BUCKET_SECONDS: f64 = 0.5;
 
 /// Rate limiter for adaptive retry.
 #[derive(Clone, Debug)]
@@ -153,12 +155,13 @@ impl ClientRateLimiter {
         let mut it = self.inner.lock().unwrap();
         it.update_tokens_retrieved_per_second(seconds_since_unix_epoch);
 
+        let measured_rate = it.current_send_rate();
         let calculated_rate;
         if is_throttling_error {
             let rate_to_use = if it.enabled {
-                f64::min(it.measured_tx_rate, it.fill_rate)
+                f64::min(measured_rate, it.fill_rate)
             } else {
-                it.measured_tx_rate
+                measured_rate
             };
 
             // The fill_rate is from the token bucket
@@ -172,7 +175,7 @@ impl ClientRateLimiter {
             calculated_rate = it.cubic_success(seconds_since_unix_epoch);
         }
 
-        let new_rate = f64::min(calculated_rate, 2.0 * it.measured_tx_rate);
+        let new_rate = f64::min(calculated_rate, 2.0 * measured_rate);
         it.update_bucket_refill_rate(seconds_since_unix_epoch, new_rate);
     }
 }
@@ -229,6 +232,21 @@ impl Inner {
             self.request_count = 0;
             self.last_tx_rate_bucket = next_time_bucket;
         }
+    }
+
+    /// The send rate that the new fill rate is based on and capped by.
+    ///
+    /// `measured_tx_rate` only takes in a time bucket when the next one starts, so
+    /// right after an idle period it is close to zero even when the current bucket
+    /// already holds a burst. The responses counted earlier in the current bucket
+    /// (not including this one), spread over a whole bucket, are a lower bound on
+    /// the current send rate.
+    fn current_send_rate(&self) -> f64 {
+        let earlier_in_bucket = self.request_count.saturating_sub(1);
+        f64::max(
+            self.measured_tx_rate,
+            earlier_in_bucket as f64 / TX_RATE_BUCKET_SECONDS,
+        )
     }
 
     fn calculate_time_window(&self) -> f64 {
@@ -736,6 +754,38 @@ mod tests {
                 rate_limiter.inner.lock().unwrap().fill_rate
             );
         }
+    }
+
+    // After an idle period, measured_tx_rate stays close to zero until the
+    // current time bucket ends. A throttle early in a burst used to drop the
+    // fill rate to MIN_FILL_RATE (0.5/s) instead of reacting to the burst.
+    #[test]
+    fn test_throttle_early_in_a_burst_after_idle() {
+        const STEP: f64 = 0.0001; // 10,000 requests/s
+        let created = 1_000_000.0;
+        let rate_limiter = ClientRateLimiter::new(created);
+
+        // 11 s idle, then 3,000 successful requests in 0.3 s.
+        let burst_start = created + 11.0;
+        for i in 0..3_000 {
+            rate_limiter.update_rate_limiter(burst_start + i as f64 * STEP, false);
+        }
+        assert!(rate_limiter.inner.lock().unwrap().measured_tx_rate < 1.0);
+
+        rate_limiter.update_rate_limiter(burst_start + 3_000.0 * STEP, true);
+
+        // The first request of the burst closed the previous bucket, so 2,999
+        // successful responses came earlier in the current bucket.
+        assert_relative_eq!(
+            2_999.0 / 0.5 * 0.7,
+            rate_limiter.inner.lock().unwrap().fill_rate
+        );
+
+        // A success later in the same bucket must not cap the fill rate at twice
+        // the stale measured rate.
+        rate_limiter.update_rate_limiter(burst_start + 0.31, false);
+        let fill_rate = rate_limiter.inner.lock().unwrap().fill_rate;
+        assert!(fill_rate > 4_000.0, "fill rate fell to {fill_rate}");
     }
 
     // Regression test for the multi-thread negative capacity bug.

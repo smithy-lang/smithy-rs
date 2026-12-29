@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.17.2"
+version = "1.17.4"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-http",
