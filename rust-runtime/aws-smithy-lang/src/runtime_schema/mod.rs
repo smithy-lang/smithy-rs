@@ -168,7 +168,6 @@
 // contracts live in its docs.
 #![warn(clippy::missing_docs_in_private_items)]
 
-/// [`to_document_v2`].
 mod document;
 /// [`SchemaBuildError`].
 mod error;
