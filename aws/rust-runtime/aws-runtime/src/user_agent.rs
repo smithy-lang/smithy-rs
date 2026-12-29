@@ -238,7 +238,8 @@ impl AwsUserAgent {
                     [appId]
                     *(framework-metadata RWS)
         */
-        let mut ua_value = String::new();
+        // A typical user agent is 100 to 200 bytes. Reserve enough up front to avoid regrowing.
+        let mut ua_value = String::with_capacity(256);
         use std::fmt::Write;
         // unwrap calls should never fail because string formatting will always succeed.
         write!(ua_value, "{} ", &self.sdk_metadata).unwrap();

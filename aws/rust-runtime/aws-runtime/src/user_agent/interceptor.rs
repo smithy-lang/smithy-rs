@@ -30,7 +30,7 @@ macro_rules! add_metrics_unique {
         for feature in $features {
             if let Some(m) = feature.provide_business_metric() {
                 if !$added.contains(&m) {
-                    $added.insert(m.clone());
+                    $added.push(m.clone());
                     $ua.add_business_metric(m);
                 }
             }
@@ -44,7 +44,7 @@ macro_rules! add_metrics_unique_reverse {
         for feature in $features {
             if let Some(m) = feature.provide_business_metric() {
                 if !$added.contains(&m) {
-                    $added.insert(m.clone());
+                    $added.push(m.clone());
                     unique_metrics.push(m);
                 }
             }
@@ -109,17 +109,12 @@ impl UserAgentInterceptor {
     }
 }
 
-fn header_values(
-    ua: &AwsUserAgent,
-) -> Result<(HeaderValue, HeaderValue), UserAgentInterceptorError> {
+fn header_value(ua: &AwsUserAgent) -> Result<HeaderValue, UserAgentInterceptorError> {
     // `AWS_EXECUTION_ENV` isn't validated, so the user agent can contain non-ASCII characters.
     // `HeaderValue::try_from(String)` rejects them since `http` 1.6.0, so convert the bytes.
-    let header_value = |value: String| HeaderValue::from_maybe_shared(bytes::Bytes::from(value));
-    // Pay attention to the extremely subtle difference between ua_header and aws_ua_header below...
-    Ok((
-        header_value(ua.ua_header())?,
-        header_value(ua.aws_ua_header())?,
-    ))
+    Ok(HeaderValue::from_maybe_shared(bytes::Bytes::from(
+        ua.aws_ua_header(),
+    ))?)
 }
 
 #[dyn_dispatch_hint]
@@ -200,7 +195,8 @@ impl Intercept for UserAgentInterceptor {
             .expect("`AwsUserAgent should have been created in `read_before_execution`")
             .clone();
 
-        let mut added_metrics = std::collections::HashSet::new();
+        // A request sets only a handful of features, so a linear scan dedups faster than hashing.
+        let mut added_metrics = Vec::new();
 
         add_metrics_unique!(cfg.load::<SmithySdkFeature>(), &mut ua, &mut added_metrics);
         add_metrics_unique!(cfg.load::<AwsSdkFeature>(), &mut ua, &mut added_metrics);
@@ -220,10 +216,12 @@ impl Intercept for UserAgentInterceptor {
             ua.add_additional_metadata(am);
         }
 
+        // `ua_header` and `aws_ua_header` produce the same value, so render it once and send it in
+        // both headers. Cloning a `HeaderValue` doesn't copy the bytes.
         let headers = context.request_mut().headers_mut();
-        let (user_agent, x_amz_user_agent) = header_values(&ua)?;
-        headers.append(USER_AGENT, user_agent);
-        headers.append(X_AMZ_USER_AGENT, x_amz_user_agent);
+        let value = header_value(&ua)?;
+        headers.append(USER_AGENT, value.clone());
+        headers.append(X_AMZ_USER_AGENT, value);
         Ok(())
     }
 }

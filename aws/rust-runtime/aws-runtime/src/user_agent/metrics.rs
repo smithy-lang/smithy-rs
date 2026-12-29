@@ -355,17 +355,18 @@ fn drop_unfinished_metrics_to_fit(csv: &str, max_len: usize) -> Cow<'_, str> {
 impl fmt::Display for BusinessMetrics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // business-metrics = "m/" metric_id *(comma metric_id)
-        let metrics_values = self
-            .0
-            .iter()
-            .map(|feature_id| {
+        // Metric IDs are one or two characters, so 3 bytes per metric covers the ID and its comma.
+        let mut metrics_values = String::with_capacity(self.0.len() * 3);
+        for (i, feature_id) in self.0.iter().enumerate() {
+            if i > 0 {
+                metrics_values.push(',');
+            }
+            metrics_values.push_str(
                 FEATURE_ID_TO_METRIC_VALUE
                     .get(feature_id)
-                    .expect("{feature_id:?} should be found in `FEATURE_ID_TO_METRIC_VALUE`")
-                    .clone()
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+                    .expect("{feature_id:?} should be found in `FEATURE_ID_TO_METRIC_VALUE`"),
+            );
+        }
 
         let metrics_values = drop_unfinished_metrics_to_fit(
             &metrics_values,
