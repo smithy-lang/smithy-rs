@@ -173,7 +173,10 @@ impl<T, E: StdError + Send + Sync + 'static> Stream for MessageStreamAdapter<T, 
                             .map_err(SdkError::construction_failure)?,
                     };
 
-                    trace!(unsigned_message = ?message, "signing event stream message");
+                    trace!(
+                        payload_len = message.payload().len(),
+                        "signing event stream message"
+                    );
                     let message = self
                         .signer
                         .sign(message)
@@ -182,7 +185,10 @@ impl<T, E: StdError + Send + Sync + 'static> Stream for MessageStreamAdapter<T, 
                     let mut buffer = Vec::with_capacity(message.size_hint());
                     write_message_to(&message, &mut buffer)
                         .map_err(SdkError::construction_failure)?;
-                    trace!(signed_message = ?buffer, "sending signed event stream message");
+                    trace!(
+                        signed_message_len = buffer.len(),
+                        "sending signed event stream message"
+                    );
                     Poll::Ready(Some(Ok(Bytes::from(buffer))))
                 } else if !self.end_signal_sent {
                     self.end_signal_sent = true;
@@ -192,7 +198,10 @@ impl<T, E: StdError + Send + Sync + 'static> Stream for MessageStreamAdapter<T, 
                             let mut buffer = Vec::with_capacity(message.size_hint());
                             write_message_to(&message, &mut buffer)
                                 .map_err(SdkError::construction_failure)?;
-                            trace!(signed_message = ?buffer, "sending signed empty message to terminate the event stream");
+                            trace!(
+                                signed_message_len = buffer.len(),
+                                "sending signed empty message to terminate the event stream"
+                            );
                             Poll::Ready(Some(Ok(Bytes::from(buffer))))
                         }
                         None => Poll::Ready(None),
@@ -221,6 +230,7 @@ mod tests {
     use futures_core::Stream;
     use futures_util::stream::StreamExt;
     use std::error::Error as StdError;
+    use tracing_test::traced_test;
 
     #[derive(Debug, Eq, PartialEq)]
     struct TestMessage(String);
@@ -379,5 +389,29 @@ mod tests {
         check(stream! {
             yield Err(TestServiceError);
         });
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn trace_events_redact_messages() {
+        let payload = "notarealeventpayload";
+        let stream = stream! {
+            yield Ok(TestMessage(payload.into()));
+        };
+        let mut adapter = MessageStreamAdapter::<TestMessage, TestServiceError>::new(
+            Marshaller,
+            ErrorMarshaller,
+            TestSigner,
+            Box::pin(stream),
+        );
+        adapter.next().await.unwrap().unwrap();
+        adapter.next().await.unwrap().unwrap();
+
+        assert!(logs_contain("signing event stream message"));
+        assert!(logs_contain("sending signed empty message"));
+        assert!(!logs_contain(payload));
+        // `TestSigner` puts the encoded message in the payload of the signed one, as SigV4 does
+        let bytes = format!("{:?}", payload.as_bytes());
+        assert!(!logs_contain(&bytes[1..bytes.len() - 1]));
     }
 }

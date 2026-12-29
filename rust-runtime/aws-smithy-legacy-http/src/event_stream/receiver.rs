@@ -232,7 +232,10 @@ impl<T, E> Receiver<T, E> {
             if self.buffer.has_data() {
                 match self.decoder.decode_frame(self.buffer.buffered()) {
                     Ok(DecodedFrame::Complete(message)) => {
-                        trace!(message = ?message, "received complete event stream message");
+                        trace!(
+                            payload_len = message.payload().len(),
+                            "received complete event stream message"
+                        );
                         return Ok(Some(message));
                     }
                     Ok(DecodedFrame::Incomplete) => {}
@@ -252,8 +255,11 @@ impl<T, E> Receiver<T, E> {
             self.buffer_next_chunk().await?;
         }
         if self.buffer.has_data() {
-            trace!(remaining_data = ?self.buffer, "data left over in the event stream response stream");
             let buf = self.buffer.buffered();
+            trace!(
+                remaining_data_len = buf.remaining(),
+                "data left over in the event stream response stream"
+            );
             return Err(SdkError::response_error(
                 ReceiverError {
                     kind: ReceiverErrorKind::UnexpectedEndOfStream,
@@ -358,6 +364,7 @@ mod tests {
     use hyper::body::Body;
     use std::error::Error as StdError;
     use std::io::{Error as IOError, ErrorKind};
+    use tracing_test::traced_test;
 
     fn encode_initial_response() -> Bytes {
         let mut buffer = Vec::new();
@@ -790,5 +797,36 @@ mod tests {
     #[tokio::test]
     async fn receiver_is_send_and_sync() {
         assert_send_and_sync::<Receiver<(), ()>>();
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn trace_events_redact_messages() {
+        let payload = "notarealeventpayload";
+        // The second message ends before its payload does
+        let chunks: Vec<Result<_, IOError>> = vec![
+            Ok(encode_message(payload)),
+            Ok(encode_message(payload).split_to(20)),
+        ];
+        let chunk_stream = futures_util::stream::iter(chunks);
+        let body = SdkBody::from_body_0_4(Body::wrap_stream(chunk_stream));
+        let mut receiver = Receiver::<TestMessage, EventStreamError>::new(Unmarshaller, body);
+        assert_eq!(
+            TestMessage(payload.into()),
+            receiver.recv().await.unwrap().unwrap()
+        );
+        assert!(matches!(
+            receiver.recv().await,
+            Err(SdkError::ResponseError { .. }),
+        ));
+
+        assert!(logs_contain("received complete event stream message"));
+        assert!(logs_contain(
+            "data left over in the event stream response stream"
+        ));
+        let logged_prefix = &payload[..8];
+        assert!(!logs_contain(logged_prefix));
+        let bytes = format!("{:?}", logged_prefix.as_bytes());
+        assert!(!logs_contain(&bytes[1..bytes.len() - 1]));
     }
 }
