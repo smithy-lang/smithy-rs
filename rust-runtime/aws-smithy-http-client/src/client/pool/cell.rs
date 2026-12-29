@@ -51,7 +51,7 @@ use super::maintenance::PartitionMaintenance;
 use super::origin::OriginKey;
 use super::partition::{EligibilityGroup, PartitionId};
 use super::stats::{CellConnectionStats, PartitionConnectionStats};
-use crate::sync::{Arc, Mutex};
+use crate::sync::{fence, weak_count, Arc, Mutex, Ordering};
 #[cfg(test)]
 use aws_smithy_runtime_api::client::connection::ConnectionId;
 use aws_smithy_runtime_api::client::result::ConnectorError;
@@ -81,7 +81,7 @@ impl CellId {
     }
 }
 
-/// Stable state shared by requests for one partition and canonical origin.
+/// State shared by requests for one partition and canonical origin.
 pub(in crate::client::pool) struct OriginCell {
     /// Complete identity used by partition and admission indexes.
     id: CellId,
@@ -511,9 +511,32 @@ impl OriginCell {
         &self.eligibility_group
     }
 
-    #[cfg(test)]
+    /// Returns the origin-wide admission authority of a bounded cell.
     pub(in crate::client::pool) fn admission(&self) -> Option<&Arc<OriginAdmission>> {
         self.admission.as_ref()
+    }
+
+    /// Returns whether only partition bookkeeping can still reach this cell.
+    ///
+    /// Requests, waiters, and establishments retain the cell. Connections and
+    /// their drivers, guards, and close handles retain it non-owningly or retain
+    /// its connection statistics. A cell none of them references holds no
+    /// work. A bounded cell is never reported, because its origin admission
+    /// and peer partitions address it by identity.
+    ///
+    /// The answer holds only while the caller owns the registry's sole
+    /// reference and excludes registry lookups. Partition maintenance can then
+    /// still upgrade its registration, but only to scan an empty cell.
+    pub(in crate::client::pool) fn is_unreferenced(cell: &Arc<Self>) -> bool {
+        if cell.admission.is_some() || Arc::strong_count(cell) != 1 {
+            return false;
+        }
+        // Synchronize with the releases that dropped every other owning
+        // reference, so the references those owners created are visible.
+        fence(Ordering::Acquire);
+        // The partition maintenance registration is the one expected
+        // non-owning reference.
+        weak_count(cell) <= 1 && Arc::strong_count(&cell.connection_stats) == 1
     }
 
     /// Closes H1 records and H2 generations whose idle deadline elapsed.

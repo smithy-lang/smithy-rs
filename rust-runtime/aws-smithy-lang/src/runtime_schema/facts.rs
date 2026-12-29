@@ -64,6 +64,79 @@ pub(super) struct TraitFacts<'m> {
     pub(super) host_label: bool,
 }
 
+/// A trait that `Schema` has a dedicated field for, set by [`TraitFacts::apply`] rather than
+/// kept in a fallback trait map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DedicatedTrait {
+    /// `smithy.api#sensitive`.
+    Sensitive,
+    /// `smithy.api#jsonName`.
+    JsonName,
+    /// `smithy.api#timestampFormat`.
+    TimestampFormat,
+    /// `smithy.api#xmlName`.
+    XmlName,
+    /// `smithy.api#xmlAttribute`.
+    XmlAttribute,
+    /// `smithy.api#xmlFlattened`.
+    XmlFlattened,
+    /// `smithy.api#xmlNamespace`.
+    XmlNamespace,
+    /// `smithy.api#mediaType`.
+    MediaType,
+    /// `smithy.api#httpHeader`.
+    HttpHeader,
+    /// `smithy.api#httpLabel`.
+    HttpLabel,
+    /// `smithy.api#httpPayload`.
+    HttpPayload,
+    /// `smithy.api#httpPrefixHeaders`.
+    HttpPrefixHeaders,
+    /// `smithy.api#httpQuery`.
+    HttpQuery,
+    /// `smithy.api#httpQueryParams`.
+    HttpQueryParams,
+    /// `smithy.api#httpResponseCode`.
+    HttpResponseCode,
+    /// `smithy.api#streaming`.
+    Streaming,
+    /// `smithy.api#eventHeader`.
+    EventHeader,
+    /// `smithy.api#eventPayload`.
+    EventPayload,
+    /// `smithy.api#hostLabel`.
+    HostLabel,
+}
+
+impl DedicatedTrait {
+    /// The dedicated trait with absolute shape ID `fqn`, if it is one. The same IDs as
+    /// `knownTraitSetter` in `SchemaGenerator.kt`.
+    pub(super) fn from_fqn(fqn: &str) -> Option<Self> {
+        Some(match fqn {
+            "smithy.api#sensitive" => Self::Sensitive,
+            "smithy.api#jsonName" => Self::JsonName,
+            "smithy.api#timestampFormat" => Self::TimestampFormat,
+            "smithy.api#xmlName" => Self::XmlName,
+            "smithy.api#xmlAttribute" => Self::XmlAttribute,
+            "smithy.api#xmlFlattened" => Self::XmlFlattened,
+            "smithy.api#xmlNamespace" => Self::XmlNamespace,
+            "smithy.api#mediaType" => Self::MediaType,
+            "smithy.api#httpHeader" => Self::HttpHeader,
+            "smithy.api#httpLabel" => Self::HttpLabel,
+            "smithy.api#httpPayload" => Self::HttpPayload,
+            "smithy.api#httpPrefixHeaders" => Self::HttpPrefixHeaders,
+            "smithy.api#httpQuery" => Self::HttpQuery,
+            "smithy.api#httpQueryParams" => Self::HttpQueryParams,
+            "smithy.api#httpResponseCode" => Self::HttpResponseCode,
+            "smithy.api#streaming" => Self::Streaming,
+            "smithy.api#eventHeader" => Self::EventHeader,
+            "smithy.api#eventPayload" => Self::EventPayload,
+            "smithy.api#hostLabel" => Self::HostLabel,
+            _ => return None,
+        })
+    }
+}
+
 impl<'m> TraitFacts<'m> {
     /// Decodes the schema-relevant traits of `owner`, reporting malformed values.
     pub(super) fn decode(
@@ -73,34 +146,37 @@ impl<'m> TraitFacts<'m> {
     ) -> Self {
         let mut facts = Self::default();
         for applied in traits.iter() {
-            let node = applied.value();
+            let Some(dedicated) = DedicatedTrait::from_fqn(applied.id().as_str()) else {
+                continue;
+            };
             let mut decoder = Decoder {
                 owner,
                 id: applied.id(),
-                node,
+                node: applied.value(),
                 diagnostics: &mut *diagnostics,
             };
-            match applied.id().as_str() {
-                "smithy.api#sensitive" => facts.sensitive = decoder.annotation(),
-                "smithy.api#jsonName" => facts.json_name = decoder.string(),
-                "smithy.api#timestampFormat" => facts.timestamp_format = decoder.timestamp_format(),
-                "smithy.api#xmlName" => facts.xml_name = decoder.string(),
-                "smithy.api#xmlAttribute" => facts.xml_attribute = decoder.annotation(),
-                "smithy.api#xmlFlattened" => facts.xml_flattened = decoder.annotation(),
-                "smithy.api#xmlNamespace" => facts.xml_namespace = decoder.xml_namespace(),
-                "smithy.api#mediaType" => facts.media_type = decoder.string(),
-                "smithy.api#httpHeader" => facts.http_header = decoder.string(),
-                "smithy.api#httpLabel" => facts.http_label = decoder.annotation(),
-                "smithy.api#httpPayload" => facts.http_payload = decoder.annotation(),
-                "smithy.api#httpPrefixHeaders" => facts.http_prefix_headers = decoder.string(),
-                "smithy.api#httpQuery" => facts.http_query = decoder.string(),
-                "smithy.api#httpQueryParams" => facts.http_query_params = decoder.annotation(),
-                "smithy.api#httpResponseCode" => facts.http_response_code = decoder.annotation(),
-                "smithy.api#streaming" => facts.streaming = decoder.annotation(),
-                "smithy.api#eventHeader" => facts.event_header = decoder.annotation(),
-                "smithy.api#eventPayload" => facts.event_payload = decoder.annotation(),
-                "smithy.api#hostLabel" => facts.host_label = decoder.annotation(),
-                _ => {}
+            match dedicated {
+                DedicatedTrait::Sensitive => facts.sensitive = decoder.annotation(),
+                DedicatedTrait::JsonName => facts.json_name = decoder.string(),
+                DedicatedTrait::TimestampFormat => {
+                    facts.timestamp_format = decoder.timestamp_format()
+                }
+                DedicatedTrait::XmlName => facts.xml_name = decoder.string(),
+                DedicatedTrait::XmlAttribute => facts.xml_attribute = decoder.annotation(),
+                DedicatedTrait::XmlFlattened => facts.xml_flattened = decoder.annotation(),
+                DedicatedTrait::XmlNamespace => facts.xml_namespace = decoder.xml_namespace(),
+                DedicatedTrait::MediaType => facts.media_type = decoder.string(),
+                DedicatedTrait::HttpHeader => facts.http_header = decoder.string(),
+                DedicatedTrait::HttpLabel => facts.http_label = decoder.annotation(),
+                DedicatedTrait::HttpPayload => facts.http_payload = decoder.annotation(),
+                DedicatedTrait::HttpPrefixHeaders => facts.http_prefix_headers = decoder.string(),
+                DedicatedTrait::HttpQuery => facts.http_query = decoder.string(),
+                DedicatedTrait::HttpQueryParams => facts.http_query_params = decoder.annotation(),
+                DedicatedTrait::HttpResponseCode => facts.http_response_code = decoder.annotation(),
+                DedicatedTrait::Streaming => facts.streaming = decoder.annotation(),
+                DedicatedTrait::EventHeader => facts.event_header = decoder.annotation(),
+                DedicatedTrait::EventPayload => facts.event_payload = decoder.annotation(),
+                DedicatedTrait::HostLabel => facts.host_label = decoder.annotation(),
             }
         }
         facts

@@ -92,7 +92,6 @@ class ServerProtocolTestGenerator(
                 FailingTest.RequestTest(REST_JSON, "RestJsonEndpointTrait"),
                 FailingTest.RequestTest(REST_JSON, "RestJsonEndpointTraitWithHostLabel"),
                 FailingTest.RequestTest(REST_JSON, "RestJsonOmitsEmptyListQueryValues"),
-                FailingTest.ResponseTest(REST_JSON, "RestJsonNullAndEmptyHeaders"),
                 // Tests involving `@range` on floats.
                 // Pending resolution from the Smithy team, see https://github.com/smithy-lang/smithy-rs/issues/2007.
                 FailingTest.MalformedRequestTest(REST_JSON_VALIDATION, "RestJsonMalformedRangeFloat_case0"),
@@ -210,12 +209,11 @@ class ServerProtocolTestGenerator(
 
         private val LegacyRestXmlHeaderFailures =
             setOf(
-                // Reproduced against fresh mainline: empty bound headers are omitted, and an
-                // empty-prefix header collision appends both values. Keep the upstream
+                // Reproduced against fresh mainline: an empty-prefix header collision appends
+                // both values. Keep the upstream
                 // assertions executing as expected failures, with exact wire parity covered
                 // by RestXmlHeaderCompatibilityTest. See protocol-compat/review-20261020.md.
                 "HttpEmptyPrefixHeadersResponseServer",
-                "NullAndEmptyHeaders",
             )
 
         private fun fixRestJsonMalformedPatternReDOSString(

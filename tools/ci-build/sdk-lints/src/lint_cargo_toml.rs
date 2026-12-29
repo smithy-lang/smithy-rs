@@ -49,6 +49,9 @@ struct Docs {
 struct Metadata {
     #[serde(rename = "all-features")]
     all_features: bool,
+    /// The features a documentation build enables, for a crate that cannot use `all-features`.
+    #[serde(default)]
+    features: Vec<String>,
     targets: Vec<String>,
     #[serde(rename = "rustdoc-args")]
     rustdoc_args: Vec<String>,
@@ -180,10 +183,10 @@ impl Lint for DocsRs {
     }
 
     fn files_to_check(&self) -> Result<Vec<PathBuf>> {
-        Ok(all_cargo_tomls()?
-            // aws-lc-fips cannot build on docs.rs, grant an exception for this crate which does not follow the same cargo.toml w.r.t docs.rs
-            .filter(|path| !path.to_string_lossy().contains("aws-smithy-http-client"))
-            .collect())
+        // Every runtime crate, with no exception. `aws-smithy-http-client` needed one while this
+        // lint asked for `all-features` unconditionally, because it owns `rustls-aws-lc-fips`;
+        // the rule below now expects exactly the shape that crate already has.
+        Ok(all_cargo_tomls()?.collect())
     }
 }
 
@@ -191,14 +194,36 @@ impl Fix for DocsRs {
     fn fix(&self, path: impl AsRef<Path>) -> Result<(Vec<LintError>, String)> {
         let contents = read_to_string(&path)?;
         let updated = fix_docs_rs(&contents)?;
-        let package = match package(path) {
-            Ok(Ok(package)) => package,
-            Ok(Err(errs)) => return Ok((errs, updated)),
+        let manifest = match manifest::<DocsRsMetadata>(&path) {
+            Ok(manifest) => manifest,
             Err(errs) => return Ok((vec![LintError::new(format!("{errs}"))], updated)),
         };
-        let lint_errors = check_docs_rs(&package);
+        let documentable = !has_undocumentable_feature(&manifest);
+        let package = match package_from_manifest(manifest) {
+            Ok(package) => package,
+            Err(errs) => return Ok((errs, updated)),
+        };
+        let lint_errors = check_docs_rs(&package, documentable);
+        if lint_errors.is_empty() {
+            // The section is already right, so leave it alone. A crate that names its features
+            // would otherwise get the default block back, undoing the reason they are named.
+            return Ok((lint_errors, contents));
+        }
         Ok((lint_errors, updated))
     }
+}
+
+/// Whether some feature of this crate must stay out of a documentation build.
+///
+/// A feature reaching the FIPS 140-3 validated build of AWS-LC pulls in `aws-lc-fips-sys`, which is
+/// compiled from source and needs CMake, Go and Perl. `cargo doc` compiles the dependencies of every
+/// feature it enables, so such a crate cannot be documented with `all-features` on a host that has
+/// only a Rust toolchain, and Cargo cannot exclude one feature from `--all-features`.
+fn has_undocumentable_feature<T>(manifest: &Manifest<T>) -> bool {
+    manifest
+        .features
+        .iter()
+        .any(|(name, deps)| name.contains("fips") || deps.iter().any(|dep| dep.contains("fips")))
 }
 
 /// Check Cargo.toml for a valid docs.rs metadata section
@@ -207,14 +232,26 @@ impl Fix for DocsRs {
 /// - it is valid TOML
 /// - it contains a package.metadata.docs.rs section
 /// - All of the standard docs.rs settings are respected
-fn check_docs_rs(package: &Package<DocsRsMetadata>) -> Vec<LintError> {
+///
+/// `documentable` is false for a crate carrying a feature a documentation build must not enable,
+/// which is the one case where `all-features` is wrong rather than required. See
+/// [`has_undocumentable_feature`].
+fn check_docs_rs(package: &Package<DocsRsMetadata>, documentable: bool) -> Vec<LintError> {
     let metadata = match &package.metadata {
         Some(metadata) => metadata,
         None => return vec![LintError::new("missing docs.rs metadata section")],
     };
     let mut errs = vec![];
-    if !metadata.all_features {
-        errs.push(LintError::new("all-features must be set to true"))
+    match (documentable, metadata.all_features) {
+        (true, false) => errs.push(LintError::new("all-features must be set to true")),
+        (false, true) => errs.push(LintError::new(
+            "a crate with a feature a documentation build cannot enable must set \
+             all-features = false and name the features to document",
+        )),
+        (false, false) if metadata.features.is_empty() => errs.push(LintError::new(
+            "all-features is false, so features must name the features to document",
+        )),
+        _ => {}
     }
     if metadata.targets != ["x86_64-unknown-linux-gnu"] {
         errs.push(LintError::new(

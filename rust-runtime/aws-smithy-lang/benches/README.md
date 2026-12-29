@@ -377,6 +377,45 @@ anything is built, against 5.66 MiB for an eager set, and an eager build peaks 2
 what it retains, from the planner's facts. `size_of::<OperationSchema>()` is 96 bytes; it is
 built by value and never allocated. Repeated cycles retain nothing.
 
+#### Trait retention
+
+Fallback trait maps (smithy-rs#5096 L2) for an eager service set, against `89b833344`,
+which kept no fallback traits. Each schema with retained traits has one map: a boxed
+40-byte `LazyLock<TraitMap>` and an exact slice of 72-byte entries, plus each document's
+own allocations. The IDs share the model's interned `Arc<str>`s, so they allocate nothing.
+
+| Model | No fallback traits | `SchemaDefaults` (default) | Defaults + `@documentation` | `All` but `@documentation` | `All` |
+| ----- | -----------------: | -------------------------: | --------------------------: | -------------------------: | ----: |
+| SQS | 128.7 KiB | 150.8 KiB (+17%) | 277.3 KiB | 161.1 KiB | 285.0 KiB (2.2×) |
+| S3 | 970.6 KiB | 1.04 MiB (+10%) | 1.85 MiB | 1.08 MiB | 1.91 MiB (2.0×) |
+| EC2 | 5.66 MiB | 5.81 MiB (+2.7%) | 8.75 MiB | 6.93 MiB | 9.53 MiB (1.7×) |
+
+EC2 allocations grow from 17,540 to 19,221 with the defaults, to 41,466 with `All` but
+`@documentation` (`omit_trait`), and to 60,083 with `All`. `@documentation` accounts for most
+of what `All` adds; in EC2, most of the rest is `aws.protocols#ec2QueryName` on 5,621
+members. A lazy set that builds everything still retains what an eager one does, and
+repeated build/use/drop cycles retain nothing.
+
+Build time, `schema/service`, `schema/service_all_but_documentation`, and
+`schema/service_all_traits` (pinned to one core, as in [Runtime schemas](#runtime-schemas);
+medians):
+
+| Model | No fallback traits | `SchemaDefaults` (default) | `All` but `@documentation` | `All` |
+| ----- | -----------------: | -------------------------: | -------------------------: | ----: |
+| SQS | 116.9 µs | 147.7 µs (+26%) | 185.5 µs | 241.3 µs |
+| S3 | 1.03 ms | 1.29 ms (+25%) | 1.44 ms | 2.10 ms |
+| EC2 | 6.90 ms | 7.70 ms (+12%) | 12.4 ms | 17.46 ms |
+
+The `All` but `@documentation` column was measured in a later run, in which the other two
+L2 columns came within 1% for SQS and S3; EC2 varies more between runs, from 7.7 to 8.4 ms
+for the defaults.
+
+The cost is the maps' allocations, not deciding what to retain: with retention switched off
+in an experiment, the same build measured 108 µs (SQS) and 1.05 ms (S3). SQS's 92 maps add
+about 314 allocations, from two per map plus the strings and `HashMap`s of their documents,
+and the benchmark frees them again in each iteration. Setting dedicated fields on every
+root rather than only on structures and unions costs nothing measurable.
+
 ### Compile time and size
 
 Release `libaws_smithy_lang.rlib`, `cd5ffacab` → now: with `runtime-schema` 8,723,562 →

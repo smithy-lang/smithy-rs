@@ -15,7 +15,9 @@
 //!
 //! See `benches/README.md` for the recorded results.
 
-use aws_smithy_lang::runtime_schema::{Materialization, OperationSchema, RuntimeSchemaSet};
+use aws_smithy_lang::runtime_schema::{
+    Materialization, OperationSchema, RuntimeSchemaSet, TraitRetention,
+};
 use aws_smithy_lang::traversal::Walker;
 use aws_smithy_lang::{Model, ShapeId};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -152,6 +154,49 @@ fn main() {
         row(name, "eager service", Some(eager_schemas), &usage);
         let ids: Vec<ShapeId> = eager.operation_ids().cloned().collect();
         drop(eager);
+
+        // The default `TraitRetention::SchemaDefaults` above, against every trait, against
+        // every trait but `@documentation`, and against the defaults plus `@documentation`,
+        // which is most of the difference.
+        let (set, usage) = measure(|| {
+            RuntimeSchemaSet::builder(&model)
+                .for_service(&service)
+                .trait_retention(TraitRetention::All)
+                .build()
+                .unwrap()
+        });
+        row(name, "eager service, all traits", Some(built(&set)), &usage);
+        drop(set);
+        let documentation = ShapeId::from_static("smithy.api#documentation");
+        let (set, usage) = measure(|| {
+            RuntimeSchemaSet::builder(&model)
+                .for_service(&service)
+                .trait_retention(TraitRetention::All)
+                .omit_trait(&documentation)
+                .build()
+                .unwrap()
+        });
+        row(
+            name,
+            "eager service, all traits but documentation",
+            Some(built(&set)),
+            &usage,
+        );
+        drop(set);
+        let (set, usage) = measure(|| {
+            RuntimeSchemaSet::builder(&model)
+                .for_service(&service)
+                .retain_trait(&documentation)
+                .build()
+                .unwrap()
+        });
+        row(
+            name,
+            "eager service, defaults and documentation",
+            Some(built(&set)),
+            &usage,
+        );
+        drop(set);
 
         let (set, usage) = measure(|| lazy(&model, &service));
         row(
