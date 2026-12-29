@@ -14,7 +14,9 @@ use aws_smithy_schema::{shape_id, Schema, ShapeId, ShapeType};
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::error::metadata::Builder as ErrorMetadataBuilder;
-use aws_smithy_xml::codec::{find_wrapped_depth2_element_slice_by, XmlCodec, XmlCodecSettings};
+use aws_smithy_xml::codec::{
+    find_wrapped_depth2_element_slice_with_optional_prefix, XmlCodec, XmlCodecSettings,
+};
 use aws_smithy_xml::protocol::aws_rest_xml::{
     find_error_element_slice, parse_wrapped_error_metadata,
 };
@@ -227,16 +229,17 @@ fn xml_codec() -> XmlCodec {
 ///   <ResponseMetadata>...</ResponseMetadata>
 /// </OperationNameResponse>
 /// ```
-/// Both wrapper names are operation-specific. Requiring the exact pair keeps
-/// schema-based deserialization aligned with the legacy generated parser and
-/// prevents an unrelated document from being accepted as a successful output.
+/// Both wrapper names are operation-specific. A single `ResponseMetadata`
+/// element may precede the result, as some S3-compatible endpoints send it in
+/// that order. The root and result still have to match the operation.
 fn strip_aws_query_envelope<'a>(xml: &'a str, operation_name: &str) -> Result<&'a str, SerdeError> {
     let response_name = format!("{operation_name}Response");
     let result_name = format!("{operation_name}Result");
-    let slice = find_wrapped_depth2_element_slice_by(
+    let slice = find_wrapped_depth2_element_slice_with_optional_prefix(
         xml.as_bytes(),
         |name| name == response_name,
         |name| name == result_name,
+        Some("ResponseMetadata"),
     )
     .ok_or_else(|| {
         SerdeError::invalid_input(format!(
@@ -495,6 +498,18 @@ mod tests {
     }
 
     #[test]
+    fn strip_envelope_allows_response_metadata_before_result() {
+        let xml = "<GetUserResponse>\
+            <ResponseMetadata><RequestId>r</RequestId></ResponseMetadata>\
+            <GetUserResult><Name>Alice</Name></GetUserResult>\
+            </GetUserResponse>";
+        assert_eq!(
+            strip_aws_query_envelope(xml, "GetUser").unwrap(),
+            "<GetUserResult><Name>Alice</Name></GetUserResult>"
+        );
+    }
+
+    #[test]
     fn strip_envelope_rejects_error_element() {
         let xml = "<ErrorResponse><Error><Code>Boom</Code></Error></ErrorResponse>";
         assert!(strip_aws_query_envelope(xml, "GetUser").is_err());
@@ -514,7 +529,11 @@ mod tests {
             "<ErrorResponse><Error><Code>Boom</Code></Error></ErrorResponse>",
             "<Other><GetUserResult><Name>Alice</Name></GetUserResult></Other>",
             "<GetUserResponse><OtherResult><Name>Alice</Name></OtherResult></GetUserResponse>",
-            "<GetUserResponse><ResponseMetadata/><GetUserResult><Name>Alice</Name></GetUserResult></GetUserResponse>",
+            "<GetUserResponse><Unexpected/><GetUserResult/></GetUserResponse>",
+            "<GetUserResponse><ResponseMetadata/><Unexpected/><GetUserResult/></GetUserResponse>",
+            "<GetUserResponse><ResponseMetadata/><ResponseMetadata/><GetUserResult/></GetUserResponse>",
+            "<GetUserResponse><ResponseMetadata><GetUserResult/></ResponseMetadata></GetUserResponse>",
+            "<GetUserResponse><ResponseMetadata/><OtherResult/></GetUserResponse>",
         ] {
             let response = Response::new(200u16.try_into().unwrap(), SdkBody::from(xml));
             assert!(
