@@ -277,7 +277,7 @@ impl JsonSerializer {
     }
 
     fn write_json_value(&mut self, doc: &Document) -> Result<(), SerdeError> {
-        use crate::escape::escape_string;
+        use crate::escape::write_escaped;
         use crate::serialize::JsonValueWriter;
 
         // Walk the [`aws_smithy_types::Document`] directly.
@@ -310,7 +310,7 @@ impl JsonSerializer {
             }
             Document::String(s) => {
                 self.output.push('"');
-                self.output.push_str(&escape_string(s));
+                write_escaped(s, &mut self.output);
                 self.output.push('"');
             }
             Document::Array(items) => {
@@ -334,7 +334,7 @@ impl JsonSerializer {
                     }
                     first = false;
                     self.output.push('"');
-                    self.output.push_str(&escape_string(key));
+                    write_escaped(key, &mut self.output);
                     self.output.push_str("\":");
                     self.write_json_value(value)?;
                 }
@@ -363,7 +363,7 @@ impl JsonSerializer {
         schema: &Schema<'_>,
         value: &DiscriminatedDocument,
     ) -> Result<(), SerdeError> {
-        use crate::escape::escape_string;
+        use crate::escape::write_escaped;
 
         self.prefix(schema);
         match (value.discriminator(), value.document()) {
@@ -381,12 +381,12 @@ impl JsonSerializer {
                 );
                 self.output.push('{');
                 self.output.push_str("\"__type\":\"");
-                self.output.push_str(&escape_string(id));
+                write_escaped(id, &mut self.output);
                 self.output.push('"');
                 for (key, val) in entries {
                     self.output.push(',');
                     self.output.push('"');
-                    self.output.push_str(&escape_string(key));
+                    write_escaped(key, &mut self.output);
                     self.output.push_str("\":");
                     self.write_json_value(val)?;
                 }
@@ -580,14 +580,14 @@ impl ShapeSerializer for JsonSerializer {
     }
 
     fn write_string(&mut self, schema: &Schema<'_>, value: &str) -> Result<(), SerdeError> {
-        use crate::escape::escape_string;
+        use crate::escape::write_escaped;
         if self.expecting_map_key {
             // Map key: comma before (if not first entry), then "key":
             if self.needs_comma {
                 self.output.push(',');
             }
             self.output.push('"');
-            self.output.push_str(&escape_string(value));
+            write_escaped(value, &mut self.output);
             self.output.push_str("\":");
             // The next write is the value — no comma before it
             self.needs_comma = false;
@@ -595,7 +595,7 @@ impl ShapeSerializer for JsonSerializer {
         } else {
             self.prefix(schema);
             self.output.push('"');
-            self.output.push_str(&escape_string(value));
+            write_escaped(value, &mut self.output);
             self.output.push('"');
         }
         Ok(())

@@ -51,44 +51,79 @@ impl From<EscapeErrorKind> for EscapeError {
     }
 }
 
+#[inline]
+fn needs_escape(byte: u8) -> bool {
+    byte < 0x20 || byte == b'"' || byte == b'\\'
+}
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn push_escaped_byte(byte: u8, out: &mut String) {
+    match byte {
+        b'"' => out.push_str("\\\""),
+        b'\\' => out.push_str("\\\\"),
+        0x08 => out.push_str("\\b"),
+        0x0C => out.push_str("\\f"),
+        b'\n' => out.push_str("\\n"),
+        b'\r' => out.push_str("\\r"),
+        b'\t' => out.push_str("\\t"),
+        0..=0x1F => {
+            let buf = [
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX_LOWER[(byte >> 4) as usize],
+                HEX_LOWER[(byte & 0x0F) as usize],
+            ];
+            // Safe: all 6 bytes are ASCII.
+            out.push_str(std::str::from_utf8(&buf).unwrap());
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Appends `value` to `out` with JSON string escaping, copying unescaped spans
+/// in chunks and avoiding any intermediate `String` allocation.
+pub(crate) fn write_escaped(value: &str, out: &mut String) {
+    let bytes = value.as_bytes();
+    let Some(first) = bytes.iter().position(|&b| needs_escape(b)) else {
+        out.push_str(value);
+        return;
+    };
+    out.reserve(value.len() + 8);
+    out.push_str(&value[..first]);
+    push_escaped_byte(bytes[first], out);
+    let mut last = first + 1;
+    let mut i = last;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if needs_escape(byte) {
+            if last < i {
+                out.push_str(&value[last..i]);
+            }
+            push_escaped_byte(byte, out);
+            last = i + 1;
+        }
+        i += 1;
+    }
+    if last < bytes.len() {
+        out.push_str(&value[last..]);
+    }
+}
+
 /// Escapes a string for embedding in a JSON string value.
 pub(crate) fn escape_string(value: &str) -> Cow<'_, str> {
     let bytes = value.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        match byte {
-            0..=0x1F | b'"' | b'\\' => {
-                return Cow::Owned(escape_string_inner(&bytes[0..index], &bytes[index..]))
-            }
-            _ => {}
-        }
+    if let Some(first) = bytes.iter().position(|&b| needs_escape(b)) {
+        let mut out = String::with_capacity(value.len() + 8);
+        out.push_str(&value[..first]);
+        push_escaped_byte(bytes[first], &mut out);
+        write_escaped(&value[first + 1..], &mut out);
+        return Cow::Owned(out);
     }
     Cow::Borrowed(value)
-}
-
-fn escape_string_inner(start: &[u8], rest: &[u8]) -> String {
-    let mut escaped = Vec::with_capacity(start.len() + rest.len() + 1);
-    escaped.extend(start);
-
-    for byte in rest {
-        match byte {
-            b'"' => escaped.extend(b"\\\""),
-            b'\\' => escaped.extend(b"\\\\"),
-            0x08 => escaped.extend(b"\\b"),
-            0x0C => escaped.extend(b"\\f"),
-            b'\n' => escaped.extend(b"\\n"),
-            b'\r' => escaped.extend(b"\\r"),
-            b'\t' => escaped.extend(b"\\t"),
-            0..=0x1F => escaped.extend(format!("\\u{byte:04x}").bytes()),
-            _ => escaped.push(*byte),
-        }
-    }
-
-    // This is safe because:
-    // - The original input was valid UTF-8 since it came in as a `&str`
-    // - Only single-byte code points were escaped
-    // - The escape sequences are valid UTF-8
-    debug_assert!(std::str::from_utf8(&escaped).is_ok());
-    unsafe { String::from_utf8_unchecked(escaped) }
 }
 
 /// Unescapes a JSON-escaped string.
@@ -335,6 +370,27 @@ mod test {
                 let serde_escaped = &serde_escaped[1..(serde_escaped.len() - 1)];
                 assert_eq!(&escaped, serde_escaped);
             }
+        }
+    }
+
+    #[test]
+    fn write_escaped_matches_escape_string() {
+        let mut all_ctrl = String::new();
+        for b in 0u8..=0x1F {
+            all_ctrl.push(b as char);
+        }
+        let cases = [
+            "",
+            "plain ascii 0123456789",
+            "utf8 café 🍕 €",
+            "a\"b\\c\nd\re\tf\x08g\x0Ch",
+            all_ctrl.as_str(),
+        ];
+        for c in cases {
+            let mut out = String::new();
+            super::write_escaped(c, &mut out);
+            assert_eq!(out, escape_string(c).as_ref());
+            assert_eq!(unescape_string(&out).unwrap().as_ref(), c);
         }
     }
 }

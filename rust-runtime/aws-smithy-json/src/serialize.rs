@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::escape::escape_string;
+use crate::escape::{escape_string, write_escaped};
 use aws_smithy_types::date_time::{DateTimeFormatError, Format};
 use aws_smithy_types::primitive::Encoder;
 use aws_smithy_types::{DateTime, Document, Number};
@@ -58,7 +58,7 @@ impl<'a> JsonValueWriter<'a> {
     /// Writes a string `value`.
     pub fn string(self, value: &str) {
         self.output.push('"');
-        self.output.push_str(&escape_string(value));
+        write_escaped(value, self.output);
         self.output.push('"');
     }
 
@@ -147,7 +147,7 @@ impl<'a> JsonObjectWriter<'a> {
         self.started = true;
 
         self.json.push('"');
-        self.json.push_str(&escape_string(key));
+        write_escaped(key, self.json);
         self.json.push_str("\":");
 
         JsonValueWriter::new(self.json)
