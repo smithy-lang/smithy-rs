@@ -27,4 +27,9 @@ project(":aws:rust-runtime").name = "aws-rust-runtime"
 include(":aws:sdk")
 include(":aws:sdk-adhoc-test")
 include(":aws:codegen-aws-sdk")
+include(":aws:ocs-benchmark")
+// The decorator lives in a subdirectory of the benchmark so that the benchmark is one directory. It needs its own
+// name for the same reason as `aws-rust-runtime` above.
+include(":aws:ocs-benchmark-codegen")
+project(":aws:ocs-benchmark-codegen").projectDir = file("aws/ocs-benchmark/codegen")
 include(":fuzzgen")
