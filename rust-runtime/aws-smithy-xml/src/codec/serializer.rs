@@ -450,7 +450,6 @@ impl XmlSerializer {
     /// return `true`. Otherwise return `false` (caller should emit a child
     /// element instead).
     fn try_write_attribute(&mut self, schema: &Schema<'_>, value: &str) -> bool {
-        use std::fmt::Write;
         if !schema.xml_attribute() {
             return false;
         }
@@ -461,8 +460,11 @@ impl XmlSerializer {
         // in practice. We handle it gracefully by checking.
         if let Some(Frame::StartTagPending { attrs, .. }) = self.frames.last_mut() {
             let name = Self::element_name(schema);
-            let escaped = crate::escape::escape(value);
-            write!(attrs, " {name}=\"{escaped}\"").unwrap();
+            attrs.push(' ');
+            attrs.push_str(name);
+            attrs.push_str("=\"");
+            crate::escape::write_escaped(value, attrs);
+            attrs.push('"');
             return true;
         }
         false
@@ -892,21 +894,33 @@ impl ShapeSerializer for XmlSerializer {
         if self.try_write_attribute(schema, value) {
             return Ok(());
         }
-        use std::fmt::Write;
         self.flush_start_tag();
-        let escaped = crate::escape::escape(value);
         if let Some(map_state) = &mut self.map_state {
             if map_state.expecting_key {
                 let (entry, key) = (&map_state.entry_name, &map_state.key_name);
-                write!(self.output, "<{entry}><{key}").unwrap();
+                self.output.push('<');
+                self.output.push_str(entry);
+                self.output.push_str("><");
+                self.output.push_str(key);
                 write_xmlns_attr(&mut self.output, map_state.key_namespace.as_deref());
-                write!(self.output, ">{escaped}</{key}>").unwrap();
+                self.output.push('>');
+                crate::escape::write_escaped(value, &mut self.output);
+                self.output.push_str("</");
+                self.output.push_str(key);
+                self.output.push('>');
                 map_state.expecting_key = false;
             } else {
                 let (entry, val_name) = (&map_state.entry_name, &map_state.value_name);
-                write!(self.output, "<{val_name}").unwrap();
+                self.output.push('<');
+                self.output.push_str(val_name);
                 write_xmlns_attr(&mut self.output, map_state.value_namespace.as_deref());
-                write!(self.output, ">{escaped}</{val_name}></{entry}>").unwrap();
+                self.output.push('>');
+                crate::escape::write_escaped(value, &mut self.output);
+                self.output.push_str("</");
+                self.output.push_str(val_name);
+                self.output.push_str("></");
+                self.output.push_str(entry);
+                self.output.push('>');
                 map_state.expecting_key = true;
             }
         } else {
@@ -918,7 +932,7 @@ impl ShapeSerializer for XmlSerializer {
             let inherited = self.list_item_namespace.clone();
             self.write_xmlns(schema, inherited.as_deref());
             self.flush_start_tag();
-            self.output.push_str(&escaped);
+            crate::escape::write_escaped(value, &mut self.output);
             self.close_element(name);
         }
         Ok(())
