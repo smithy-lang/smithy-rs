@@ -305,6 +305,9 @@ pub(super) struct RequestMetrics {
     len: usize,
 }
 
+// Every metric's index fits in a `u16` of `RequestMetrics::order`.
+const _: () = assert!(BusinessMetric::VARIANTS.len() <= u16::MAX as usize);
+
 impl RequestMetrics {
     pub(super) fn new() -> Self {
         Self {
@@ -320,7 +323,8 @@ impl RequestMetrics {
         let (word, bit) = (index / 64, 1 << (index % 64));
         if self.added[word] & bit == 0 {
             self.added[word] |= bit;
-            // The const assertion above means every index fits.
+            // `len` is below `order.len()` because each metric is added once, and the cast is
+            // lossless because of the assertion after `RequestMetrics`.
             self.order[self.len] = index as u16;
             self.len += 1;
         }
