@@ -1,4 +1,17 @@
 <!-- Do not manually edit this file. Use the `changelogger` tool. -->
+December 28th, 2026
+===================
+**New this release:**
+- :bug: (client, [aws-sdk-rust#1387](https://github.com/awslabs/aws-sdk-rust/issues/1387), @axm0) Path-style S3 requests now go to the right URL when the endpoint URL has a path without a trailing slash. With `https://example.com/storage/v1/s3` as the endpoint URL, requests for `my-bucket` went to `/storage/v1/s3my-bucket` instead of `/storage/v1/s3/my-bucket`.
+- :bug: (client, [smithy-rs#4874](https://github.com/smithy-lang/smithy-rs/issues/4874), @yychen23) Documenting a generated client crate no longer requires CMake, Go and Perl. A generated crate asked docs.rs for `all-features`, which since the `aws-lc-fips` feature was added enabled the FIPS 140-3 validated AWS-LC module and built it from source; `cargo doc` compiles the dependencies of every feature it enables, and Cargo cannot exclude one feature from `--all-features`. The generated manifest now names the features a documentation build may enable, leaving the FIPS arm out. Enabling `aws-lc-fips` yourself is unchanged, and so is every other build.
+- (client, [smithy-rs#4874](https://github.com/smithy-lang/smithy-rs/issues/4874), @yychen23) `aws-config`, `aws-runtime`, `aws-sigv4`, `aws-smithy-checksums` and `aws-smithy-runtime` now name the features their documentation build enables, leaving out the arm that selects the FIPS 140-3 validated build of AWS-LC, as `aws-smithy-http-client` has done since #4040. Documenting those crates no longer needs CMake, Go and Perl on hosts that lack them, and the documented API is unchanged: it is identical with and without that feature.
+
+**Contributors**
+Thank you for your contributions! ❤
+- @axm0 ([aws-sdk-rust#1387](https://github.com/awslabs/aws-sdk-rust/issues/1387))
+- @yychen23 ([smithy-rs#4874](https://github.com/smithy-lang/smithy-rs/issues/4874))
+
+
 December 22nd, 2026
 ===================
 **Breaking Changes:**
