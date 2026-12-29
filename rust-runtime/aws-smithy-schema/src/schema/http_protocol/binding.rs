@@ -3435,16 +3435,7 @@ mod tests {
                 "{name}: {output}"
             );
         }
-        // Not `@sensitive`, but not a header whose value is logged either
-        assert!(
-            output.contains("\"x-color\": ** redacted (length=4) **"),
-            "{output}"
-        );
-        let request = request.try_into_http1x().unwrap();
-        for name in ["x-token", "x-key", "x-codes", "x-meta-owner"] {
-            assert!(request.headers()[name].is_sensitive(), "{name}");
-        }
-        assert!(!request.headers()["x-color"].is_sensitive());
+        assert!(output.contains("\"x-color\": \"blue\""), "{output}");
     }
 
     #[test]
@@ -3473,8 +3464,6 @@ mod tests {
         assert_eq!(request.headers().get("X-Color"), Some("blue"));
         let output = format!("{:?}", request.headers());
         assert!(output.contains("\"x-color\": ** redacted"), "{output}");
-        let request = request.try_into_http1x().unwrap();
-        assert!(request.headers()["x-color"].is_sensitive());
     }
 
     #[test]

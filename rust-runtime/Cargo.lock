@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.23.2"
+version = "1.23.1"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.4.1"
+version = "1.4.0"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",

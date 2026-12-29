@@ -79,9 +79,6 @@ pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
 /// values describe the request or the SDK that sends it, such as its length, its content type or
 /// its invocation ID. Every other value is written as its length, because a caller or a service
 /// model can put a secret in it.
-///
-/// Keep in sync with the request headers in `LOGGED_HEADERS` in aws-smithy-runtime-api's
-/// `headers.rs`.
 const SIGV4_LOGGED_HEADERS: &[&str] = &[
     "amz-sdk-invocation-id",
     "amz-sdk-request",
