@@ -76,14 +76,16 @@ pub(super) fn is_sensitive_sigv4(name: &str) -> bool {
 }
 
 /// Header names whose values are written when a canonical or signable request is logged. These
-/// values describe the request or the SDK that sends it, such as its length, its content type or
-/// its invocation ID. Every other value is written as its length, because a caller or a service
-/// model can put a secret in it.
+/// values describe the request or the SDK that sends it, such as its length, its content type, its
+/// checksum or its invocation ID. Every other value is written as its length, because a caller or
+/// a service model can put a secret in it.
 const SIGV4_LOGGED_HEADERS: &[&str] = &[
+    "accept",
     "amz-sdk-invocation-id",
     "amz-sdk-request",
     "content-encoding",
     "content-length",
+    "content-md5",
     "content-type",
     "expect",
     "host",
@@ -91,11 +93,18 @@ const SIGV4_LOGGED_HEADERS: &[&str] = &[
     "smithy-protocol",
     "transfer-encoding",
     "user-agent",
+    "x-amz-checksum-crc32",
+    "x-amz-checksum-crc32c",
+    "x-amz-checksum-crc64nvme",
+    "x-amz-checksum-mode",
+    "x-amz-checksum-sha1",
+    "x-amz-checksum-sha256",
     header::X_AMZ_CONTENT_SHA_256,
     header::X_AMZ_DATE,
     "x-amz-decoded-content-length",
     // SigV4a
     "x-amz-region-set",
+    "x-amz-sdk-checksum-algorithm",
     "x-amz-target",
     "x-amz-trailer",
     header::X_AMZ_USER_AGENT,
@@ -1682,16 +1691,31 @@ mod tests {
 
     #[test]
     fn canonical_request_redacted_display_redacts_headers_not_in_logged_list() {
-        let request = http::Request::builder()
+        let logged = [
+            ("accept", "application/cbor"),
+            ("content-md5", "XrY7u+Ae7tCTyyK7j1rNww=="),
+            ("x-amz-checksum-crc32", "DUoRhQ=="),
+            ("x-amz-checksum-crc32c", "yZRlqg=="),
+            ("x-amz-checksum-crc64nvme", "jSnVw/bqjr4="),
+            ("x-amz-checksum-mode", "ENABLED"),
+            ("x-amz-checksum-sha1", "Kq5sNclPz7QV2+lfQIuc6R7oRu0="),
+            (
+                "x-amz-checksum-sha256",
+                "uU0nuZNNPgilLlLX2n2r+sSE7+N6U4DukIj3rOLvzek=",
+            ),
+            ("x-amz-sdk-checksum-algorithm", "CRC32"),
+        ];
+        let mut request = http::Request::builder()
             .uri("https://example.amazonaws.com/")
             .header("Content-Type", "application/json")
             .header("amz-sdk-request", "attempt=1; max=3")
             // Not in a service model and not in `SIGV4_SENSITIVE_HEADERS`
             .header("x-amz-example-api-key", "SECRETUNMODELEDMARKER")
-            .header("x-amz-meta-color", "blue")
-            .body("")
-            .unwrap()
-            .into();
+            .header("x-amz-meta-color", "blue");
+        for (name, value) in logged {
+            request = request.header(name, value);
+        }
+        let request = request.body("").unwrap().into();
         let request = SignableRequest::from(&request);
         let settings = SigningSettings {
             payload_checksum_kind: PayloadChecksumKind::XAmzSha256,
@@ -1711,6 +1735,10 @@ mod tests {
             "x-amz-example-api-key:** redacted (length=21) **",
             "x-amz-meta-color:** redacted (length=4) **",
         ] {
+            assert!(output.lines().any(|l| l == line), "{line}: {output}");
+        }
+        for (name, value) in logged {
+            let line = format!("{name}:{value}");
             assert!(output.lines().any(|l| l == line), "{line}: {output}");
         }
         assert!(
