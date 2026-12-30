@@ -123,6 +123,8 @@ object SchemaSerdeAllowlist {
             // the restXml service `RequiredValueXml` in
             // `codegen-client-test/model/error-correction-nullability-test.smithy`.
             "aws.protocoltests.json",
+            // Use schema serde for the ops/CPU-sec benchmark clients in `aws/ocs-benchmark`.
+            "com.amazonaws.sdk.benchmark",
         )
 
     /**
