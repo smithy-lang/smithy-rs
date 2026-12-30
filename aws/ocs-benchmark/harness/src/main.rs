@@ -33,6 +33,10 @@ use crate::measure::Settings;
 use crate::target::{FixtureServer, Target, SERVER_PROGRAM};
 use crate::telemetry::{BenchRuntime, Flavor, RuntimeOptions};
 
+/// Use jemalloc for all harness allocations.
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 const REGION: &str = "us-east-1";

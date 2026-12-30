@@ -28,6 +28,10 @@ const NO_FIXTURE: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 
 /// Maximum request-head size for benchmark traffic.
 const MAX_HEAD_BYTES: usize = 1 << 20;
 
+/// Use the same allocator as the harness.
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("error: {err}");
