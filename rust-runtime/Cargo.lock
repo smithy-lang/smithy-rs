@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-observability"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aws-smithy-checksums",
  "aws-smithy-runtime-api",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.17.3"
+version = "1.17.4"
 dependencies = [
  "approx",
  "aws-smithy-async",

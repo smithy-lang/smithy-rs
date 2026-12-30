@@ -37,6 +37,18 @@ pub const PRIVATE: ShapeId = ShapeId::from_static("smithy.api#private");
 pub const PAGINATED: ShapeId = ShapeId::from_static("smithy.api#paginated");
 /// `smithy.api#length`
 pub const LENGTH: ShapeId = ShapeId::from_static("smithy.api#length");
+/// `smithy.api#default`
+pub const DEFAULT: ShapeId = ShapeId::from_static("smithy.api#default");
+/// `smithy.api#addedDefault`
+pub const ADDED_DEFAULT: ShapeId = ShapeId::from_static("smithy.api#addedDefault");
+/// `smithy.api#clientOptional`
+pub const CLIENT_OPTIONAL: ShapeId = ShapeId::from_static("smithy.api#clientOptional");
+/// `smithy.api#sparse`
+pub const SPARSE: ShapeId = ShapeId::from_static("smithy.api#sparse");
+/// `smithy.api#enum`, the deprecated trait that makes a `string` shape an enum.
+pub const ENUM: ShapeId = ShapeId::from_static("smithy.api#enum");
+/// `smithy.api#timestampFormat`
+pub const TIMESTAMP_FORMAT: ShapeId = ShapeId::from_static("smithy.api#timestampFormat");
 
 /// Converts between a trait's generic [`Node`] value and a typed Rust value.
 ///

@@ -1,0 +1,488 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "nullable": {
+        "ex#Aggregates$requiredList": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Aggregates$requiredStructure": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Aggregates$requiredUnion": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Aggregates$structure": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#Choice$a": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Choice$b": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Code$ONE": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Code$ZERO": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Color$GREEN": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Color$RED": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Mixin$inherited": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Mixin$inheritedClientOptional": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationInput$defaulted": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationInput$plain": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#OperationInput$required": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationInput$requiredClientOptional": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationInput$zero": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#OperationOutput$defaulted": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationOutput$plain": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#OperationOutput$required": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationOutput$requiredClientOptional": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#OperationOutput$zero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#SparseStringMap$key": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#SparseStringMap$value": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#SparseStrings$member": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#StringMap$key": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#StringMap$value": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Strings$member": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#Traits$addedDefault": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$clientOptional": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#Traits$clientOptionalDefaulted": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$defaulted": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$nullDefault": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#Traits$plain": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#Traits$required": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$requiredAddedDefault": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$requiredClientOptional": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$requiredDefaulted": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#Traits$requiredNullDefault": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#WithMixin$inherited": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#WithMixin$inheritedClientOptional": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#WithMixin$own": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#ZeroValues$bigDecimalZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$bigIntegerZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$blobEmpty": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$booleanFalse": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$booleanTrue": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$byteZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$documentNull": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#ZeroValues$documentObject": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$doubleZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$enumDefault": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$floatHalf": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$floatZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$floatZeroPointZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$intEnumOne": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$intEnumZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$integerNegative": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$integerOne": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$integerZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$listEmpty": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$longZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$mapEmpty": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$plainBoolean": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#ZeroValues$plainInteger": {
+            "CLIENT": true,
+            "CLIENT_CAREFUL": true,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": true
+        },
+        "ex#ZeroValues$requiredIntegerNoDefault": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$shortZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": false,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": false,
+            "SERVER": false
+        },
+        "ex#ZeroValues$stringEmpty": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        },
+        "ex#ZeroValues$timestampZero": {
+            "CLIENT": false,
+            "CLIENT_CAREFUL": false,
+            "CLIENT_ZERO_VALUE_V1": true,
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT": true,
+            "SERVER": false
+        }
+    }
+}

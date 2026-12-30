@@ -252,6 +252,20 @@ impl<'a> ShapeView<'a> {
         self.members().get_index(index)
     }
 
+    /// Returns `true` for a shape whose values are a closed set of strings: an `enum` shape, or a
+    /// `string` shape with the deprecated `smithy.api#enum` trait.
+    ///
+    /// Unlike [`is_enum`](Self::is_enum), which is `true` only for an `enum` shape and pairs with
+    /// [`as_enum`](Self::as_enum), this includes the legacy form. It does not decode the
+    /// `@enum` trait, and it is `false` for an `intEnum`.
+    pub fn is_string_enum(&self) -> bool {
+        match self.shape_type() {
+            ShapeType::Enum => true,
+            ShapeType::String => self.has_trait(&traits::ENUM),
+            _ => false,
+        }
+    }
+
     all_refinements!(shape_refinements);
 }
 

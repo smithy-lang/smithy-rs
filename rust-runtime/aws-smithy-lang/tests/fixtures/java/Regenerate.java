@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.knowledge.BottomUpIndex;
+import software.amazon.smithy.model.knowledge.NullableIndex;
 import software.amazon.smithy.model.knowledge.OperationIndex;
 import software.amazon.smithy.model.knowledge.PaginatedIndex;
 import software.amazon.smithy.model.knowledge.PaginationInfo;
@@ -72,6 +73,11 @@ import software.amazon.smithy.waiters.Waiter;
  * the answer of Java's {@code PaginatedIndex} for every service and operation to
  * {@code expected/paginated/NAME.json}. These fixtures are assembled with full validation and
  * must have no ERROR or DANGER events.
+ *
+ * <p>For every fixture in {@code nullable/} (a {@code .smithy} file), writes whether Java's
+ * {@code NullableIndex} considers each member of every non-prelude shape nullable, in every
+ * {@code CheckMode}, to {@code expected/nullable/NAME.json}. These fixtures are assembled with
+ * full validation and must have no ERROR or DANGER events.
  *
  * <p>For every fixture in {@code waiters/GROUP/} (a {@code .smithy} file), writes to
  * {@code expected/waiters/GROUP/NAME.json} whether Java accepts it (no ERROR event), its ERROR,
@@ -147,6 +153,7 @@ public final class Regenerate {
         regenerateIdl(root);
         regenerateAssembly(root);
         regeneratePaginated(root);
+        regenerateNullable(root);
         regenerateWaiters(root);
         regeneratePrelude(root);
     }
@@ -211,6 +218,36 @@ public final class Regenerate {
                         info.getPageSizeMember().map(member -> member.getId().toString())))
                 .withMember("itemsMemberPath", ids(info.getItemsMemberPath()))
                 .build();
+    }
+
+    private static void regenerateNullable(Path root) throws Exception {
+        Path expected = root.resolve("expected").resolve("nullable");
+        Files.createDirectories(expected);
+        List<Path> fixtures = new ArrayList<>();
+        try (Stream<Path> files = Files.list(root.resolve("nullable"))) {
+            files.filter(p -> p.toString().endsWith(".smithy")).sorted().forEach(fixtures::add);
+        }
+        for (Path fixture : fixtures) {
+            // Full validation: the Rust index matches Java only for valid models. `unwrap`
+            // throws on ERROR and DANGER events.
+            Model model = Model.assembler().addImport(fixture).assemble().unwrap();
+            NullableIndex index = NullableIndex.of(model);
+            Stream<MemberShape> members = model.getMemberShapes().stream()
+                    .filter(member -> !Prelude.isPreludeShape(member.getContainer()));
+            ObjectNode answers = byId(members, member -> {
+                ObjectNode.Builder modes = ObjectNode.builder();
+                for (NullableIndex.CheckMode mode : NullableIndex.CheckMode.values()) {
+                    modes.withMember(mode.name(), index.isMemberNullable(member, mode));
+                }
+                return modes.build();
+            });
+            ObjectNode document = ObjectNode.builder()
+                    .withMember("generator", GENERATOR)
+                    .withMember("nullable", answers)
+                    .build();
+            String stem = fixture.getFileName().toString().replaceFirst("\\.smithy$", "");
+            Files.writeString(expected.resolve(stem + ".json"), Node.prettyPrintJson(document) + "\n");
+        }
     }
 
     private static Node optionalString(Optional<String> value) {

@@ -6,7 +6,10 @@
 //! Agreement with Java Smithy 1.74.1 on checked-in fixtures. See `fixtures/java/README.md`.
 
 use aws_smithy_lang::diagnostic::{DiagnosticCode, Severity};
-use aws_smithy_lang::knowledge::{BottomUpIndex, OperationIndex, PaginatedIndex, TopDownIndex};
+use aws_smithy_lang::knowledge::{
+    BottomUpIndex, NullabilityCheckMode, NullableIndex, OperationIndex, PaginatedIndex,
+    TopDownIndex,
+};
 use aws_smithy_lang::waiters::{
     self, AcceptorState, MatcherKind, PathComparator, PathMatcher, Waitable,
 };
@@ -373,6 +376,80 @@ fn pagination_matches_java() {
     assert!(
         fixtures_checked > 0,
         "no pagination fixtures in {}",
+        dir.display()
+    );
+}
+
+/// Agreement with Java's `NullableIndex`, in every check mode, for every member of every
+/// non-prelude shape of every `nullable/` fixture.
+#[test]
+fn nullability_matches_java() {
+    const MODES: [(&str, NullabilityCheckMode); 5] = [
+        ("CLIENT", NullabilityCheckMode::Client),
+        ("CLIENT_CAREFUL", NullabilityCheckMode::ClientCareful),
+        (
+            "CLIENT_ZERO_VALUE_V1",
+            NullabilityCheckMode::ClientZeroValueV1,
+        ),
+        (
+            "CLIENT_ZERO_VALUE_V1_NO_INPUT",
+            NullabilityCheckMode::ClientZeroValueV1NoInput,
+        ),
+        ("SERVER", NullabilityCheckMode::Server),
+    ];
+
+    let dir = fixtures().join("nullable");
+    let mut fixtures_checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.display();
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        let expected: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures().join(format!("expected/nullable/{stem}.json")))
+                .unwrap_or_else(|e| panic!("{name}: regenerate expected output: {e}")),
+        )
+        .unwrap();
+        let expected = expected["nullable"].as_object().unwrap();
+        let model =
+            Model::from_idl_file(&path).unwrap_or_else(|e| panic!("{name}: {:?}", e.diagnostics()));
+        let index = model.knowledge::<NullableIndex<'_>>();
+
+        let mut checked = BTreeSet::new();
+        for member in model
+            .non_prelude_shapes()
+            .flat_map(|shape| shape.members().iter())
+        {
+            let id = member.id().to_string();
+            let answers = expected
+                .get(&id)
+                .unwrap_or_else(|| panic!("{name}: Java has no answer for {id}"));
+            for (mode_name, mode) in MODES {
+                assert_eq!(
+                    Some(index.is_member_nullable_with_mode(member, mode)),
+                    answers[mode_name].as_bool(),
+                    "{name}: {id} in {mode_name} mode"
+                );
+            }
+            assert_eq!(
+                index.is_member_nullable(member),
+                index.is_member_nullable_with_mode(member, NullabilityCheckMode::Client),
+                "{name}: {id}: the default mode is CLIENT"
+            );
+            checked.insert(id);
+        }
+        let missing: Vec<_> = expected
+            .keys()
+            .filter(|id| !checked.contains(*id))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{name}: members only Java has: {missing:?}"
+        );
+        fixtures_checked += 1;
+    }
+    assert!(
+        fixtures_checked > 0,
+        "no nullability fixtures in {}",
         dir.display()
     );
 }

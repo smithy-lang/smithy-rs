@@ -481,3 +481,37 @@ fn corpus_runtime_schemas() {
         }
     }
 }
+
+/// Every `@default` value in the corpus converts to a document of its member's target.
+#[cfg(feature = "runtime-schema")]
+#[test]
+fn corpus_defaults_convert_to_documents() {
+    use std::collections::BTreeMap;
+
+    let mut converted = BTreeMap::<ShapeType, usize>::new();
+    for path in &corpus() {
+        let model = load(path);
+        for member in model
+            .non_prelude_shapes()
+            .flat_map(|shape| shape.members().iter())
+        {
+            let Some(default) = member.get_trait(&traits::DEFAULT) else {
+                continue;
+            };
+            aws_smithy_lang::runtime_schema::to_document_v2(default, member)
+                .unwrap_or_else(|err| panic!("{}: {}: {err}", path.display(), member.id()));
+            *converted
+                .entry(member.target_shape().shape_type())
+                .or_default() += 1;
+        }
+    }
+    // The corpus has defaults of several kinds, including the ones that need the target.
+    for shape_type in [
+        ShapeType::Boolean,
+        ShapeType::Integer,
+        ShapeType::Long,
+        ShapeType::String,
+    ] {
+        assert!(converted.contains_key(&shape_type), "{converted:?}");
+    }
+}

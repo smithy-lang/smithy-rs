@@ -151,6 +151,18 @@ these cases:
 - An output path with an empty member name is an error here. Java splits paths with
   `Pattern.split`, which drops trailing empty names, so `token.` resolves to `token`.
 
+## Nullability fixtures
+
+`nullable/` contains `.smithy` models for `knowledge::NullableIndex`. Like pagination
+fixtures, they are assembled with full validation, and regenerating fails if Java reports an
+ERROR or DANGER event. `expected/nullable/NAME.json` records, for every member of every shape
+outside the prelude, whether Java's `NullableIndex` considers it nullable in each `CheckMode`.
+
+`tests/java_fixtures.rs` checks that Rust gives the same answer for every member and mode, and
+that both implementations list the same members. Smithy IDL 1.0 models are not covered, because
+this crate does not load them; `ZeroValues` in `nullable.smithy` has the defaults that Java's
+1.0 upgrade adds.
+
 ## Waiter fixtures
 
 `waiters/GROUP/` contains `.smithy` models with `smithy.waiters#waitable` traits. Java

@@ -4,4 +4,8 @@ allowed_external_types = [
     # Re-exported at the crate root as `aws_smithy_schema::OperationSchema`; the checker reports
     # the path where it is defined.
     "aws_smithy_schema::schema::operation_schema::OperationSchema",
+    # Returned by `runtime_schema::to_document_v2`, under the `runtime-schema` feature.
+    # Re-exported at the crate root as `aws_smithy_types::DocumentV2`; the checker reports the
+    # path where it is defined.
+    "aws_smithy_types::document::document_v2::DocumentV2",
 ]
