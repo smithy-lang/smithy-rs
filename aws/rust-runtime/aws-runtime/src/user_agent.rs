@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use aws_smithy_runtime_api::client::connector_metadata::ConnectorMetadata;
 use aws_smithy_types::config_bag::{Storable, StoreReplace};
 use aws_types::app_name::AppName;
 use aws_types::build_metadata::{OsFamily, BUILD_METADATA};
@@ -10,6 +11,7 @@ use aws_types::os_shim_internal::Env;
 use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
+use std::sync::OnceLock;
 
 mod interceptor;
 mod metrics;
@@ -18,7 +20,11 @@ pub mod test_util;
 
 const USER_AGENT_VERSION: &str = "2.1";
 
-use crate::user_agent::metrics::BusinessMetrics;
+/// Enough capacity for a typical user agent, which is 100 to 200 bytes, to render without
+/// reallocating.
+const UA_CAPACITY: usize = 256;
+
+use crate::user_agent::metrics::{write_business_metrics, BusinessMetrics, RequestMetrics};
 pub use interceptor::UserAgentInterceptor;
 pub use metrics::BusinessMetric;
 
@@ -49,6 +55,34 @@ impl AwsUserAgent {
     /// to capture the Rust version & target platform. `ApiMetadata` provides
     /// the version & name of the specific service.
     pub fn new_from_environment(env: Env, api_metadata: ApiMetadata) -> Self {
+        let exec_env_metadata = env
+            .get("AWS_EXECUTION_ENV")
+            .ok()
+            .map(|name| ExecEnvMetadata { name: name.into() });
+        Self::new_with_exec_env(exec_env_metadata, api_metadata)
+    }
+
+    /// Like [`new_from_environment`](Self::new_from_environment) with [`Env::real`], except that
+    /// `AWS_EXECUTION_ENV` is read once per process instead of on every call.
+    ///
+    /// Reading an environment variable takes a process-wide lock and allocates, which is a
+    /// noticeable part of the user agent's per-request cost. The variable describes where the
+    /// process runs, so it isn't expected to change while it runs.
+    pub(crate) fn new_from_process_environment(api_metadata: ApiMetadata) -> Self {
+        static EXEC_ENV: OnceLock<Option<String>> = OnceLock::new();
+        let exec_env_metadata = EXEC_ENV
+            .get_or_init(|| Env::real().get("AWS_EXECUTION_ENV").ok())
+            .as_deref()
+            .map(|name| ExecEnvMetadata {
+                name: Cow::Borrowed(name),
+            });
+        Self::new_with_exec_env(exec_env_metadata, api_metadata)
+    }
+
+    fn new_with_exec_env(
+        exec_env_metadata: Option<ExecEnvMetadata>,
+        api_metadata: ApiMetadata,
+    ) -> Self {
         let build_metadata = &BUILD_METADATA;
         let sdk_metadata = SdkMetadata {
             name: "rust",
@@ -61,10 +95,6 @@ impl AwsUserAgent {
             os_family: &build_metadata.os_family,
             version: None,
         };
-        let exec_env_metadata = env
-            .get("AWS_EXECUTION_ENV")
-            .ok()
-            .map(|name| ExecEnvMetadata { name });
 
         // Retrieve additional metadata at compile-time from the AWS_SDK_RUST_BUILD_UA_METADATA env var
         let build_env_additional_metadata = option_env!("AWS_SDK_RUST_BUILD_UA_METADATA")
@@ -225,6 +255,23 @@ impl AwsUserAgent {
     ///
     /// This header should be set at `x-amz-user-agent`
     pub fn aws_ua_header(&self) -> String {
+        let mut ua_value = String::with_capacity(UA_CAPACITY);
+        self.write_ua(&mut ua_value, None, None);
+        ua_value
+    }
+
+    /// Appends the user agent to `out`.
+    ///
+    /// `request_metrics` and `connector` are the business metrics and HTTP client of a single
+    /// request. They come after this user agent's own metrics and metadata, as if they had been
+    /// added with `add_business_metric` and `add_additional_metadata`, so the interceptor
+    /// doesn't need to clone the user agent to add them.
+    fn write_ua(
+        &self,
+        out: &mut String,
+        request_metrics: Option<&RequestMetrics>,
+        connector: Option<&ConnectorMetadata>,
+    ) {
         /*
         ABNF for the user agent (see the bottom of the file for complete ABNF):
         ua-string = sdk-metadata RWS
@@ -238,36 +285,61 @@ impl AwsUserAgent {
                     [appId]
                     *(framework-metadata RWS)
         */
-        let mut ua_value = String::new();
-        use std::fmt::Write;
-        // unwrap calls should never fail because string formatting will always succeed.
-        write!(ua_value, "{} ", &self.sdk_metadata).unwrap();
-        write!(ua_value, "{} ", &self.ua_metadata).unwrap();
-        write!(ua_value, "{} ", &self.api_metadata).unwrap();
-        write!(ua_value, "{} ", &self.os_metadata).unwrap();
-        write!(ua_value, "{} ", &self.language_metadata).unwrap();
-        if let Some(ref env_meta) = self.exec_env_metadata {
-            write!(ua_value, "{env_meta} ").unwrap();
+        // Every part is pushed onto `out` directly: going through `fmt` would cost more than the
+        // copying does.
+        self.sdk_metadata.write_to(out);
+        out.push(' ');
+        self.ua_metadata.write_to(out);
+        out.push(' ');
+        self.api_metadata.write_to(out);
+        out.push(' ');
+        self.os_metadata.write_to(out);
+        out.push(' ');
+        self.language_metadata.write_to(out);
+        out.push(' ');
+        if let Some(env_meta) = &self.exec_env_metadata {
+            env_meta.write_to(out);
+            out.push(' ');
         }
-        if !self.business_metrics.is_empty() {
-            write!(ua_value, "{} ", &self.business_metrics).unwrap()
+        let len = out.len();
+        write_business_metrics(&self.business_metrics, request_metrics, out);
+        if out.len() > len {
+            out.push(' ');
         }
         for framework in &self.framework_metadata {
-            write!(ua_value, "{framework} ").unwrap();
+            // framework-metadata = "lib/" name ["/" version]
+            out.push_str("lib/");
+            out.push_str(framework.name());
+            if let Some(version) = framework.version() {
+                out.push('/');
+                out.push_str(version);
+            }
+            out.push(' ');
         }
         for additional_metadata in &self.additional_metadata {
-            write!(ua_value, "{additional_metadata} ").unwrap();
+            additional_metadata.write_to(out);
+            out.push(' ');
+        }
+        if let Some(connector) = connector {
+            // Rendered as `AdditionalMetadata` holding the connector metadata's `Display` output.
+            out.push_str("md/http#");
+            out.push_str(&connector.name());
+            if let Some(version) = connector.version() {
+                out.push('-');
+                out.push_str(&version);
+            }
+            out.push(' ');
         }
         if let Some(app_name) = &self.app_name {
-            write!(ua_value, "app/{app_name}").unwrap();
+            out.push_str("app/");
+            out.push_str(app_name.as_ref());
         }
         if let Some(additional_metadata) = &self.build_env_additional_metadata {
-            write!(ua_value, "{additional_metadata}").unwrap();
+            additional_metadata.write_to(out);
         }
-        if ua_value.ends_with(' ') {
-            ua_value.truncate(ua_value.len() - 1);
+        if out.ends_with(' ') {
+            out.pop();
         }
-        ua_value
     }
 
     /// Generate an old-style User-Agent header
@@ -288,9 +360,12 @@ struct SdkMetadata {
     version: &'static str,
 }
 
-impl fmt::Display for SdkMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "aws-sdk-{}/{}", self.name, self.version)
+impl SdkMetadata {
+    fn write_to(&self, out: &mut String) {
+        out.push_str("aws-sdk-");
+        out.push_str(self.name);
+        out.push('/');
+        out.push_str(self.version);
     }
 }
 
@@ -299,9 +374,10 @@ struct UaMetadata {
     version: &'static str,
 }
 
-impl fmt::Display for UaMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ua/{}", self.version)
+impl UaMetadata {
+    fn write_to(&self, out: &mut String) {
+        out.push_str("ua/");
+        out.push_str(self.version);
     }
 }
 
@@ -319,6 +395,13 @@ impl ApiMetadata {
             service_id: Cow::Borrowed(service_id),
             version,
         }
+    }
+
+    fn write_to(&self, out: &mut String) {
+        out.push_str("api/");
+        out.push_str(&self.service_id);
+        out.push('/');
+        out.push_str(self.version);
     }
 }
 
@@ -356,7 +439,7 @@ impl fmt::Display for InvalidMetadataValue {
     }
 }
 
-fn validate_metadata(value: Cow<'static, str>) -> Result<Cow<'static, str>, InvalidMetadataValue> {
+fn is_valid_metadata(value: &str) -> bool {
     fn valid_character(c: char) -> bool {
         match c {
             _ if c.is_ascii_alphanumeric() => true,
@@ -365,10 +448,28 @@ fn validate_metadata(value: Cow<'static, str>) -> Result<Cow<'static, str>, Inva
             _ => false,
         }
     }
-    if !value.chars().all(valid_character) {
+    value.chars().all(valid_character)
+}
+
+fn validate_metadata(value: Cow<'static, str>) -> Result<Cow<'static, str>, InvalidMetadataValue> {
+    if !is_valid_metadata(&value) {
         return Err(InvalidMetadataValue);
     }
     Ok(value)
+}
+
+/// Checks that `connector`, rendered as additional metadata, is valid metadata.
+fn validate_connector_metadata(connector: &ConnectorMetadata) -> Result<(), InvalidMetadataValue> {
+    // It renders as `http#name[-version]`, and `#` and `-` are valid.
+    let valid = is_valid_metadata(&connector.name())
+        && connector
+            .version()
+            .is_none_or(|version| is_valid_metadata(&version));
+    if valid {
+        Ok(())
+    } else {
+        Err(InvalidMetadataValue)
+    }
 }
 
 #[doc(hidden)]
@@ -391,6 +492,12 @@ impl AdditionalMetadata {
         Ok(Self {
             value: validate_metadata(value.into())?,
         })
+    }
+
+    fn write_to(&self, out: &mut String) {
+        // additional-metadata = "md/" ua-pair
+        out.push_str("md/");
+        out.push_str(&self.value);
     }
 }
 
@@ -524,8 +631,8 @@ struct OsMetadata {
     version: Option<String>,
 }
 
-impl fmt::Display for OsMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl OsMetadata {
+    fn write_to(&self, out: &mut String) {
         let os_family = match self.os_family {
             OsFamily::Windows => "windows",
             OsFamily::Linux => "linux",
@@ -534,11 +641,12 @@ impl fmt::Display for OsMetadata {
             OsFamily::Ios => "ios",
             OsFamily::Other => "other",
         };
-        write!(f, "os/{os_family}")?;
-        if let Some(ref version) = self.version {
-            write!(f, "/{version}")?;
+        out.push_str("os/");
+        out.push_str(os_family);
+        if let Some(version) = &self.version {
+            out.push('/');
+            out.push_str(version);
         }
-        Ok(())
     }
 }
 
@@ -548,20 +656,28 @@ struct LanguageMetadata {
     version: &'static str,
     extras: AdditionalMetadataList,
 }
-impl fmt::Display for LanguageMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl LanguageMetadata {
+    fn write_to(&self, out: &mut String) {
         // language-metadata = "lang/" language "/" version *(RWS additional-metadata)
-        write!(f, "lang/{}/{}{}", self.lang, self.version, self.extras)
+        out.push_str("lang/");
+        out.push_str(self.lang);
+        out.push('/');
+        out.push_str(self.version);
+        for metadata in &self.extras.0 {
+            out.push(' ');
+            metadata.write_to(out);
+        }
     }
 }
 
 #[derive(Clone, Debug)]
 struct ExecEnvMetadata {
-    name: String,
+    name: Cow<'static, str>,
 }
-impl fmt::Display for ExecEnvMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "exec-env/{}", &self.name)
+impl ExecEnvMetadata {
+    fn write_to(&self, out: &mut String) {
+        out.push_str("exec-env/");
+        out.push_str(&self.name);
     }
 }
 
@@ -597,6 +713,14 @@ mod test {
             ua.ua_header(),
             "aws-sdk-rust/0.1 ua/0.1 api/dynamodb/123 os/macos/1.15 lang/rust/1.50.0"
         );
+    }
+
+    #[test]
+    fn process_environment_matches_real_environment() {
+        let api_metadata = ApiMetadata::new("dynamodb", "123");
+        let expected = AwsUserAgent::new_from_environment(Env::real(), api_metadata.clone());
+        let ua = AwsUserAgent::new_from_process_environment(api_metadata);
+        assert_eq!(expected.aws_ua_header(), ua.aws_ua_header());
     }
 
     #[test]

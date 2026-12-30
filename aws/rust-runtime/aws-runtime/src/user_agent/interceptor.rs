@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::borrow::Cow;
 use std::fmt;
 
 use http_1x::header::{HeaderName, HeaderValue, InvalidHeaderValue, USER_AGENT};
@@ -19,40 +18,23 @@ use aws_smithy_runtime_api::client::interceptors::{dyn_dispatch_hint, Intercept}
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_types::app_name::AppName;
-use aws_types::os_shim_internal::Env;
 
 use crate::sdk_feature::AwsSdkFeature;
-use crate::user_agent::metrics::ProvideBusinessMetric;
-use crate::user_agent::{AdditionalMetadata, ApiMetadata, AwsUserAgent, InvalidMetadataValue};
+use crate::user_agent::metrics::{ProvideBusinessMetric, RequestMetrics};
+use crate::user_agent::{
+    validate_connector_metadata, ApiMetadata, AwsUserAgent, InvalidMetadataValue, UA_CAPACITY,
+};
 
-macro_rules! add_metrics_unique {
-    ($features:expr, $ua:expr, $added:expr) => {
-        for feature in $features {
-            if let Some(m) = feature.provide_business_metric() {
-                if !$added.contains(&m) {
-                    $added.insert(m.clone());
-                    $ua.add_business_metric(m);
-                }
-            }
+/// Adds the business metrics of `features` to `metrics`.
+fn add_metrics<'a, F: ProvideBusinessMetric + 'a>(
+    metrics: &mut RequestMetrics,
+    features: impl Iterator<Item = &'a F>,
+) {
+    for feature in features {
+        if let Some(metric) = feature.provide_business_metric() {
+            metrics.add(&metric);
         }
-    };
-}
-
-macro_rules! add_metrics_unique_reverse {
-    ($features:expr, $ua:expr, $added:expr) => {
-        let mut unique_metrics = Vec::new();
-        for feature in $features {
-            if let Some(m) = feature.provide_business_metric() {
-                if !$added.contains(&m) {
-                    $added.insert(m.clone());
-                    unique_metrics.push(m);
-                }
-            }
-        }
-        for m in unique_metrics.into_iter().rev() {
-            $ua.add_business_metric(m);
-        }
-    };
+    }
 }
 
 #[allow(clippy::declare_interior_mutable_const)] // we will never mutate this
@@ -109,19 +91,6 @@ impl UserAgentInterceptor {
     }
 }
 
-fn header_values(
-    ua: &AwsUserAgent,
-) -> Result<(HeaderValue, HeaderValue), UserAgentInterceptorError> {
-    // `AWS_EXECUTION_ENV` isn't validated, so the user agent can contain non-ASCII characters.
-    // `HeaderValue::try_from(String)` rejects them since `http` 1.6.0, so convert the bytes.
-    let header_value = |value: String| HeaderValue::from_maybe_shared(bytes::Bytes::from(value));
-    // Pay attention to the extremely subtle difference between ua_header and aws_ua_header below...
-    Ok((
-        header_value(ua.ua_header())?,
-        header_value(ua.aws_ua_header())?,
-    ))
-}
-
 #[dyn_dispatch_hint]
 impl Intercept for UserAgentInterceptor {
     fn name(&self) -> &'static str {
@@ -144,7 +113,7 @@ impl Intercept for UserAgentInterceptor {
         let api_metadata = cfg
             .load::<ApiMetadata>()
             .ok_or(UserAgentInterceptorError::MissingApiMetadata)?;
-        let mut ua = AwsUserAgent::new_from_environment(Env::real(), api_metadata.clone());
+        let mut ua = AwsUserAgent::new_from_process_environment(api_metadata.clone());
 
         let maybe_app_name = cfg.load::<AppName>();
         if let Some(app_name) = maybe_app_name {
@@ -166,8 +135,7 @@ impl Intercept for UserAgentInterceptor {
         let mut seen = std::collections::HashSet::new();
         let mut kept = 0usize;
         for md in appended.into_iter().rev() {
-            let key = (md.name().to_owned(), md.version().map(|v| v.to_owned()));
-            if !seen.insert(key) {
+            if !seen.insert((md.name(), md.version())) {
                 // Duplicate (name, version) -- skip.
                 continue;
             }
@@ -195,35 +163,37 @@ impl Intercept for UserAgentInterceptor {
         runtime_components: &RuntimeComponents,
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
-        let mut ua = cfg
+        let ua = cfg
             .load::<AwsUserAgent>()
-            .expect("`AwsUserAgent should have been created in `read_before_execution`")
-            .clone();
+            .expect("`AwsUserAgent should have been created in `read_before_execution`");
 
-        let mut added_metrics = std::collections::HashSet::new();
-
-        add_metrics_unique!(cfg.load::<SmithySdkFeature>(), &mut ua, &mut added_metrics);
-        add_metrics_unique!(cfg.load::<AwsSdkFeature>(), &mut ua, &mut added_metrics);
+        let mut metrics = RequestMetrics::new();
+        add_metrics(&mut metrics, cfg.load::<SmithySdkFeature>());
+        add_metrics(&mut metrics, cfg.load::<AwsSdkFeature>());
         // The order we emit credential features matters.
         // Reverse to preserve emission order since StoreAppend pops backwards.
-        add_metrics_unique_reverse!(
-            cfg.load::<AwsCredentialFeature>(),
-            &mut ua,
-            &mut added_metrics
-        );
+        let start = metrics.len();
+        add_metrics(&mut metrics, cfg.load::<AwsCredentialFeature>());
+        metrics.reverse_from(start);
 
-        let maybe_connector_metadata = runtime_components
+        let connector_metadata = runtime_components
             .http_client()
             .and_then(|c| c.connector_metadata());
-        if let Some(connector_metadata) = maybe_connector_metadata {
-            let am = AdditionalMetadata::new(Cow::Owned(connector_metadata.to_string()))?;
-            ua.add_additional_metadata(am);
+        if let Some(connector_metadata) = &connector_metadata {
+            validate_connector_metadata(connector_metadata)?;
         }
 
+        // `ua_header` and `aws_ua_header` produce the same value, so render it once and send it in
+        // both headers. Cloning a `HeaderValue` doesn't copy the bytes.
+        let mut value = String::with_capacity(UA_CAPACITY);
+        ua.write_ua(&mut value, Some(&metrics), connector_metadata.as_ref());
+        // `AWS_EXECUTION_ENV` isn't validated, so the user agent can contain non-ASCII characters.
+        // `HeaderValue::try_from(String)` rejects them since `http` 1.6.0, so convert the bytes.
+        let value = HeaderValue::from_maybe_shared(bytes::Bytes::from(value))
+            .map_err(UserAgentInterceptorError::from)?;
         let headers = context.request_mut().headers_mut();
-        let (user_agent, x_amz_user_agent) = header_values(&ua)?;
-        headers.append(USER_AGENT, user_agent);
-        headers.append(X_AMZ_USER_AGENT, x_amz_user_agent);
+        headers.append(USER_AGENT, value.clone());
+        headers.append(X_AMZ_USER_AGENT, value);
         Ok(())
     }
 }
@@ -237,6 +207,7 @@ mod tests {
     use aws_smithy_runtime_api::client::runtime_components::RuntimeComponentsBuilder;
     use aws_smithy_types::config_bag::{ConfigBag, Layer};
     use aws_smithy_types::error::display::DisplayErrorContext;
+    use aws_types::os_shim_internal::Env;
 
     fn expect_header<'a>(context: &'a InterceptorContext, header_name: &str) -> &'a str {
         context
