@@ -6,13 +6,8 @@
 use crate::sdk_feature::AwsSdkFeature;
 use aws_credential_types::credential_feature::AwsCredentialFeature;
 use aws_smithy_runtime::client::sdk_feature::SmithySdkFeature;
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::fmt;
-use std::sync::LazyLock;
 
 const MAX_COMMA_SEPARATED_METRICS_VALUES_LENGTH: usize = 1024;
-#[allow(dead_code)]
 const MAX_METRICS_ID_NUMBER: usize = 350;
 
 macro_rules! iterable_enum {
@@ -27,84 +22,16 @@ macro_rules! iterable_enum {
 
         #[allow(dead_code)]
         impl $enum_name {
+            const VARIANTS: &'static [$enum_name] = &[
+                $( $enum_name::$variant ),*
+            ];
+
             pub(crate) fn iter() -> impl Iterator<Item = &'static $enum_name> {
-                const VARIANTS: &[$enum_name] = &[
-                    $( $enum_name::$variant ),*
-                ];
-                VARIANTS.iter()
+                Self::VARIANTS.iter()
             }
         }
     };
 }
-
-struct Base64Iterator {
-    current: Vec<usize>,
-    base64_chars: Vec<char>,
-}
-
-impl Base64Iterator {
-    #[allow(dead_code)]
-    fn new() -> Self {
-        Base64Iterator {
-            current: vec![0], // Start with the first character
-            base64_chars: (b'A'..=b'Z') // 'A'-'Z'
-                .chain(b'a'..=b'z') // 'a'-'z'
-                .chain(b'0'..=b'9') // '0'-'9'
-                .chain([b'+', b'-']) // '+' and '-'
-                .map(|c| c as char)
-                .collect(),
-        }
-    }
-
-    fn increment(&mut self) {
-        let mut i = 0;
-        while i < self.current.len() {
-            self.current[i] += 1;
-            if self.current[i] < self.base64_chars.len() {
-                // The value at current position hasn't reached 64
-                return;
-            }
-            self.current[i] = 0;
-            i += 1;
-        }
-        self.current.push(0); // Add new digit if all positions overflowed
-    }
-}
-
-impl Iterator for Base64Iterator {
-    type Item = String;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.current.is_empty() {
-            return None; // No more items
-        }
-
-        // Convert the current indices to characters
-        let result: String = self
-            .current
-            .iter()
-            .rev()
-            .map(|&idx| self.base64_chars[idx])
-            .collect();
-
-        // Increment to the next value
-        self.increment();
-        Some(result)
-    }
-}
-
-pub(super) static FEATURE_ID_TO_METRIC_VALUE: LazyLock<HashMap<BusinessMetric, Cow<'static, str>>> =
-    LazyLock::new(|| {
-        let mut m = HashMap::new();
-        for (metric, value) in BusinessMetric::iter()
-            .cloned()
-            .zip(Base64Iterator::new())
-            .take(MAX_METRICS_ID_NUMBER)
-        {
-            m.insert(metric, Cow::Owned(value));
-        }
-        m
-    });
 
 iterable_enum!(
     "Enumerates human readable identifiers for the features tracked by metrics",
@@ -208,6 +135,32 @@ iterable_enum!(
     S3TransferCrtAuto,
     S3RegionRedirect
 );
+
+// Metric IDs have at most two digits, which covers this many metrics.
+const _: () = assert!(BusinessMetric::VARIANTS.len() <= MAX_METRICS_ID_NUMBER);
+
+/// The digits of business metric IDs, in order.
+const METRIC_ID_DIGITS: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-";
+
+impl BusinessMetric {
+    /// The position of this metric in the enum, which determines its ID.
+    fn index(&self) -> usize {
+        self.clone() as usize
+    }
+}
+
+/// Appends the ID of the metric at `index` to `out`.
+///
+/// IDs count in base 64 with the digits of [`METRIC_ID_DIGITS`]: the first 64 metrics have the
+/// one-digit IDs `A` to `-`, and the next ones the two-digit IDs `AA`, `AB`, and so on.
+fn push_metric_id(index: usize, out: &mut String) {
+    let digits = METRIC_ID_DIGITS.len();
+    if index >= digits {
+        out.push(char::from(METRIC_ID_DIGITS[index / digits - 1]));
+    }
+    out.push(char::from(METRIC_ID_DIGITS[index % digits]));
+}
 
 pub(crate) trait ProvideBusinessMetric {
     fn provide_business_metric(&self) -> Option<BusinessMetric>;
@@ -339,54 +292,130 @@ impl BusinessMetrics {
     }
 }
 
-fn drop_unfinished_metrics_to_fit(csv: &str, max_len: usize) -> Cow<'_, str> {
+/// The business metrics that a single request adds to its user agent.
+///
+/// They are deduplicated and kept in the order they were added. This lives on the stack, so
+/// collecting them doesn't allocate.
+pub(super) struct RequestMetrics {
+    /// One bit per metric, set once the metric is added.
+    added: [u64; BusinessMetric::VARIANTS.len().div_ceil(64)],
+    /// The indices of the added metrics, in order. Each metric is added at most once, so this
+    /// can hold all of them.
+    order: [u16; BusinessMetric::VARIANTS.len()],
+    len: usize,
+}
+
+// Every metric's index fits in a `u16` of `RequestMetrics::order`.
+const _: () = assert!(BusinessMetric::VARIANTS.len() <= u16::MAX as usize);
+
+impl RequestMetrics {
+    pub(super) fn new() -> Self {
+        Self {
+            added: [0; BusinessMetric::VARIANTS.len().div_ceil(64)],
+            order: [0; BusinessMetric::VARIANTS.len()],
+            len: 0,
+        }
+    }
+
+    /// Adds `metric`, unless it was already added.
+    pub(super) fn add(&mut self, metric: &BusinessMetric) {
+        let index = metric.index();
+        let (word, bit) = (index / 64, 1 << (index % 64));
+        if self.added[word] & bit == 0 {
+            self.added[word] |= bit;
+            // `len` is below `order.len()` because each metric is added once, and the cast is
+            // lossless because of the assertion after `RequestMetrics`.
+            self.order[self.len] = index as u16;
+            self.len += 1;
+        }
+    }
+
+    /// The number of metrics added so far.
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Reverses the order of the metrics added after the first `start`.
+    pub(super) fn reverse_from(&mut self, start: usize) {
+        self.order[start..self.len].reverse();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.order[..self.len]
+            .iter()
+            .map(|&index| usize::from(index))
+    }
+}
+
+/// Appends the `m/` section of the user agent to `out`: the metrics in `metrics`, then those in
+/// `request_metrics`. Does nothing when both are empty.
+pub(super) fn write_business_metrics(
+    metrics: &BusinessMetrics,
+    request_metrics: Option<&RequestMetrics>,
+    out: &mut String,
+) {
+    if metrics.is_empty() && request_metrics.is_none_or(RequestMetrics::is_empty) {
+        return;
+    }
+    // business-metrics = "m/" metric_id *(comma metric_id)
+    out.push_str("m/");
+    let start = out.len();
+    let indices = metrics.0.iter().map(BusinessMetric::index);
+    let indices = indices.chain(
+        request_metrics
+            .into_iter()
+            .flat_map(RequestMetrics::indices),
+    );
+    for (i, index) in indices.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_metric_id(index, out);
+    }
+    let kept =
+        drop_unfinished_metrics_to_fit(&out[start..], MAX_COMMA_SEPARATED_METRICS_VALUES_LENGTH)
+            .len();
+    out.truncate(start + kept);
+}
+
+fn drop_unfinished_metrics_to_fit(csv: &str, max_len: usize) -> &str {
     if csv.len() <= max_len {
-        Cow::Borrowed(csv)
+        csv
     } else {
         let truncated = &csv[..max_len];
-        if let Some(pos) = truncated.rfind(',') {
-            Cow::Owned(truncated[..pos].to_owned())
-        } else {
-            Cow::Owned(truncated.to_owned())
+        match truncated.rfind(',') {
+            Some(pos) => &truncated[..pos],
+            None => truncated,
         }
     }
 }
 
-impl fmt::Display for BusinessMetrics {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // business-metrics = "m/" metric_id *(comma metric_id)
-        let metrics_values = self
-            .0
-            .iter()
-            .map(|feature_id| {
-                FEATURE_ID_TO_METRIC_VALUE
-                    .get(feature_id)
-                    .expect("{feature_id:?} should be found in `FEATURE_ID_TO_METRIC_VALUE`")
-                    .clone()
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-
-        let metrics_values = drop_unfinished_metrics_to_fit(
-            &metrics_values,
-            MAX_COMMA_SEPARATED_METRICS_VALUES_LENGTH,
-        );
-
-        write!(f, "m/{metrics_values}")
-    }
-}
 #[cfg(test)]
 mod tests {
     use crate::sdk_feature::AwsSdkFeature;
     use crate::user_agent::metrics::ProvideBusinessMetric;
     use crate::user_agent::metrics::{
-        drop_unfinished_metrics_to_fit, Base64Iterator, FEATURE_ID_TO_METRIC_VALUE,
-        MAX_METRICS_ID_NUMBER,
+        drop_unfinished_metrics_to_fit, push_metric_id, write_business_metrics, BusinessMetrics,
+        RequestMetrics, MAX_METRICS_ID_NUMBER,
     };
     use crate::user_agent::BusinessMetric;
     use convert_case::{Boundary, Case, Casing};
     use std::collections::HashMap;
     use std::fmt::{Display, Formatter};
+
+    fn id_of_index(index: usize) -> String {
+        let mut id = String::new();
+        push_metric_id(index, &mut id);
+        id
+    }
+
+    fn id(metric: &BusinessMetric) -> String {
+        id_of_index(metric.index())
+    }
 
     impl Display for BusinessMetric {
         fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -405,12 +434,13 @@ mod tests {
         const EXPECTED: &str = include_str!("test_data/feature_id_to_metric_value.json");
 
         let expected: HashMap<&str, &str> = serde_json::from_str(EXPECTED).unwrap();
-        assert_eq!(expected.len(), FEATURE_ID_TO_METRIC_VALUE.len());
+        assert_eq!(expected.len(), BusinessMetric::iter().count());
 
-        for (feature_id, metric_value) in &*FEATURE_ID_TO_METRIC_VALUE {
+        for feature_id in BusinessMetric::iter() {
+            let metric_value = id(feature_id);
             let expected = expected.get(format!("{feature_id}").as_str());
             assert_eq!(
-                expected.unwrap_or_else(|| panic!("Expected {feature_id} to have value `{metric_value}` but it was `{expected:?}` instead.")),
+                *expected.unwrap_or_else(|| panic!("Expected {feature_id} to have value `{metric_value}` but it was `{expected:?}` instead.")),
                 metric_value,
             );
         }
@@ -428,14 +458,14 @@ mod tests {
             (AwsSdkFeature::S3FilePath, "Ab"),
         ] {
             let metric = feature.provide_business_metric().unwrap();
-            assert_eq!(id, FEATURE_ID_TO_METRIC_VALUE[&metric].as_ref());
+            assert_eq!(id, self::id(&metric));
         }
     }
 
     #[test]
     fn test_base64_iter() {
         // 350 is the max number of metric IDs we support for now
-        let ids: Vec<String> = Base64Iterator::new().take(MAX_METRICS_ID_NUMBER).collect();
+        let ids: Vec<String> = (0..MAX_METRICS_ID_NUMBER).map(id_of_index).collect();
         assert_eq!("A", ids[0]);
         assert_eq!("Z", ids[25]);
         assert_eq!("a", ids[26]);
@@ -470,5 +500,78 @@ mod tests {
 
         let csv = "A,B";
         assert_eq!("A,B", drop_unfinished_metrics_to_fit(csv, 5));
+    }
+
+    #[test]
+    fn request_metrics_dedup_and_order() {
+        let mut metrics = RequestMetrics::new();
+        for metric in [
+            BusinessMetric::Waiter,
+            BusinessMetric::Paginator,
+            BusinessMetric::Waiter,
+        ] {
+            metrics.add(&metric);
+        }
+        let start = metrics.len();
+        for metric in [
+            BusinessMetric::CredentialsCode,
+            BusinessMetric::Paginator,
+            BusinessMetric::CredentialsEnvVars,
+            BusinessMetric::CredentialsCode,
+        ] {
+            metrics.add(&metric);
+        }
+        metrics.reverse_from(start);
+        let expected: Vec<usize> = [
+            BusinessMetric::Waiter,
+            BusinessMetric::Paginator,
+            BusinessMetric::CredentialsEnvVars,
+            BusinessMetric::CredentialsCode,
+        ]
+        .iter()
+        .map(BusinessMetric::index)
+        .collect();
+        assert_eq!(expected, metrics.indices().collect::<Vec<_>>());
+
+        // Every metric fits.
+        let mut metrics = RequestMetrics::new();
+        for metric in BusinessMetric::iter().chain(BusinessMetric::iter()) {
+            metrics.add(metric);
+        }
+        assert_eq!(BusinessMetric::iter().count(), metrics.len());
+    }
+
+    #[test]
+    fn write_business_metrics_matches_joined_ids() {
+        let all: Vec<BusinessMetric> = BusinessMetric::iter().cloned().collect();
+        for n in 0..=700 {
+            let mut metrics = BusinessMetrics::default();
+            for k in 0..n {
+                metrics.push(all[(k * 7 + n) % all.len()].clone());
+            }
+            let mut request_metrics = RequestMetrics::new();
+            request_metrics.add(&BusinessMetric::Waiter);
+            for request_metrics in [None, Some(&request_metrics)] {
+                let ids: Vec<String> = metrics
+                    .0
+                    .iter()
+                    .map(id)
+                    .chain(
+                        request_metrics
+                            .into_iter()
+                            .flat_map(|m| m.indices().map(id_of_index)),
+                    )
+                    .collect();
+                let csv = ids.join(",");
+                let expected = if csv.is_empty() {
+                    String::new()
+                } else {
+                    format!("m/{}", drop_unfinished_metrics_to_fit(&csv, 1024))
+                };
+                let mut out = String::from("prefix ");
+                write_business_metrics(&metrics, request_metrics, &mut out);
+                assert_eq!(format!("prefix {expected}"), out, "{n} metrics");
+            }
+        }
     }
 }
