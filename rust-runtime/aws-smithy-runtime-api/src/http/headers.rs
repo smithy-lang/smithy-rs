@@ -300,7 +300,7 @@ impl Headers {
     /// # Panics
     /// If the key is not valid ASCII, or if the value is not valid UTF-8, this function will panic.
     pub fn append(&mut self, key: impl AsHeaderComponent, value: impl AsHeaderComponent) -> bool {
-        let key = header_name(key.into_maybe_static().unwrap(), false).unwrap();
+        let key = header_name(key, false).unwrap();
         let value = into_header_value(value, false).unwrap();
         self.headers.append(key, value)
     }
@@ -313,7 +313,7 @@ impl Headers {
         key: impl AsHeaderComponent,
         value: impl AsHeaderComponent,
     ) -> Result<bool, HttpError> {
-        let key = header_name(key.into_maybe_static()?, true)?;
+        let key = header_name(key, true)?;
         let value = into_header_value(value, true)?;
         Ok(self.headers.append(key, value))
     }
@@ -793,6 +793,24 @@ mod tests {
     fn no_panic_append_upper_case_header_name() {
         let mut headers = Headers::new();
         headers.append("I-Have-Upper-Case", "foo");
+    }
+
+    #[test]
+    fn append_http_1x_header_names() {
+        let custom = http_1x::HeaderName::from_static("x-custom");
+        let mut headers = Headers::new();
+        headers.append(http_1x::header::USER_AGENT, "a");
+        headers.append(http_1x::header::USER_AGENT, "b");
+        headers.try_append(custom.clone(), "c").unwrap();
+        headers.try_append(custom, "d").unwrap();
+        assert_eq!(
+            vec!["a", "b"],
+            headers.get_all("user-agent").collect::<Vec<_>>()
+        );
+        assert_eq!(
+            vec!["c", "d"],
+            headers.get_all("x-custom").collect::<Vec<_>>()
+        );
     }
 
     #[test]
