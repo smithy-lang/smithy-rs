@@ -11,6 +11,7 @@ import software.amazon.smithy.model.Model
 import software.amazon.smithy.model.shapes.MemberShape
 import software.amazon.smithy.model.shapes.StringShape
 import software.amazon.smithy.model.shapes.StructureShape
+import software.amazon.smithy.model.traits.ErrorTrait
 import software.amazon.smithy.rust.codegen.core.rustlang.Attribute
 import software.amazon.smithy.rust.codegen.core.rustlang.Attribute.Companion.derive
 import software.amazon.smithy.rust.codegen.core.rustlang.RustType
@@ -151,11 +152,20 @@ class OperationBuildError(private val runtimeConfig: RuntimeConfig) {
     }
 }
 
-// Setter names will never hit a reserved word and therefore never need escaping.
-fun MemberShape.setterName() = "set_${this.memberName.toSnakeCase()}"
+// Setter and getter names never hit a reserved word, so they keep the raw member name. The exception is a `meta`
+// member of an error shape: the client's `ErrorGenerator` adds `set_meta` for `ErrorMetadata` to error builders, so
+// that member's accessors take its field name instead (`meta_value` on the client, unchanged on the server).
+// See https://github.com/smithy-lang/smithy-rs/issues/4338.
+private fun MemberShape.accessorName(symbolProvider: RustSymbolProvider): String {
+    val name = memberName.toSnakeCase()
+    val collidesWithErrorMetadata =
+        name == "meta" && symbolProvider.model.expectShape(container).hasTrait<ErrorTrait>()
+    return if (collidesWithErrorMetadata) symbolProvider.toMemberName(this).removePrefix("r##") else name
+}
 
-// Getter names will never hit a reserved word and therefore never need escaping.
-fun MemberShape.getterName() = "get_${this.memberName.toSnakeCase()}"
+fun MemberShape.setterName(symbolProvider: RustSymbolProvider) = "set_${accessorName(symbolProvider)}"
+
+fun MemberShape.getterName(symbolProvider: RustSymbolProvider) = "get_${accessorName(symbolProvider)}"
 
 class BuilderGenerator(
     private val model: Model,
@@ -211,7 +221,7 @@ class BuilderGenerator(
                         val memberName = member.memberName.toSnakeCase()
                         val setter =
                             if (symbolProvider.toSymbol(member).isOptional()) {
-                                member.setterName()
+                                member.setterName(symbolProvider)
                             } else {
                                 memberName
                             }
@@ -330,7 +340,7 @@ class BuilderGenerator(
 
         writer.documentShape(member, model)
         writer.deprecatedShape(member)
-        writer.rustBlock("pub fn ${member.setterName()}(mut self, input: ${inputType.render(true)}) -> Self") {
+        writer.rustBlock("pub fn ${member.setterName(symbolProvider)}(mut self, input: ${inputType.render(true)}) -> Self") {
             rust("self.$memberName = input; self")
         }
     }
@@ -352,7 +362,7 @@ class BuilderGenerator(
 
         writer.documentShape(member, model)
         writer.deprecatedShape(member)
-        writer.rustBlock("pub fn ${member.getterName()}(&self) -> &${inputType.render(true)}") {
+        writer.rustBlock("pub fn ${member.getterName(symbolProvider)}(&self) -> &${inputType.render(true)}") {
             rust("&self.$memberName")
         }
     }
@@ -428,7 +438,13 @@ class BuilderGenerator(
     ) {
         docs("Appends an item to `$memberName`.")
         rust("///")
-        docs("To override the contents of this collection use [`${member.setterName()}`](Self::${member.setterName()}).")
+        docs(
+            "To override the contents of this collection use [`${member.setterName(symbolProvider)}`](Self::${
+                member.setterName(
+                    symbolProvider,
+                )
+            }).",
+        )
         rust("///")
         documentShape(member, model, autoSuppressMissingDocs = false)
         deprecatedShape(member)
@@ -454,7 +470,13 @@ class BuilderGenerator(
     ) {
         docs("Adds a key-value pair to `$memberName`.")
         rust("///")
-        docs("To override the contents of this collection use [`${member.setterName()}`](Self::${member.setterName()}).")
+        docs(
+            "To override the contents of this collection use [`${member.setterName(symbolProvider)}`](Self::${
+                member.setterName(
+                    symbolProvider,
+                )
+            }).",
+        )
         rust("///")
         documentShape(member, model, autoSuppressMissingDocs = false)
         deprecatedShape(member)

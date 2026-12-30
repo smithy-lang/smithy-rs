@@ -231,7 +231,7 @@ class ResponseDeserializerGenerator(
                     // be taken. The streaming member was left unset above.
                     let mut body = #{SdkBody}::taken();
                     std::mem::swap(&mut body, response.body_mut());
-                    let output = output.${streamingMember.setterName()}(#{Some}(#{ByteStream}::new(body)));
+                    let output = output.${streamingMember.setterName(symbolProvider)}(#{Some}(#{ByteStream}::new(body)));
                     let output = #{finalizeBuilder};
                     #{Ok}(output)
                 })();
@@ -340,7 +340,7 @@ class ResponseDeserializerGenerator(
                         .expect("a SharedClientProtocol is required");
                     let unmarshaller = #{unmarshaller}(protocol.clone())$withDecodeMode;
                     let receiver = #{EventReceiver}::new(#{Receiver}::new(unmarshaller, body));
-                    let mut output = #{BuilderSymbol}::default().${streamingMember.setterName()}(#{Some}(receiver));
+                    let mut output = #{BuilderSymbol}::default().${streamingMember.setterName(symbolProvider)}(#{Some}(receiver));
                     // The body is gone, so the protocol reads only headers and status.
                     let mut deser = protocol
                         .deserialize_response(response, $operationName::OUTPUT_SCHEMA, _cfg)
