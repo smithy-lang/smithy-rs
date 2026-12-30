@@ -674,6 +674,8 @@ const TRAIT_DIFFERENCES: &[&str] = &[
     // Java's `HostLabelTraitValidator` checks each label's `@hostLabel` binding and that the
     // prefix forms a valid host name.
     "endpoint_validation",
+    // Java's `HttpApiKeyAuthTraitValidator` allows `scheme` only when `in` is `header`.
+    "http_api_key_auth_validation",
 ];
 
 /// A `traits/GROUP/NAME.smithy` fixture and Java's recorded outcome for it.
@@ -742,6 +744,7 @@ impl DecodedTraits {
     fn of(model: &Model) -> Self {
         let mut decoded = Self::default();
         decoded.decode(model, normalize_endpoint);
+        decoded.decode(model, normalize_http_api_key_auth);
         decoded
     }
 
@@ -777,6 +780,14 @@ fn normalize_endpoint(endpoint: &traits::Endpoint) -> serde_json::Value {
         })
         .collect();
     serde_json::json!({ "hostPrefix": host_prefix.as_str(), "segments": segments })
+}
+
+fn normalize_http_api_key_auth(auth: &traits::HttpApiKeyAuth) -> serde_json::Value {
+    let mut value = serde_json::json!({ "name": auth.name(), "in": auth.location().as_str() });
+    if let Some(scheme) = auth.scheme() {
+        value["scheme"] = scheme.into();
+    }
+    value
 }
 
 /// Checks that every trait this crate decodes has the value Java's typed trait has. Java may

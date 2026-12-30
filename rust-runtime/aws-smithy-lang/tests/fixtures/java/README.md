@@ -207,9 +207,11 @@ a trait, the values must be equal.
   validate a model that fails to load, so values that only validation rejects (event
   `TraitValue`) are in fixtures ending in `_values`.
 - `differences/`: Java's validators reject a value that decoding doesn't check, because the
-  check needs the shape the trait is applied to. `TRAIT_DIFFERENCES` in the test lists them:
+  check needs the shape the trait is applied to or belongs to a validator rather than the
+  trait's definition. `TRAIT_DIFFERENCES` in the test lists them:
   - `endpoint_validation`: a host prefix label without a `@hostLabel` input member, or a
     prefix that is not a valid host name.
+  - `http_api_key_auth_validation`: a `scheme` with `in: "query"`.
 
 ## Regenerating
 

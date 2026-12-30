@@ -1,0 +1,12 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#BooleanScheme Model",
+        "ex#MissingIn Model",
+        "ex#MissingName Model",
+        "ex#NumberName Model",
+        "ex#UnknownIn Model"
+    ],
+    "traits": {}
+}

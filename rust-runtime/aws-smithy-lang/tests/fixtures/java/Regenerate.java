@@ -37,6 +37,7 @@ import software.amazon.smithy.model.shapes.Shape;
 import software.amazon.smithy.model.shapes.ShapeId;
 import software.amazon.smithy.model.traits.DynamicTrait;
 import software.amazon.smithy.model.traits.EndpointTrait;
+import software.amazon.smithy.model.traits.HttpApiKeyAuthTrait;
 import software.amazon.smithy.model.traits.PaginatedTrait;
 import software.amazon.smithy.model.traits.Trait;
 import software.amazon.smithy.model.traits.TraitFactory;
@@ -388,6 +389,8 @@ public final class Regenerate {
             TreeMap<String, Node> traits = new TreeMap<>();
             shape.getTrait(EndpointTrait.class)
                     .ifPresent(t -> traits.put(EndpointTrait.ID.toString(), endpoint(t)));
+            shape.getTrait(HttpApiKeyAuthTrait.class)
+                    .ifPresent(t -> traits.put(HttpApiKeyAuthTrait.ID.toString(), httpApiKeyAuth(t)));
             if (!traits.isEmpty()) {
                 ObjectNode.Builder builder = ObjectNode.builder();
                 traits.forEach(builder::withMember);
@@ -408,6 +411,14 @@ public final class Regenerate {
                                 .withMember(segment.isLabel() ? "label" : "literal", segment.getContent())
                                 .build())
                         .collect(ArrayNode.collect()))
+                .build();
+    }
+
+    private static Node httpApiKeyAuth(HttpApiKeyAuthTrait trait) {
+        return ObjectNode.builder()
+                .withMember("name", trait.getName())
+                .withMember("in", trait.getIn().toString())
+                .withOptionalMember("scheme", trait.getScheme().map(Node::from))
                 .build();
     }
 

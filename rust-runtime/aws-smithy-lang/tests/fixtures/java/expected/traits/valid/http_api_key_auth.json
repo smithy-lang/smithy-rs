@@ -1,0 +1,32 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": true,
+    "errors": [],
+    "traits": {
+        "ex#Header": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "X-Api-Key",
+                "in": "header"
+            }
+        },
+        "ex#Query": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "api_key",
+                "in": "query"
+            }
+        },
+        "ex#Scheme": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "Authorization",
+                "in": "header",
+                "scheme": "ApiKey"
+            }
+        },
+        "ex#UnknownProperty": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "X-Api-Key",
+                "in": "header"
+            }
+        }
+    }
+}

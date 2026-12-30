@@ -1,0 +1,16 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#SchemeInQuery HttpApiKeyAuthTrait"
+    ],
+    "traits": {
+        "ex#SchemeInQuery": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "api_key",
+                "in": "query",
+                "scheme": "ApiKey"
+            }
+        }
+    }
+}

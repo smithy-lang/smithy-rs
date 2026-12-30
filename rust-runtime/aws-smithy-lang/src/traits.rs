@@ -39,6 +39,8 @@ pub const PAGINATED: ShapeId = ShapeId::from_static("smithy.api#paginated");
 pub const LENGTH: ShapeId = ShapeId::from_static("smithy.api#length");
 /// `smithy.api#endpoint`
 pub const ENDPOINT: ShapeId = ShapeId::from_static("smithy.api#endpoint");
+/// `smithy.api#httpApiKeyAuth`
+pub const HTTP_API_KEY_AUTH: ShapeId = ShapeId::from_static("smithy.api#httpApiKeyAuth");
 
 /// Converts between a trait's generic [`Node`] value and a typed Rust value.
 ///
@@ -638,6 +640,103 @@ pub enum HostPrefixSegment {
     Label(String),
 }
 
+/// `@httpApiKeyAuth`: a service supports authentication with an API key sent in a header or a
+/// query string parameter.
+///
+/// `name` and `in` are required, and `name` and `scheme` must not be empty. Unknown properties
+/// are ignored, because the reference implementation reports them only as warnings.
+///
+/// Decoding doesn't check that `scheme` is set only when the key is sent in a header. The
+/// reference implementation checks that with a validator.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HttpApiKeyAuth {
+    name: String,
+    location: HttpApiKeyLocation,
+    scheme: Option<String>,
+}
+
+impl HttpApiKeyAuth {
+    const NAME: &'static str = "name";
+    const IN: &'static str = "in";
+    const SCHEME: &'static str = "scheme";
+
+    /// The name of the header or query string parameter that contains the API key.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Where the API key is sent: the trait's `in` property.
+    pub fn location(&self) -> HttpApiKeyLocation {
+        self.location
+    }
+
+    /// The scheme that comes before the API key in the header value, such as `ApiKey` in
+    /// `Authorization: ApiKey {key}`.
+    pub fn scheme(&self) -> Option<&str> {
+        self.scheme.as_deref()
+    }
+}
+
+impl TraitCodec for HttpApiKeyAuth {
+    const ID: ShapeId = HTTP_API_KEY_AUTH;
+
+    fn from_node(value: &Node) -> Result<Self, TraitDecodeError> {
+        let object = expect_object(value)?;
+        let name = required(value, Self::NAME, string_property(object, Self::NAME)?)?;
+        let name = non_empty(Self::NAME, name)?.to_owned();
+        let (node, location) = required(value, Self::IN, string_property(object, Self::IN)?)?;
+        let location = match location {
+            "header" => HttpApiKeyLocation::Header,
+            "query" => HttpApiKeyLocation::Query,
+            other => {
+                return Err(TraitDecodeError::at(
+                    node,
+                    format!(r#"expected `in` to be "header" or "query", found "{other}""#),
+                ))
+            }
+        };
+        let scheme = string_property(object, Self::SCHEME)?
+            .map(|scheme| non_empty(Self::SCHEME, scheme).map(str::to_owned))
+            .transpose()?;
+        Ok(HttpApiKeyAuth {
+            name,
+            location,
+            scheme,
+        })
+    }
+
+    fn to_node(&self) -> Node {
+        // The reference implementation's order.
+        let mut object = NodeObject::new();
+        object.insert(Self::NAME, Node::from(self.name.clone()));
+        object.insert(Self::IN, Node::from(self.location.as_str()));
+        if let Some(scheme) = &self.scheme {
+            object.insert(Self::SCHEME, Node::from(scheme.clone()));
+        }
+        Node::from(object)
+    }
+}
+
+/// Where an [`HttpApiKeyAuth`] API key is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HttpApiKeyLocation {
+    /// In a header: `"header"`.
+    Header,
+    /// In a query string parameter: `"query"`.
+    Query,
+}
+
+impl HttpApiKeyLocation {
+    /// The value as written in the trait: `"header"` or `"query"`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            HttpApiKeyLocation::Header => "header",
+            HttpApiKeyLocation::Query => "query",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -951,6 +1050,71 @@ mod tests {
         ] {
             let err = decode_value::<Endpoint>(&located(json)).unwrap_err();
             assert_eq!(err.trait_id(), Some(&ENDPOINT), "{json}");
+            assert_eq!(err.source_location().pointer(), Some(pointer), "{json}");
+            assert_eq!(err.message(), message, "{json}");
+        }
+    }
+
+    #[test]
+    fn http_api_key_auth_decodes_and_round_trips() {
+        let decoded = decode_value::<HttpApiKeyAuth>(&located(
+            r#"{"scheme": "ApiKey", "in": "header", "name": "Authorization", "future": 1}"#,
+        ))
+        .unwrap();
+        assert_eq!(decoded.name(), "Authorization");
+        assert_eq!(decoded.location(), HttpApiKeyLocation::Header);
+        assert_eq!(decoded.scheme(), Some("ApiKey"));
+        let node = decoded.to_node();
+        let keys: Vec<_> = node.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["name", "in", "scheme"]);
+        assert_eq!(HttpApiKeyAuth::from_node(&node).unwrap(), decoded);
+
+        let decoded =
+            decode_value::<HttpApiKeyAuth>(&located(r#"{"name": "key", "in": "query"}"#)).unwrap();
+        assert_eq!(decoded.location(), HttpApiKeyLocation::Query);
+        assert_eq!(decoded.scheme(), None);
+        let node = decoded.to_node();
+        let keys: Vec<_> = node.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["name", "in"]);
+        assert_eq!(HttpApiKeyAuth::from_node(&node).unwrap(), decoded);
+    }
+
+    #[test]
+    fn http_api_key_auth_rejects_malformed_values() {
+        let err = decode_value::<HttpApiKeyAuth>(&located("[]")).unwrap_err();
+        assert_eq!(err.trait_id(), Some(&HTTP_API_KEY_AUTH));
+        assert_eq!(err.source_location().pointer(), Some("/t"));
+        for (json, pointer, message) in [
+            (r#"{"in": "header"}"#, "/t", "missing required `name`"),
+            (r#"{"name": "key"}"#, "/t", "missing required `in`"),
+            (
+                r#"{"name": "", "in": "header"}"#,
+                "/t/name",
+                "`name` must not be empty",
+            ),
+            (
+                r#"{"name": 1, "in": "header"}"#,
+                "/t/name",
+                "expected `name` to be a string, found number",
+            ),
+            (
+                r#"{"name": "key", "in": null}"#,
+                "/t/in",
+                "expected `in` to be a string, found null",
+            ),
+            (
+                r#"{"name": "key", "in": "Header"}"#,
+                "/t/in",
+                r#"expected `in` to be "header" or "query", found "Header""#,
+            ),
+            (
+                r#"{"name": "key", "in": "header", "scheme": ""}"#,
+                "/t/scheme",
+                "`scheme` must not be empty",
+            ),
+        ] {
+            let err = decode_value::<HttpApiKeyAuth>(&located(json)).unwrap_err();
+            assert_eq!(err.trait_id(), Some(&HTTP_API_KEY_AUTH), "{json}");
             assert_eq!(err.source_location().pointer(), Some(pointer), "{json}");
             assert_eq!(err.message(), message, "{json}");
         }
