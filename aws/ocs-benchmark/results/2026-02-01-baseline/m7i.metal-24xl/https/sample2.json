@@ -14,8 +14,8 @@
     "warmup_iterations": 1000,
     "mode": "https",
     "transport": "aws-smithy-http-client default HTTPS client (hyper 1.x, rustls with aws-lc-rs), HTTP/1.1 over TLS 1.3 with connection reuse, to the fixture server (ocs-fixture-server) on loopback in another process. The endpoint is the server's address. The server's self-signed certificate is the client's only trust anchor, so certificate verification stays on.",
-    "http_mock": "none: real HTTP client over TLS to a loopback fixture server in another process; the endpoint is set to https://127.0.0.1:42577 because the client cannot redirect its sockets",
-    "endpoint": "https://127.0.0.1:42577",
+    "http_mock": "none: real HTTP client over TLS to a loopback fixture server in another process; the endpoint is set to https://127.0.0.1:33741 because the client cannot redirect its sockets",
+    "endpoint": "https://127.0.0.1:33741",
     "region": "us-east-1",
     "behavior_version": "BehaviorVersion(V2026_01_12)",
     "instance": "m7i.metal-24xl",
@@ -76,10 +76,10 @@
       ]
     ],
     "os": "x86_64-linux Amazon Linux 2023.12.20261219",
-    "notes": "metal run 20261228-intel-https, https baseline sample 2",
-    "run_started_utc": "2026-12-28T22:19:32Z",
-    "run_finished_utc": "2026-12-28T22:26:20Z",
-    "run_duration_seconds": 407.481,
+    "notes": "metal run 20261230-intel-https-2, https baseline sample 2",
+    "run_started_utc": "2026-12-30T21:49:25Z",
+    "run_finished_utc": "2026-12-30T21:55:19Z",
+    "run_duration_seconds": 353.555,
     "benchmark_count": 71,
     "environment": {
       "instance": "m7i.metal-24xl",
@@ -95,17 +95,18 @@
         "flavor": "multi-thread",
         "worker_threads": 96
       },
-      "allocator": "system",
+      "allocator": "jemalloc",
       "build": {
         "commit": "3913f6112",
-        "harness_commit": "88875d670",
+        "harness_commit": "f9a3e2161",
         "harness_dirty": "false",
-        "harness_hash": "d3c0e9381e1c675c",
+        "harness_hash": "d0a87bd8b116e3bd",
         "branch": "3913f6112",
         "commit_date": "2026-02-01",
         "dirty": "false",
         "profile": "release",
         "opt_level": "3",
+        "lto": "fat",
         "rustflags": "",
         "serde": "legacy",
         "endpoint_resolver": "rule-tree",
@@ -160,7 +161,7 @@
         ]
       ],
       "aws_environment_variables": [],
-      "fixture_server_cpu_seconds": 40.02
+      "fixture_server_cpu_seconds": 43.72
     }
   },
   "benchmarks": [
@@ -171,14 +172,14 @@
       "source": "request",
       "workload_fingerprint": "4881cc1de90d545a0203e2249048f0e436743cdca9ed9877847cd845d8aa5e17",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11583.38,
-      "ops_per_wall_sec": 10221.53,
-      "cpu_seconds": 4.316528,
-      "wall_seconds": 4.891635,
-      "cpu_wall_ratio": 0.8824,
+      "ops_per_cpu_sec": 15621.92,
+      "ops_per_wall_sec": 13072.55,
+      "cpu_seconds": 3.200632,
+      "wall_seconds": 3.824808,
+      "cpu_wall_ratio": 0.8368,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.102
+        "wall_seconds": 0.079
       },
       "response_body_bytes": 2
     },
@@ -189,14 +190,14 @@
       "source": "response",
       "workload_fingerprint": "e3515d2af53b7d44ac9ef8611d5cbfdf0982547c5b9df1bf4203e3b35c98de99",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11624.42,
-      "ops_per_wall_sec": 10258.09,
-      "cpu_seconds": 4.301291,
-      "wall_seconds": 4.8742,
-      "cpu_wall_ratio": 0.8825,
+      "ops_per_cpu_sec": 15647.93,
+      "ops_per_wall_sec": 13100.22,
+      "cpu_seconds": 3.19531,
+      "wall_seconds": 3.81673,
+      "cpu_wall_ratio": 0.8372,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.099
+        "wall_seconds": 0.077
       },
       "response_body_bytes": 2
     },
@@ -207,14 +208,14 @@
       "source": "request",
       "workload_fingerprint": "53b674c4964bf5eb3d35477e557544dcf84cc7d4944571b0648f1531b8aa8f03",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10967.66,
-      "ops_per_wall_sec": 9716.83,
-      "cpu_seconds": 4.558857,
-      "wall_seconds": 5.145709,
-      "cpu_wall_ratio": 0.886,
+      "ops_per_cpu_sec": 15093.38,
+      "ops_per_wall_sec": 12699.25,
+      "cpu_seconds": 3.312712,
+      "wall_seconds": 3.937239,
+      "cpu_wall_ratio": 0.8414,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.105
+        "wall_seconds": 0.08
       },
       "response_body_bytes": 2
     },
@@ -225,14 +226,14 @@
       "source": "response",
       "workload_fingerprint": "192af54578b86be347d3ea2fc70fe887ca37b5202b6cd2035ffe56aafa148f7d",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10998.18,
-      "ops_per_wall_sec": 9748.64,
-      "cpu_seconds": 4.546207,
-      "wall_seconds": 5.128918,
-      "cpu_wall_ratio": 0.8864,
+      "ops_per_cpu_sec": 15180.03,
+      "ops_per_wall_sec": 12774.9,
+      "cpu_seconds": 3.2938,
+      "wall_seconds": 3.913924,
+      "cpu_wall_ratio": 0.8416,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.104
+        "wall_seconds": 0.079
       },
       "response_body_bytes": 2
     },
@@ -243,14 +244,14 @@
       "source": "response",
       "workload_fingerprint": "1bc2f1bf588cf9580895ae94617c2ead9fff346f3a31503d6e381b9a4238b220",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10392.97,
-      "ops_per_wall_sec": 9276.41,
-      "cpu_seconds": 4.810942,
-      "wall_seconds": 5.390019,
-      "cpu_wall_ratio": 0.8926,
+      "ops_per_cpu_sec": 14425.28,
+      "ops_per_wall_sec": 12227.72,
+      "cpu_seconds": 3.466136,
+      "wall_seconds": 4.089069,
+      "cpu_wall_ratio": 0.8477,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.11
+        "wall_seconds": 0.083
       },
       "response_body_bytes": 234
     },
@@ -260,15 +261,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "38fc2050d04a70e435160e944b217e8dd216b78245451bfb98752507b2d6ca75",
-      "iterations": 45900,
-      "ops_per_cpu_sec": 9177.17,
-      "ops_per_wall_sec": 8276.19,
-      "cpu_seconds": 5.001543,
-      "wall_seconds": 5.546031,
-      "cpu_wall_ratio": 0.9018,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12710.93,
+      "ops_per_wall_sec": 10918.52,
+      "cpu_seconds": 3.933622,
+      "wall_seconds": 4.579375,
+      "cpu_wall_ratio": 0.859,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.122
+        "wall_seconds": 0.093
       },
       "response_body_bytes": 827
     },
@@ -278,15 +279,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "263cc8acc190134c27efb8eef95eb8d794ff459a7aeec17d3f3a700e614d3b7a",
-      "iterations": 24400,
-      "ops_per_cpu_sec": 4875.74,
-      "ops_per_wall_sec": 4572.63,
-      "cpu_seconds": 5.004364,
-      "wall_seconds": 5.336094,
-      "cpu_wall_ratio": 0.9378,
+      "iterations": 33900,
+      "ops_per_cpu_sec": 6763.17,
+      "ops_per_wall_sec": 6158.32,
+      "cpu_seconds": 5.012442,
+      "wall_seconds": 5.504747,
+      "cpu_wall_ratio": 0.9106,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.221
+        "wall_seconds": 0.163
       },
       "response_body_bytes": 5980
     },
@@ -297,14 +298,14 @@
       "source": "response",
       "workload_fingerprint": "7c31bb951ab7f82f256c9975cbc205f7af70dee9efc7ecffc358dd7bddf45dbd",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10440.95,
-      "ops_per_wall_sec": 9320.86,
-      "cpu_seconds": 4.788837,
-      "wall_seconds": 5.364313,
-      "cpu_wall_ratio": 0.8927,
+      "ops_per_cpu_sec": 14385.22,
+      "ops_per_wall_sec": 12194.88,
+      "cpu_seconds": 3.475789,
+      "wall_seconds": 4.100083,
+      "cpu_wall_ratio": 0.8477,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.109
+        "wall_seconds": 0.083
       },
       "response_body_bytes": 252
     },
@@ -314,15 +315,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "6f5c6227b7d2335efce134253116289352bbbd4d5622a52cfa0f85ee0bb19aa6",
-      "iterations": 45900,
-      "ops_per_cpu_sec": 9167.15,
-      "ops_per_wall_sec": 8273.26,
-      "cpu_seconds": 5.007006,
-      "wall_seconds": 5.547992,
-      "cpu_wall_ratio": 0.9025,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12625.36,
+      "ops_per_wall_sec": 10866.03,
+      "cpu_seconds": 3.960283,
+      "wall_seconds": 4.601498,
+      "cpu_wall_ratio": 0.8607,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.122
+        "wall_seconds": 0.093
       },
       "response_body_bytes": 928
     },
@@ -332,15 +333,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "add234061aee0c1a0b6862f04ac686a87ba853a4449f178495fbad82417afa0e",
-      "iterations": 24300,
-      "ops_per_cpu_sec": 4840.75,
-      "ops_per_wall_sec": 4536.31,
-      "cpu_seconds": 5.019879,
-      "wall_seconds": 5.356777,
-      "cpu_wall_ratio": 0.9371,
+      "iterations": 33300,
+      "ops_per_cpu_sec": 6657.51,
+      "ops_per_wall_sec": 6056.27,
+      "cpu_seconds": 5.00187,
+      "wall_seconds": 5.498431,
+      "cpu_wall_ratio": 0.9097,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.223
+        "wall_seconds": 0.166
       },
       "response_body_bytes": 6934
     },
@@ -351,14 +352,14 @@
       "source": "request",
       "workload_fingerprint": "84715757e9714bc7fc9c8a2d1ddb2d470c000c846f1bcda87afb353e166030a4",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10906.42,
-      "ops_per_wall_sec": 9681.55,
-      "cpu_seconds": 4.584458,
-      "wall_seconds": 5.164461,
-      "cpu_wall_ratio": 0.8877,
+      "ops_per_cpu_sec": 15056.6,
+      "ops_per_wall_sec": 12664.5,
+      "cpu_seconds": 3.320802,
+      "wall_seconds": 3.948043,
+      "cpu_wall_ratio": 0.8411,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.105
+        "wall_seconds": 0.08
       },
       "response_body_bytes": 2
     },
@@ -369,14 +370,14 @@
       "source": "request",
       "workload_fingerprint": "c8f46a9f434e7acb3a49d6b1ba96a1c842390da22e39861418bb5ef68e6eef0d",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10664.18,
-      "ops_per_wall_sec": 9479.36,
-      "cpu_seconds": 4.688595,
-      "wall_seconds": 5.274615,
-      "cpu_wall_ratio": 0.8889,
+      "ops_per_cpu_sec": 14636.12,
+      "ops_per_wall_sec": 12356.22,
+      "cpu_seconds": 3.416206,
+      "wall_seconds": 4.046544,
+      "cpu_wall_ratio": 0.8442,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.109
+        "wall_seconds": 0.084
       },
       "response_body_bytes": 2
     },
@@ -386,15 +387,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "979d97d7ef19b434e0f2ad9d55af452aa5be0514fbdb0a0bb6a3ad5df6b60c44",
-      "iterations": 46400,
-      "ops_per_cpu_sec": 9276.53,
-      "ops_per_wall_sec": 8303.23,
-      "cpu_seconds": 5.001873,
-      "wall_seconds": 5.588188,
-      "cpu_wall_ratio": 0.8951,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12885.95,
+      "ops_per_wall_sec": 11000.14,
+      "cpu_seconds": 3.880196,
+      "wall_seconds": 4.545398,
+      "cpu_wall_ratio": 0.8537,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.134
+        "wall_seconds": 0.103
       },
       "response_body_bytes": 2
     },
@@ -404,15 +405,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "30d87abb55d679f6da734715a6403bcba4140bfd139555219e4afb2c126f36f7",
-      "iterations": 36500,
-      "ops_per_cpu_sec": 7285.49,
-      "ops_per_wall_sec": 6598.62,
-      "cpu_seconds": 5.009956,
-      "wall_seconds": 5.531457,
-      "cpu_wall_ratio": 0.9057,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 9997.85,
+      "ops_per_wall_sec": 8673.48,
+      "cpu_seconds": 5.001077,
+      "wall_seconds": 5.764697,
+      "cpu_wall_ratio": 0.8675,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.192
+        "wall_seconds": 0.149
       },
       "response_body_bytes": 2
     },
@@ -423,14 +424,14 @@
       "source": "request",
       "workload_fingerprint": "56d4c6844996b4051d6b30615fba035d4e94968b41d03fb62e39cf0dd35dc6a1",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10606.84,
-      "ops_per_wall_sec": 9421.36,
-      "cpu_seconds": 4.713938,
-      "wall_seconds": 5.307091,
-      "cpu_wall_ratio": 0.8882,
+      "ops_per_cpu_sec": 14779.78,
+      "ops_per_wall_sec": 12460.81,
+      "cpu_seconds": 3.383,
+      "wall_seconds": 4.01258,
+      "cpu_wall_ratio": 0.8431,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.108
+        "wall_seconds": 0.083
       },
       "response_body_bytes": 2
     },
@@ -441,14 +442,14 @@
       "source": "request",
       "workload_fingerprint": "791019410914787c8783d03a9552bc6044dd0af66d5067ac8629f61c91dc2bfa",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10323.4,
-      "ops_per_wall_sec": 9194.77,
-      "cpu_seconds": 4.843367,
-      "wall_seconds": 5.437874,
-      "cpu_wall_ratio": 0.8907,
+      "ops_per_cpu_sec": 14102.86,
+      "ops_per_wall_sec": 11966.88,
+      "cpu_seconds": 3.54538,
+      "wall_seconds": 4.1782,
+      "cpu_wall_ratio": 0.8485,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.112
+        "wall_seconds": 0.088
       },
       "response_body_bytes": 2
     },
@@ -459,14 +460,14 @@
       "source": "request",
       "workload_fingerprint": "f9ab29669326d84784c11b1f5e0799df5db0e56e87e8b8211f175adb6daad534",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10315.99,
-      "ops_per_wall_sec": 9201.6,
-      "cpu_seconds": 4.846844,
-      "wall_seconds": 5.433839,
-      "cpu_wall_ratio": 0.892,
+      "ops_per_cpu_sec": 14424.35,
+      "ops_per_wall_sec": 12204.02,
+      "cpu_seconds": 3.466361,
+      "wall_seconds": 4.097012,
+      "cpu_wall_ratio": 0.8461,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.11
+        "wall_seconds": 0.084
       },
       "response_body_bytes": 2
     },
@@ -476,15 +477,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "c5954e4f7dc1e530db666badc89109d16e9eb5fe7bcd7388aad538196253c7dd",
-      "iterations": 45900,
-      "ops_per_cpu_sec": 9165.4,
-      "ops_per_wall_sec": 8231.51,
-      "cpu_seconds": 5.007965,
-      "wall_seconds": 5.576134,
-      "cpu_wall_ratio": 0.8981,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12504.1,
+      "ops_per_wall_sec": 10730.37,
+      "cpu_seconds": 3.998688,
+      "wall_seconds": 4.659671,
+      "cpu_wall_ratio": 0.8581,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.13
+        "wall_seconds": 0.103
       },
       "response_body_bytes": 2
     },
@@ -494,15 +495,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "73b48f3ee0e33107eb89dd1a87a42fba01e5ba6debe11c9b2c2686c0c6552d64",
-      "iterations": 37700,
-      "ops_per_cpu_sec": 7525.4,
-      "ops_per_wall_sec": 6787.19,
-      "cpu_seconds": 5.009699,
-      "wall_seconds": 5.554582,
-      "cpu_wall_ratio": 0.9019,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 9984.16,
+      "ops_per_wall_sec": 8674.2,
+      "cpu_seconds": 5.007933,
+      "wall_seconds": 5.764219,
+      "cpu_wall_ratio": 0.8688,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.171
+        "wall_seconds": 0.139
       },
       "response_body_bytes": 2
     },
@@ -513,14 +514,14 @@
       "source": "request",
       "workload_fingerprint": "52ce52dd10c8e5c0d91558188fcb2b6d5b89f5fb767062b9af1123137c5f2336",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10789.01,
-      "ops_per_wall_sec": 9565.1,
-      "cpu_seconds": 4.634345,
-      "wall_seconds": 5.227337,
-      "cpu_wall_ratio": 0.8866,
+      "ops_per_cpu_sec": 15019.66,
+      "ops_per_wall_sec": 12648.68,
+      "cpu_seconds": 3.32897,
+      "wall_seconds": 3.952981,
+      "cpu_wall_ratio": 0.8421,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.106
+        "wall_seconds": 0.081
       },
       "response_body_bytes": 2
     },
@@ -530,15 +531,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "7dd937bda4f83e08d643aa31d13302c5e46af2e4c24ea4ec95cee78d0cb9677d",
-      "iterations": 45100,
-      "ops_per_cpu_sec": 9005.64,
-      "ops_per_wall_sec": 7842.56,
-      "cpu_seconds": 5.007975,
-      "wall_seconds": 5.750675,
-      "cpu_wall_ratio": 0.8709,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12019.1,
+      "ops_per_wall_sec": 9952.51,
+      "cpu_seconds": 4.160044,
+      "wall_seconds": 5.023857,
+      "cpu_wall_ratio": 0.8281,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.13
+        "wall_seconds": 0.104
       },
       "response_body_bytes": 2
     },
@@ -548,15 +549,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "5b9ba318b7f89adcad87ebbe69336fce510b4bcb5ec3ea05a7b610bd2a690881",
-      "iterations": 21800,
-      "ops_per_cpu_sec": 4357.82,
-      "ops_per_wall_sec": 3681.57,
-      "cpu_seconds": 5.002499,
-      "wall_seconds": 5.921384,
-      "cpu_wall_ratio": 0.8448,
+      "iterations": 24700,
+      "ops_per_cpu_sec": 4931.39,
+      "ops_per_wall_sec": 4067.65,
+      "cpu_seconds": 5.008731,
+      "wall_seconds": 6.072302,
+      "cpu_wall_ratio": 0.8248,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.282
+        "wall_seconds": 0.265
       },
       "response_body_bytes": 2
     },
@@ -567,14 +568,14 @@
       "source": "response",
       "workload_fingerprint": "8bd7c440674ba7e4a420fbb6d3f9829e03c1784c91b2a3b054e6eeb1885c3ff5",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10403.98,
-      "ops_per_wall_sec": 9292.72,
-      "cpu_seconds": 4.805853,
-      "wall_seconds": 5.380554,
-      "cpu_wall_ratio": 0.8932,
+      "ops_per_cpu_sec": 14482.96,
+      "ops_per_wall_sec": 12277.48,
+      "cpu_seconds": 3.452333,
+      "wall_seconds": 4.072497,
+      "cpu_wall_ratio": 0.8477,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.108
+        "wall_seconds": 0.083
       },
       "response_body_bytes": 1
     },
@@ -585,14 +586,14 @@
       "source": "response",
       "workload_fingerprint": "9a89dc9efe94afd3f8b337f9d53c675385dc17d14c54b47895de506daaf933fb",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10067.98,
-      "ops_per_wall_sec": 8976.04,
-      "cpu_seconds": 4.966238,
-      "wall_seconds": 5.570385,
-      "cpu_wall_ratio": 0.8915,
+      "ops_per_cpu_sec": 13989.57,
+      "ops_per_wall_sec": 11941.4,
+      "cpu_seconds": 3.57409,
+      "wall_seconds": 4.187115,
+      "cpu_wall_ratio": 0.8536,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.112
+        "wall_seconds": 0.085
       },
       "response_body_bytes": 185
     },
@@ -602,15 +603,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "41e329708cd8069d91a49743c8d65826d7b832820d6ae7fd10f5eb9728e57016",
-      "iterations": 45600,
-      "ops_per_cpu_sec": 9109.96,
-      "ops_per_wall_sec": 8192.17,
-      "cpu_seconds": 5.005512,
-      "wall_seconds": 5.566294,
-      "cpu_wall_ratio": 0.8993,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12960.66,
+      "ops_per_wall_sec": 11129.32,
+      "cpu_seconds": 3.857828,
+      "wall_seconds": 4.492638,
+      "cpu_wall_ratio": 0.8587,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.122
+        "wall_seconds": 0.091
       },
       "response_body_bytes": 637
     },
@@ -620,15 +621,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "fd96b8df3c4e935390a29e7abb00c3a7bc45c56724d42e4dddd0a5b4a9a91e78",
-      "iterations": 27200,
-      "ops_per_cpu_sec": 5438.0,
-      "ops_per_wall_sec": 5062.61,
-      "cpu_seconds": 5.001839,
-      "wall_seconds": 5.372724,
-      "cpu_wall_ratio": 0.931,
+      "iterations": 42000,
+      "ops_per_cpu_sec": 8386.42,
+      "ops_per_wall_sec": 7498.19,
+      "cpu_seconds": 5.008099,
+      "wall_seconds": 5.601353,
+      "cpu_wall_ratio": 0.8941,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.198
+        "wall_seconds": 0.135
       },
       "response_body_bytes": 4662
     },
@@ -639,14 +640,14 @@
       "source": "response",
       "workload_fingerprint": "87717957adc330f1bcb18841c2f49d5ecdb4ef3cef3a5d1a2381dfa0034d2955",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10026.16,
-      "ops_per_wall_sec": 8976.22,
-      "cpu_seconds": 4.986956,
-      "wall_seconds": 5.570274,
-      "cpu_wall_ratio": 0.8953,
+      "ops_per_cpu_sec": 14084.43,
+      "ops_per_wall_sec": 12008.21,
+      "cpu_seconds": 3.550019,
+      "wall_seconds": 4.163818,
+      "cpu_wall_ratio": 0.8526,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.112
+        "wall_seconds": 0.084
       },
       "response_body_bytes": 185
     },
@@ -656,15 +657,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "c32020f21b38524367ada54ca819744b9a6c38344f31dad832cde4140191f0c1",
-      "iterations": 45600,
-      "ops_per_cpu_sec": 9103.77,
-      "ops_per_wall_sec": 8192.09,
-      "cpu_seconds": 5.008915,
-      "wall_seconds": 5.566342,
-      "cpu_wall_ratio": 0.8999,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 13017.02,
+      "ops_per_wall_sec": 11175.2,
+      "cpu_seconds": 3.841124,
+      "wall_seconds": 4.474192,
+      "cpu_wall_ratio": 0.8585,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.123
+        "wall_seconds": 0.091
       },
       "response_body_bytes": 637
     },
@@ -674,15 +675,15 @@
       "operation": "GetItem",
       "source": "response",
       "workload_fingerprint": "a0bea4de44db11fd5cdbfcaa1d7b5b86ed82151112d83cdc7a9bf8bd86755eb5",
-      "iterations": 27600,
-      "ops_per_cpu_sec": 5505.72,
-      "ops_per_wall_sec": 5120.08,
-      "cpu_seconds": 5.012969,
-      "wall_seconds": 5.390538,
-      "cpu_wall_ratio": 0.93,
+      "iterations": 43000,
+      "ops_per_cpu_sec": 8583.05,
+      "ops_per_wall_sec": 7646.77,
+      "cpu_seconds": 5.009871,
+      "wall_seconds": 5.623287,
+      "cpu_wall_ratio": 0.8909,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.197
+        "wall_seconds": 0.132
       },
       "response_body_bytes": 4662
     },
@@ -693,14 +694,14 @@
       "source": "request",
       "workload_fingerprint": "d70e50b856deb934221ab96585becbbc6b75949acebd596db7e63cb43f3dc643",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10560.3,
-      "ops_per_wall_sec": 9398.42,
-      "cpu_seconds": 4.734713,
-      "wall_seconds": 5.320042,
-      "cpu_wall_ratio": 0.89,
+      "ops_per_cpu_sec": 14500.27,
+      "ops_per_wall_sec": 12295.93,
+      "cpu_seconds": 3.448211,
+      "wall_seconds": 4.066386,
+      "cpu_wall_ratio": 0.848,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.108
+        "wall_seconds": 0.084
       },
       "response_body_bytes": 1
     },
@@ -711,14 +712,14 @@
       "source": "request",
       "workload_fingerprint": "f39c3098921281f41d9ddc5be82bf489fd639572350be520ca358a85bd27fd07",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10287.94,
-      "ops_per_wall_sec": 9176.97,
-      "cpu_seconds": 4.860059,
-      "wall_seconds": 5.44842,
-      "cpu_wall_ratio": 0.892,
+      "ops_per_cpu_sec": 14100.93,
+      "ops_per_wall_sec": 12004.58,
+      "cpu_seconds": 3.545864,
+      "wall_seconds": 4.165076,
+      "cpu_wall_ratio": 0.8513,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.113
+        "wall_seconds": 0.087
       },
       "response_body_bytes": 1
     },
@@ -728,15 +729,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "2b0ef02d4d2eab2d5cfb5c3ef78d24c47186629842c9635159bf5057f7a355c1",
-      "iterations": 45400,
-      "ops_per_cpu_sec": 9071.55,
-      "ops_per_wall_sec": 8161.5,
-      "cpu_seconds": 5.00466,
-      "wall_seconds": 5.562704,
-      "cpu_wall_ratio": 0.8997,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12703.83,
+      "ops_per_wall_sec": 10913.44,
+      "cpu_seconds": 3.935821,
+      "wall_seconds": 4.581507,
+      "cpu_wall_ratio": 0.8591,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.135
+        "wall_seconds": 0.104
       },
       "response_body_bytes": 1
     },
@@ -746,15 +747,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "0821a8cb72256b2cecb32183d5db4955fa49e103b31c30451986cf81d1c385d3",
-      "iterations": 36100,
-      "ops_per_cpu_sec": 7215.29,
-      "ops_per_wall_sec": 6544.99,
-      "cpu_seconds": 5.003262,
-      "wall_seconds": 5.515673,
-      "cpu_wall_ratio": 0.9071,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 10340.63,
+      "ops_per_wall_sec": 8961.01,
+      "cpu_seconds": 4.835296,
+      "wall_seconds": 5.579729,
+      "cpu_wall_ratio": 0.8666,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.19
+        "wall_seconds": 0.145
       },
       "response_body_bytes": 1
     },
@@ -765,14 +766,14 @@
       "source": "request",
       "workload_fingerprint": "4c37642653237ef217192575bd6681aeed9cbeb7d411e7c5518cee3969279ac2",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10352.91,
-      "ops_per_wall_sec": 9211.73,
-      "cpu_seconds": 4.82956,
-      "wall_seconds": 5.427864,
-      "cpu_wall_ratio": 0.8898,
+      "ops_per_cpu_sec": 14161.97,
+      "ops_per_wall_sec": 12043.99,
+      "cpu_seconds": 3.530582,
+      "wall_seconds": 4.15145,
+      "cpu_wall_ratio": 0.8504,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.111
+        "wall_seconds": 0.085
       },
       "response_body_bytes": 1
     },
@@ -783,14 +784,14 @@
       "source": "request",
       "workload_fingerprint": "3b1ebceb07cf0fde7f28fd5ecc294371a99e80839ca2728aba64dcf0392f673a",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10171.87,
-      "ops_per_wall_sec": 9065.88,
-      "cpu_seconds": 4.915517,
-      "wall_seconds": 5.515186,
-      "cpu_wall_ratio": 0.8913,
+      "ops_per_cpu_sec": 13627.53,
+      "ops_per_wall_sec": 11647.01,
+      "cpu_seconds": 3.669042,
+      "wall_seconds": 4.292949,
+      "cpu_wall_ratio": 0.8547,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.114
+        "wall_seconds": 0.091
       },
       "response_body_bytes": 1
     },
@@ -801,14 +802,14 @@
       "source": "request",
       "workload_fingerprint": "855096732fcf41f3a5484734c51e73a3453706f31d9123a713ab61eea16e7e9e",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10180.23,
-      "ops_per_wall_sec": 9094.54,
-      "cpu_seconds": 4.91148,
-      "wall_seconds": 5.497807,
-      "cpu_wall_ratio": 0.8934,
+      "ops_per_cpu_sec": 13923.75,
+      "ops_per_wall_sec": 11872.78,
+      "cpu_seconds": 3.590988,
+      "wall_seconds": 4.211313,
+      "cpu_wall_ratio": 0.8527,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.113
+        "wall_seconds": 0.087
       },
       "response_body_bytes": 1
     },
@@ -818,15 +819,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "75c2a3adbf78fade591180adf593603d5a4a3d8e0a95556ed3e869fc9e3ee185",
-      "iterations": 45500,
-      "ops_per_cpu_sec": 9083.82,
-      "ops_per_wall_sec": 8171.27,
-      "cpu_seconds": 5.008907,
-      "wall_seconds": 5.568288,
-      "cpu_wall_ratio": 0.8995,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12433.08,
+      "ops_per_wall_sec": 10719.51,
+      "cpu_seconds": 4.02153,
+      "wall_seconds": 4.664391,
+      "cpu_wall_ratio": 0.8622,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.131
+        "wall_seconds": 0.103
       },
       "response_body_bytes": 1
     },
@@ -836,15 +837,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "898f8470dbd13981106e1db36ec693c9bee8d05d96162383827e30d1e56bf736",
-      "iterations": 37400,
-      "ops_per_cpu_sec": 7478.75,
-      "ops_per_wall_sec": 6764.05,
-      "cpu_seconds": 5.000838,
-      "wall_seconds": 5.529232,
-      "cpu_wall_ratio": 0.9044,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 10363.58,
+      "ops_per_wall_sec": 8987.61,
+      "cpu_seconds": 4.824588,
+      "wall_seconds": 5.563215,
+      "cpu_wall_ratio": 0.8672,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.171
+        "wall_seconds": 0.134
       },
       "response_body_bytes": 1
     },
@@ -855,14 +856,14 @@
       "source": "request",
       "workload_fingerprint": "3c88c4126a9f3a0a3b81b58b007be919a6d208eca36a6ac19cf7e0dacfdde28c",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10447.58,
-      "ops_per_wall_sec": 9297.66,
-      "cpu_seconds": 4.785795,
-      "wall_seconds": 5.3777,
-      "cpu_wall_ratio": 0.8899,
+      "ops_per_cpu_sec": 14385.98,
+      "ops_per_wall_sec": 12202.09,
+      "cpu_seconds": 3.475607,
+      "wall_seconds": 4.09766,
+      "cpu_wall_ratio": 0.8482,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.109
+        "wall_seconds": 0.084
       },
       "response_body_bytes": 1
     },
@@ -872,15 +873,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "54f34a964030272be8c551efa5041f359b3ad1db8ba4af11f2cc1e09a7d68567",
-      "iterations": 46100,
-      "ops_per_cpu_sec": 9201.35,
-      "ops_per_wall_sec": 8051.09,
-      "cpu_seconds": 5.010134,
-      "wall_seconds": 5.725933,
-      "cpu_wall_ratio": 0.875,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12202.23,
+      "ops_per_wall_sec": 10203.54,
+      "cpu_seconds": 4.097611,
+      "wall_seconds": 4.900259,
+      "cpu_wall_ratio": 0.8362,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.127
+        "wall_seconds": 0.101
       },
       "response_body_bytes": 1
     },
@@ -890,15 +891,15 @@
       "operation": "PutItem",
       "source": "request",
       "workload_fingerprint": "25bd09e56d651b3b96dd2738bcf8292bc2d942034d3c02002a71e46b1da368b6",
-      "iterations": 25300,
-      "ops_per_cpu_sec": 5045.43,
-      "ops_per_wall_sec": 4237.34,
-      "cpu_seconds": 5.01444,
-      "wall_seconds": 5.970724,
-      "cpu_wall_ratio": 0.8398,
+      "iterations": 29600,
+      "ops_per_cpu_sec": 5902.56,
+      "ops_per_wall_sec": 4775.67,
+      "cpu_seconds": 5.014773,
+      "wall_seconds": 6.19808,
+      "cpu_wall_ratio": 0.8091,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.245
+        "wall_seconds": 0.225
       },
       "response_body_bytes": 1
     },
@@ -909,14 +910,14 @@
       "source": "request",
       "workload_fingerprint": "4cf8352e4a26fd0c0e5e3cab615811f73b4d58fc5e3071f12c81e35ded4e226c",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10108.75,
-      "ops_per_wall_sec": 9032.25,
-      "cpu_seconds": 4.946212,
-      "wall_seconds": 5.535721,
-      "cpu_wall_ratio": 0.8935,
+      "ops_per_cpu_sec": 13646.8,
+      "ops_per_wall_sec": 11640.32,
+      "cpu_seconds": 3.663863,
+      "wall_seconds": 4.295415,
+      "cpu_wall_ratio": 0.853,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.113
+        "wall_seconds": 0.089
       },
       "response_body_bytes": 69
     },
@@ -926,15 +927,15 @@
       "operation": "GetMetricData",
       "source": "request",
       "workload_fingerprint": "3190d6478f0d1ef705edf809b927d9cd7416df25a5ef84c4bcc21a0c4bf2b863",
-      "iterations": 39200,
-      "ops_per_cpu_sec": 7821.19,
-      "ops_per_wall_sec": 7031.74,
-      "cpu_seconds": 5.012026,
-      "wall_seconds": 5.574725,
-      "cpu_wall_ratio": 0.8991,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 10351.95,
+      "ops_per_wall_sec": 8962.55,
+      "cpu_seconds": 4.830006,
+      "wall_seconds": 5.578768,
+      "cpu_wall_ratio": 0.8658,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.147
+        "wall_seconds": 0.117
       },
       "response_body_bytes": 69
     },
@@ -944,15 +945,15 @@
       "operation": "GetMetricData",
       "source": "request",
       "workload_fingerprint": "51afcbd2d98c74410ba0eed015e6d88ccb6577a07d9b982332a0f285a229e6ec",
-      "iterations": 30000,
-      "ops_per_cpu_sec": 5980.39,
-      "ops_per_wall_sec": 5463.6,
-      "cpu_seconds": 5.016392,
-      "wall_seconds": 5.490882,
-      "cpu_wall_ratio": 0.9136,
+      "iterations": 39100,
+      "ops_per_cpu_sec": 7801.45,
+      "ops_per_wall_sec": 6887.14,
+      "cpu_seconds": 5.011888,
+      "wall_seconds": 5.677245,
+      "cpu_wall_ratio": 0.8828,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.192
+        "wall_seconds": 0.156
       },
       "response_body_bytes": 69
     },
@@ -962,15 +963,15 @@
       "operation": "GetMetricData",
       "source": "response",
       "workload_fingerprint": "c0de37307e2293c3cea8eff3af11e3d80d86b57a82db15c02adce188f45741a8",
-      "iterations": 46500,
-      "ops_per_cpu_sec": 9287.48,
-      "ops_per_wall_sec": 8334.43,
-      "cpu_seconds": 5.006739,
-      "wall_seconds": 5.579267,
-      "cpu_wall_ratio": 0.8974,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12381.14,
+      "ops_per_wall_sec": 10669.37,
+      "cpu_seconds": 4.038401,
+      "wall_seconds": 4.686313,
+      "cpu_wall_ratio": 0.8617,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.121
+        "wall_seconds": 0.095
       },
       "response_body_bytes": 1454
     },
@@ -980,15 +981,15 @@
       "operation": "GetMetricData",
       "source": "response",
       "workload_fingerprint": "36b56fcab1e26e4628d05b8e903df72e7b86a04b243b7acf65a70408dadc7630",
-      "iterations": 32400,
-      "ops_per_cpu_sec": 6476.53,
-      "ops_per_wall_sec": 5952.12,
-      "cpu_seconds": 5.002678,
-      "wall_seconds": 5.443441,
-      "cpu_wall_ratio": 0.919,
+      "iterations": 41900,
+      "ops_per_cpu_sec": 8365.97,
+      "ops_per_wall_sec": 7461.31,
+      "cpu_seconds": 5.008382,
+      "wall_seconds": 5.615637,
+      "cpu_wall_ratio": 0.8919,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.169
+        "wall_seconds": 0.136
       },
       "response_body_bytes": 5084
     },
@@ -998,15 +999,15 @@
       "operation": "GetMetricData",
       "source": "response",
       "workload_fingerprint": "44d6372565b2c3ce8b2aa770de612216aaf1d774dbab6256df3ae489f7ecf0b1",
-      "iterations": 6300,
-      "ops_per_cpu_sec": 1243.67,
-      "ops_per_wall_sec": 1199.68,
-      "cpu_seconds": 5.065659,
-      "wall_seconds": 5.251409,
-      "cpu_wall_ratio": 0.9646,
+      "iterations": 7600,
+      "ops_per_cpu_sec": 1505.56,
+      "ops_per_wall_sec": 1439.64,
+      "cpu_seconds": 5.047939,
+      "wall_seconds": 5.279089,
+      "cpu_wall_ratio": 0.9562,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.84
+        "wall_seconds": 0.69
       },
       "response_body_bytes": 56873
     },
@@ -1017,14 +1018,14 @@
       "source": "request",
       "workload_fingerprint": "ec301fb793a0b13ce85838bfd3121af60a81fd9f8768a50a2eddb4683a314e67",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11607.07,
-      "ops_per_wall_sec": 10200.0,
-      "cpu_seconds": 4.307718,
-      "wall_seconds": 4.901961,
-      "cpu_wall_ratio": 0.8788,
+      "ops_per_cpu_sec": 15707.42,
+      "ops_per_wall_sec": 13139.7,
+      "cpu_seconds": 3.18321,
+      "wall_seconds": 3.805261,
+      "cpu_wall_ratio": 0.8365,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.098
+        "wall_seconds": 0.077
       },
       "response_body_bytes": 69
     },
@@ -1035,14 +1036,14 @@
       "source": "request",
       "workload_fingerprint": "daef0dde14acc3f02358e6646c78e45c1bf3f83f79db0f9be31a4a22fee74c58",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10804.61,
-      "ops_per_wall_sec": 9571.53,
-      "cpu_seconds": 4.627655,
-      "wall_seconds": 5.223824,
-      "cpu_wall_ratio": 0.8859,
+      "ops_per_cpu_sec": 14574.31,
+      "ops_per_wall_sec": 12311.68,
+      "cpu_seconds": 3.430693,
+      "wall_seconds": 4.061183,
+      "cpu_wall_ratio": 0.8448,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.106
+        "wall_seconds": 0.083
       },
       "response_body_bytes": 69
     },
@@ -1052,15 +1053,15 @@
       "operation": "PutMetricData",
       "source": "request",
       "workload_fingerprint": "8974455b61977f07e6381efc24b51dc43b3b5fd39739a1e45aacec2f4b5823a1",
-      "iterations": 42000,
-      "ops_per_cpu_sec": 8392.41,
-      "ops_per_wall_sec": 7548.91,
-      "cpu_seconds": 5.004523,
-      "wall_seconds": 5.563715,
-      "cpu_wall_ratio": 0.8995,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 11054.72,
+      "ops_per_wall_sec": 9613.76,
+      "cpu_seconds": 4.522954,
+      "wall_seconds": 5.200879,
+      "cpu_wall_ratio": 0.8697,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.136
+        "wall_seconds": 0.108
       },
       "response_body_bytes": 69
     },
@@ -1070,15 +1071,15 @@
       "operation": "PutMetricData",
       "source": "request",
       "workload_fingerprint": "b7abadac183eac7d54cbe5acea088f3a999ff2040bb17e91ec67d05f3ecfc8b3",
-      "iterations": 14400,
-      "ops_per_cpu_sec": 2860.97,
-      "ops_per_wall_sec": 2647.04,
-      "cpu_seconds": 5.033265,
-      "wall_seconds": 5.440032,
-      "cpu_wall_ratio": 0.9252,
+      "iterations": 17100,
+      "ops_per_cpu_sec": 3416.8,
+      "ops_per_wall_sec": 3100.94,
+      "cpu_seconds": 5.00468,
+      "wall_seconds": 5.514453,
+      "cpu_wall_ratio": 0.9076,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.394
+        "wall_seconds": 0.341
       },
       "response_body_bytes": 69
     },
@@ -1089,14 +1090,14 @@
       "source": "request",
       "workload_fingerprint": "e9851a499c47c5d43ae6cd65e90b86b7b2061b20e194091b1850a934f6db88e4",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11053.16,
-      "ops_per_wall_sec": 9910.21,
-      "cpu_seconds": 4.523595,
-      "wall_seconds": 5.045302,
-      "cpu_wall_ratio": 0.8966,
+      "ops_per_cpu_sec": 14835.87,
+      "ops_per_wall_sec": 12696.74,
+      "cpu_seconds": 3.370209,
+      "wall_seconds": 3.938019,
+      "cpu_wall_ratio": 0.8558,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.103
+        "wall_seconds": 0.081
       },
       "response_body_bytes": 2
     },
@@ -1106,15 +1107,15 @@
       "operation": "CopyObject",
       "source": "request",
       "workload_fingerprint": "92c84a4214363778d90abc74826ad0956ee7a2e9e8a5ed3e00358d2655529ab3",
-      "iterations": 28000,
-      "ops_per_cpu_sec": 5584.63,
-      "ops_per_wall_sec": 5147.64,
-      "cpu_seconds": 5.013763,
-      "wall_seconds": 5.439391,
-      "cpu_wall_ratio": 0.9218,
+      "iterations": 41000,
+      "ops_per_cpu_sec": 8183.78,
+      "ops_per_wall_sec": 7272.55,
+      "cpu_seconds": 5.009912,
+      "wall_seconds": 5.637637,
+      "cpu_wall_ratio": 0.8887,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.201
+        "wall_seconds": 0.141
       },
       "response_body_bytes": 2
     },
@@ -1125,14 +1126,14 @@
       "source": "response",
       "workload_fingerprint": "111d0f97659521f8d863492b9005e9e13dcd61fc07e163bbc9e083d9b54b9ccb",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11118.89,
-      "ops_per_wall_sec": 9974.63,
-      "cpu_seconds": 4.496852,
-      "wall_seconds": 5.012717,
-      "cpu_wall_ratio": 0.8971,
+      "ops_per_cpu_sec": 14866.4,
+      "ops_per_wall_sec": 12702.96,
+      "cpu_seconds": 3.36329,
+      "wall_seconds": 3.936091,
+      "cpu_wall_ratio": 0.8545,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.102
+        "wall_seconds": 0.08
       },
       "response_body_bytes": 2
     },
@@ -1142,15 +1143,15 @@
       "operation": "CopyObject",
       "source": "response",
       "workload_fingerprint": "99bfd89d8268db67eef4a033088e702b2b1b59faf45db5ae140568265be21c83",
-      "iterations": 49400,
-      "ops_per_cpu_sec": 9869.16,
-      "ops_per_wall_sec": 8917.33,
-      "cpu_seconds": 5.005493,
-      "wall_seconds": 5.539773,
-      "cpu_wall_ratio": 0.9036,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 13278.58,
+      "ops_per_wall_sec": 11463.11,
+      "cpu_seconds": 3.765463,
+      "wall_seconds": 4.361819,
+      "cpu_wall_ratio": 0.8633,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.114
+        "wall_seconds": 0.089
       },
       "response_body_bytes": 272
     },
@@ -1161,14 +1162,14 @@
       "source": "request",
       "workload_fingerprint": "e53399ce1926e731a849e985edb0dfe8d151a9e0273c1f4bb0d48034147953d6",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10200.87,
-      "ops_per_wall_sec": 9091.5,
-      "cpu_seconds": 4.901542,
-      "wall_seconds": 5.499644,
-      "cpu_wall_ratio": 0.8912,
+      "ops_per_cpu_sec": 13776.75,
+      "ops_per_wall_sec": 11762.32,
+      "cpu_seconds": 3.629302,
+      "wall_seconds": 4.25086,
+      "cpu_wall_ratio": 0.8538,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.112
+        "wall_seconds": 0.087
       },
       "response_body_bytes": 2
     },
@@ -1179,14 +1180,14 @@
       "source": "request",
       "workload_fingerprint": "da1cc140dbee0ab30c614d8d282541e8d044b2b7a6e7ce3eeec0f4a9d6e31b9f",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10068.65,
-      "ops_per_wall_sec": 8975.17,
-      "cpu_seconds": 4.96591,
-      "wall_seconds": 5.570923,
-      "cpu_wall_ratio": 0.8914,
+      "ops_per_cpu_sec": 13611.6,
+      "ops_per_wall_sec": 11591.42,
+      "cpu_seconds": 3.673339,
+      "wall_seconds": 4.313534,
+      "cpu_wall_ratio": 0.8516,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.114
+        "wall_seconds": 0.088
       },
       "response_body_bytes": 2
     },
@@ -1196,15 +1197,15 @@
       "operation": "PutObject",
       "source": "request",
       "workload_fingerprint": "b4c416099a1ad40e0a598cf9d4e0f012981c4a63321a06b1f4237d55b807eb70",
-      "iterations": 12400,
-      "ops_per_cpu_sec": 2475.31,
-      "ops_per_wall_sec": 2196.19,
-      "cpu_seconds": 5.009465,
-      "wall_seconds": 5.646151,
-      "cpu_wall_ratio": 0.8872,
+      "iterations": 13400,
+      "ops_per_cpu_sec": 2664.22,
+      "ops_per_wall_sec": 2343.55,
+      "cpu_seconds": 5.029606,
+      "wall_seconds": 5.717811,
+      "cpu_wall_ratio": 0.8796,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.458
+        "wall_seconds": 0.428
       },
       "response_body_bytes": 2
     },
@@ -1214,15 +1215,15 @@
       "operation": "GetObject",
       "source": "response",
       "workload_fingerprint": "acc7dac29b6b0dc1b2086be753bbe1e82c41cd519efcb482a48f67253a4a1682",
-      "iterations": 48800,
-      "ops_per_cpu_sec": 9740.19,
-      "ops_per_wall_sec": 8861.98,
-      "cpu_seconds": 5.010171,
-      "wall_seconds": 5.506667,
-      "cpu_wall_ratio": 0.9098,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12996.93,
+      "ops_per_wall_sec": 11334.63,
+      "cpu_seconds": 3.847062,
+      "wall_seconds": 4.41126,
+      "cpu_wall_ratio": 0.8721,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.115
+        "wall_seconds": 0.091
       },
       "response_body_bytes": 1
     },
@@ -1232,15 +1233,15 @@
       "operation": "GetObject",
       "source": "response",
       "workload_fingerprint": "151cf63032a3bf5858d28ecfc7be960a01e31f46afa238c6ace44cdae0c8cf03",
-      "iterations": 48300,
-      "ops_per_cpu_sec": 9653.97,
-      "ops_per_wall_sec": 8740.47,
-      "cpu_seconds": 5.003125,
-      "wall_seconds": 5.52602,
-      "cpu_wall_ratio": 0.9054,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12850.87,
+      "ops_per_wall_sec": 11165.99,
+      "cpu_seconds": 3.890788,
+      "wall_seconds": 4.477882,
+      "cpu_wall_ratio": 0.8689,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.116
+        "wall_seconds": 0.091
       },
       "response_body_bytes": 1000
     },
@@ -1250,15 +1251,15 @@
       "operation": "GetObject",
       "source": "response",
       "workload_fingerprint": "466a30c814fc5574027bac5e1b06b372731f1d21fc9e1efe17c617bacc0137cd",
-      "iterations": 21800,
-      "ops_per_cpu_sec": 4341.46,
-      "ops_per_wall_sec": 3873.58,
-      "cpu_seconds": 5.021348,
-      "wall_seconds": 5.627864,
-      "cpu_wall_ratio": 0.8922,
+      "iterations": 24500,
+      "ops_per_cpu_sec": 4886.48,
+      "ops_per_wall_sec": 4262.48,
+      "cpu_seconds": 5.013837,
+      "wall_seconds": 5.747831,
+      "cpu_wall_ratio": 0.8723,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.262
+        "wall_seconds": 0.239
       },
       "response_body_bytes": 256000
     },
@@ -1269,14 +1270,14 @@
       "source": "request",
       "workload_fingerprint": "f84b7edaa7e7ba68c115b71c6eb85fd6c24c1e1e53009cded777baaa28f70e72",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11071.86,
-      "ops_per_wall_sec": 9915.19,
-      "cpu_seconds": 4.515954,
-      "wall_seconds": 5.042768,
-      "cpu_wall_ratio": 0.8955,
+      "ops_per_cpu_sec": 14791.16,
+      "ops_per_wall_sec": 12684.71,
+      "cpu_seconds": 3.380399,
+      "wall_seconds": 3.941753,
+      "cpu_wall_ratio": 0.8576,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.102
+        "wall_seconds": 0.081
       },
       "response_body_bytes": 19
     },
@@ -1286,15 +1287,15 @@
       "operation": "CopyObject",
       "source": "request",
       "workload_fingerprint": "b4229508bd91bb0866e819aedb65f46e9e5df4a0b6831aadb55193c38fc03eb1",
-      "iterations": 28000,
-      "ops_per_cpu_sec": 5591.69,
-      "ops_per_wall_sec": 5152.28,
-      "cpu_seconds": 5.007433,
-      "wall_seconds": 5.434483,
-      "cpu_wall_ratio": 0.9214,
+      "iterations": 40900,
+      "ops_per_cpu_sec": 8166.7,
+      "ops_per_wall_sec": 7266.36,
+      "cpu_seconds": 5.008144,
+      "wall_seconds": 5.628681,
+      "cpu_wall_ratio": 0.8898,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.199
+        "wall_seconds": 0.141
       },
       "response_body_bytes": 19
     },
@@ -1305,14 +1306,14 @@
       "source": "response",
       "workload_fingerprint": "bafd32f6c17261211e09df2e398996510c38aa7b1f52927083d6885bf4d3d955",
       "iterations": 50000,
-      "ops_per_cpu_sec": 11136.45,
-      "ops_per_wall_sec": 9948.43,
-      "cpu_seconds": 4.489763,
-      "wall_seconds": 5.025916,
-      "cpu_wall_ratio": 0.8933,
+      "ops_per_cpu_sec": 14826.15,
+      "ops_per_wall_sec": 12668.74,
+      "cpu_seconds": 3.372421,
+      "wall_seconds": 3.946722,
+      "cpu_wall_ratio": 0.8545,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.102
+        "wall_seconds": 0.081
       },
       "response_body_bytes": 19
     },
@@ -1322,15 +1323,15 @@
       "operation": "CopyObject",
       "source": "response",
       "workload_fingerprint": "89a7d4109ef84c94ebcfd578a32e6700a06852ddd4c707b997a7bd9d6de9382c",
-      "iterations": 47500,
-      "ops_per_cpu_sec": 9491.41,
-      "ops_per_wall_sec": 8584.7,
-      "cpu_seconds": 5.004523,
-      "wall_seconds": 5.533102,
-      "cpu_wall_ratio": 0.9045,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12747.27,
+      "ops_per_wall_sec": 11073.56,
+      "cpu_seconds": 3.922407,
+      "wall_seconds": 4.515258,
+      "cpu_wall_ratio": 0.8687,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.118
+        "wall_seconds": 0.093
       },
       "response_body_bytes": 454
     },
@@ -1341,14 +1342,14 @@
       "source": "request",
       "workload_fingerprint": "536516287a4d12bcca50ae542dc5e897e259ffdeeb68f92c4ea607e872269b7c",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10429.81,
-      "ops_per_wall_sec": 9284.68,
-      "cpu_seconds": 4.793951,
-      "wall_seconds": 5.385216,
-      "cpu_wall_ratio": 0.8902,
+      "ops_per_cpu_sec": 13951.37,
+      "ops_per_wall_sec": 11900.45,
+      "cpu_seconds": 3.583877,
+      "wall_seconds": 4.201521,
+      "cpu_wall_ratio": 0.853,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.109
+        "wall_seconds": 0.086
       },
       "response_body_bytes": 0
     },
@@ -1359,14 +1360,14 @@
       "source": "request",
       "workload_fingerprint": "113c2ea3abdcd3712c204c2c355dd50a4486e65cfafa2aa5b77276de65e53a2c",
       "iterations": 50000,
-      "ops_per_cpu_sec": 10263.37,
-      "ops_per_wall_sec": 9117.35,
-      "cpu_seconds": 4.871694,
-      "wall_seconds": 5.484049,
-      "cpu_wall_ratio": 0.8883,
+      "ops_per_cpu_sec": 13683.7,
+      "ops_per_wall_sec": 11665.6,
+      "cpu_seconds": 3.653983,
+      "wall_seconds": 4.286105,
+      "cpu_wall_ratio": 0.8525,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.112
+        "wall_seconds": 0.087
       },
       "response_body_bytes": 0
     },
@@ -1376,15 +1377,15 @@
       "operation": "PutObject",
       "source": "request",
       "workload_fingerprint": "eaa6c93eab495cf96291d751b13ed9e3d3df717f4f9038ea9b3bc1594b235280",
-      "iterations": 12500,
-      "ops_per_cpu_sec": 2481.44,
-      "ops_per_wall_sec": 2204.72,
-      "cpu_seconds": 5.037391,
-      "wall_seconds": 5.669651,
-      "cpu_wall_ratio": 0.8885,
+      "iterations": 13300,
+      "ops_per_cpu_sec": 2658.46,
+      "ops_per_wall_sec": 2340.03,
+      "cpu_seconds": 5.002888,
+      "wall_seconds": 5.683698,
+      "cpu_wall_ratio": 0.8802,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.456
+        "wall_seconds": 0.429
       },
       "response_body_bytes": 0
     },
@@ -1394,15 +1395,15 @@
       "operation": "GetObject",
       "source": "response",
       "workload_fingerprint": "acc7dac29b6b0dc1b2086be753bbe1e82c41cd519efcb482a48f67253a4a1682",
-      "iterations": 48600,
-      "ops_per_cpu_sec": 9718.83,
-      "ops_per_wall_sec": 8830.22,
-      "cpu_seconds": 5.0006,
-      "wall_seconds": 5.503824,
-      "cpu_wall_ratio": 0.9086,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 13134.41,
+      "ops_per_wall_sec": 11449.84,
+      "cpu_seconds": 3.806795,
+      "wall_seconds": 4.366873,
+      "cpu_wall_ratio": 0.8717,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.115
+        "wall_seconds": 0.09
       },
       "response_body_bytes": 1
     },
@@ -1412,15 +1413,15 @@
       "operation": "GetObject",
       "source": "response",
       "workload_fingerprint": "151cf63032a3bf5858d28ecfc7be960a01e31f46afa238c6ace44cdae0c8cf03",
-      "iterations": 48300,
-      "ops_per_cpu_sec": 9651.47,
-      "ops_per_wall_sec": 8726.49,
-      "cpu_seconds": 5.004419,
-      "wall_seconds": 5.534874,
-      "cpu_wall_ratio": 0.9042,
+      "iterations": 50000,
+      "ops_per_cpu_sec": 12950.93,
+      "ops_per_wall_sec": 11249.3,
+      "cpu_seconds": 3.860725,
+      "wall_seconds": 4.444722,
+      "cpu_wall_ratio": 0.8686,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.116
+        "wall_seconds": 0.09
       },
       "response_body_bytes": 1000
     },
@@ -1430,15 +1431,15 @@
       "operation": "GetObject",
       "source": "response",
       "workload_fingerprint": "466a30c814fc5574027bac5e1b06b372731f1d21fc9e1efe17c617bacc0137cd",
-      "iterations": 21800,
-      "ops_per_cpu_sec": 4350.05,
-      "ops_per_wall_sec": 3876.11,
-      "cpu_seconds": 5.011438,
-      "wall_seconds": 5.62419,
-      "cpu_wall_ratio": 0.8911,
+      "iterations": 24700,
+      "ops_per_cpu_sec": 4926.53,
+      "ops_per_wall_sec": 4303.47,
+      "cpu_seconds": 5.01367,
+      "wall_seconds": 5.739551,
+      "cpu_wall_ratio": 0.8735,
       "warmup": {
         "iterations": 1000,
-        "wall_seconds": 0.258
+        "wall_seconds": 0.236
       },
       "response_body_bytes": 256000
     }
@@ -1446,35 +1447,35 @@
   "summary": {
     "protocols": {
       "AwsJson10": {
-        "ops_per_cpu_sec": 8966.62,
+        "ops_per_cpu_sec": 12201.75,
         "benchmark_count": 22
       },
       "RpcV2Cbor": {
-        "ops_per_cpu_sec": 8663.62,
+        "ops_per_cpu_sec": 12027.99,
         "benchmark_count": 19
       },
       "AwsQuery": {
-        "ops_per_cpu_sec": 6349.47,
+        "ops_per_cpu_sec": 8264.31,
         "benchmark_count": 10
       },
       "RestJson1": {
-        "ops_per_cpu_sec": 7668.26,
+        "ops_per_cpu_sec": 9977.05,
         "benchmark_count": 10
       },
       "RestXml": {
-        "ops_per_cpu_sec": 7675.05,
+        "ops_per_cpu_sec": 9970.56,
         "benchmark_count": 10
       }
     },
     "overall": {
-      "ops_per_cpu_sec": 8099.17,
+      "ops_per_cpu_sec": 10870.68,
       "benchmark_count": 71,
       "aggregation": "geometric_mean"
     },
     "cpu_wall_ratio": {
-      "min": 0.8398,
-      "max": 0.9646,
-      "mean": 0.8975
+      "min": 0.8091,
+      "max": 0.9562,
+      "mean": 0.8609
     }
   }
 }
