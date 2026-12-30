@@ -285,6 +285,7 @@ async fn acquire_and_dispatch(
                 }
             }
             DispatchTarget::H2(activation) => {
+                crate::client::expect_continue::send_without_waiting(&mut request);
                 match h2::dispatch(&context, request, activation).await? {
                     H2DispatchOutcome::Response(response) => return Ok(response),
                     H2DispatchOutcome::NotAccepted(unaccepted) => {

@@ -98,6 +98,12 @@ pub(crate) enum H2Event {
         connection_id: H2ConnectionId,
         stream_id: u32,
     },
+    /// A retained request body was read through end-of-stream.
+    RequestBodyReceived {
+        connection_id: H2ConnectionId,
+        stream_id: u32,
+        len: usize,
+    },
     ResetSent {
         connection_id: H2ConnectionId,
         stream_id: u32,
@@ -1013,7 +1019,7 @@ async fn run_stream(
                     connection_id,
                     stream_id,
                 });
-                receive_request_body(held_request).await?;
+                receive_request_body(held_request, &state, connection_id, stream_id).await?;
                 return Ok(());
             }
 
@@ -1102,13 +1108,16 @@ async fn run_stream(
             }
         }
     }
-    receive_request_body(held_request).await?;
+    receive_request_body(held_request, &state, connection_id, stream_id).await?;
     Ok(())
 }
 
 /// Waits for the test, then consumes a retained request body through end-of-stream.
 async fn receive_request_body(
     held_request: Option<(RecvStream, GateWaiter)>,
+    state: &SharedState,
+    connection_id: H2ConnectionId,
+    stream_id: u32,
 ) -> Result<(), H2HarnessError> {
     let Some((mut request_body, receive)) = held_request else {
         return Ok(());
@@ -1117,6 +1126,7 @@ async fn receive_request_body(
         .wait()
         .await
         .map_err(|err| H2HarnessError::new(format!("H2 request-body gate failed: {err}")))?;
+    let mut len = 0;
     while let Some(chunk) = request_body.data().await {
         let chunk = chunk.map_err(|err| {
             H2HarnessError::new(format!("failed while receiving H2 request body: {err}"))
@@ -1127,7 +1137,13 @@ async fn receive_request_body(
             .map_err(|err| {
                 H2HarnessError::new(format!("failed to release H2 request capacity: {err}"))
             })?;
+        len += chunk.len();
     }
+    state.record_event(H2Event::RequestBodyReceived {
+        connection_id,
+        stream_id,
+        len,
+    });
     Ok(())
 }
 

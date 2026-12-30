@@ -4,6 +4,7 @@
  */
 
 mod dns;
+mod expect_continue;
 pub mod pool;
 /// Proxy configuration
 pub mod proxy;
@@ -149,6 +150,7 @@ pub struct ConnectorBuilder<Tls = TlsUnset> {
     enable_tcp_nodelay: bool,
     interface: Option<String>,
     proxy_config: Option<proxy::ProxyConfig>,
+    expect_continue_timeout: Option<Duration>,
     #[allow(unused)]
     tls: Tls,
 }
@@ -170,6 +172,7 @@ impl<Tls: Default> Default for ConnectorBuilder<Tls> {
             enable_tcp_nodelay: true,
             interface: None,
             proxy_config: None,
+            expect_continue_timeout: None,
             tls: Tls::default(),
         }
     }
@@ -202,6 +205,7 @@ impl ConnectorBuilder<TlsUnset> {
             proxy_config: self.proxy_config,
             pool_idle_timeout: self.pool_idle_timeout,
             pool_max_idle_per_host: self.pool_max_idle_per_host,
+            expect_continue_timeout: self.expect_continue_timeout,
             tls: TlsProviderSelected {
                 provider,
                 context: TlsContext::default(),
@@ -274,7 +278,9 @@ impl<Any> ConnectorBuilder<Any> {
         let read_timeout = match read_timeout {
             Some(duration) => timeout::HttpReadTimeout::new(
                 base,
-                sleep_impl.expect("a sleep impl must be provided in order to have a read timeout"),
+                sleep_impl
+                    .clone()
+                    .expect("a sleep impl must be provided in order to have a read timeout"),
                 duration,
             ),
             None => timeout::HttpReadTimeout::no_timeout(base),
@@ -290,6 +296,10 @@ impl<Any> ConnectorBuilder<Any> {
                 client: read_timeout,
                 proxy_matcher,
                 time_source: self.time_source,
+                expect_continue_timeout: self
+                    .expect_continue_timeout
+                    .unwrap_or(expect_continue::DEFAULT_TIMEOUT),
+                sleep_impl,
             }),
         }
     }
@@ -327,6 +337,25 @@ impl<Any> ConnectorBuilder<Any> {
     /// [`default_async_sleep`].
     pub fn set_sleep_impl(&mut self, sleep_impl: Option<SharedAsyncSleep>) -> &mut Self {
         self.sleep_impl = sleep_impl;
+        self
+    }
+
+    /// Set how long a request carrying `Expect: 100-continue` waits for `100 Continue`
+    /// before it sends the body anyway. Defaults to one second.
+    ///
+    /// The request body is held until the server sends `100 Continue`. If a final response
+    /// arrives first, the body is never sent and the connection is closed. Over HTTP/2 the
+    /// body is sent without waiting.
+    pub fn expect_continue_timeout(mut self, timeout: Duration) -> Self {
+        self.expect_continue_timeout = Some(timeout);
+        self
+    }
+
+    /// Set how long a request carrying `Expect: 100-continue` waits for `100 Continue`.
+    ///
+    /// Pass `None` to use the default of one second.
+    pub fn set_expect_continue_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
+        self.expect_continue_timeout = timeout;
         self
     }
 
@@ -541,6 +570,8 @@ struct Adapter<C> {
     >,
     proxy_matcher: Option<Matcher>,
     time_source: SharedTimeSource,
+    expect_continue_timeout: Duration,
+    sleep_impl: Option<SharedAsyncSleep>,
 }
 
 impl<C> fmt::Debug for Adapter<C> {
@@ -647,8 +678,20 @@ where
         };
 
         self.add_proxy_auth_header(&mut request);
-
         let capture_connection = capture_connection(&mut request);
+        let negotiated = capture_connection.clone();
+        let gate = expect_continue::hold_body(
+            &mut request,
+            self.expect_continue_timeout,
+            self.sleep_impl.as_ref(),
+            Some(Box::new(move || {
+                negotiated
+                    .connection_metadata()
+                    .as_ref()
+                    .is_some_and(|connected| connected.is_negotiated_h2())
+            })),
+        );
+
         if let Some(capture_smithy_connection) =
             request.extensions().get::<CaptureSmithyConnection>()
         {
@@ -660,8 +703,11 @@ where
         let fut = client.call(request);
         HttpConnectorFuture::new(async move {
             let result = match fut.await {
-                Ok(response) => HttpResponse::try_from(response.map(SdkBody::from_body_1_x))
-                    .map_err(|err| ConnectorError::other(err.into(), None)),
+                Ok(response) => HttpResponse::try_from(expect_continue::on_response(
+                    gate,
+                    response.map(SdkBody::from_body_1_x),
+                ))
+                .map_err(|err| ConnectorError::other(err.into(), None)),
                 Err(err) => Err(downcast_error(err)),
             };
             if let Some(timer) = connector_call_timer {
@@ -845,6 +891,7 @@ pub struct Builder<Tls = TlsUnset> {
     client_builder: Option<hyper_util::client::legacy::Builder>,
     pool_idle_timeout: Option<Option<Duration>>,
     pool_max_idle_per_host: Option<usize>,
+    expect_continue_timeout: Option<Duration>,
     #[allow(unused)]
     tls_provider: Tls,
 }
@@ -928,8 +975,13 @@ cfg_tls! {
                 self.pool_idle_timeout,
                 self.pool_max_idle_per_host,
                 move |client_builder, settings, runtime_components| {
-                    let builder = new_conn_builder(client_builder, settings, runtime_components)
-                        .tls_provider(self.tls_provider.provider.clone())
+                    let builder = new_conn_builder(
+                        client_builder,
+                        settings,
+                        runtime_components,
+                        self.expect_continue_timeout,
+                    )
+                    .tls_provider(self.tls_provider.provider.clone())
                         .tls_context(self.tls_provider.context.clone());
                     builder.build()
                 },
@@ -946,8 +998,13 @@ cfg_tls! {
                 self.pool_idle_timeout,
                 self.pool_max_idle_per_host,
                 move |client_builder, settings, runtime_components| {
-                    let builder = new_conn_builder(client_builder, settings, runtime_components)
-                        .tls_provider(self.tls_provider.provider.clone())
+                    let builder = new_conn_builder(
+                        client_builder,
+                        settings,
+                        runtime_components,
+                        self.expect_continue_timeout,
+                    )
+                    .tls_provider(self.tls_provider.provider.clone())
                         .tls_context(self.tls_provider.context.clone());
                     builder.build_with_resolver(resolver.clone())
                 },
@@ -1055,6 +1112,43 @@ impl<Any> Builder<Any> {
         self.pool_max_idle_per_host = val;
         self
     }
+
+    /// Sets how long a request carrying `Expect: 100-continue` waits for `100 Continue`
+    /// before it sends the body anyway. Defaults to one second.
+    ///
+    /// The request body is held until the server sends `100 Continue`. If a final response
+    /// arrives first, the body is never sent and the connection is closed. Over HTTP/2 the
+    /// body is sent without waiting. Not applied by `build_with_connector_fn`, whose function
+    /// builds its own connector.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # #[cfg(feature = "rustls-aws-lc")]
+    /// # {
+    /// use aws_smithy_http_client::{Builder, tls};
+    /// use std::time::Duration;
+    ///
+    /// let client = Builder::new()
+    ///     .expect_continue_timeout(Duration::from_secs(2))
+    ///     .tls_provider(tls::Provider::Rustls(tls::rustls_provider::CryptoMode::AwsLc))
+    ///     .build_https();
+    /// # }
+    /// ```
+    pub fn expect_continue_timeout(mut self, timeout: Duration) -> Self {
+        self.expect_continue_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets how long a request carrying `Expect: 100-continue` waits for `100 Continue`.
+    ///
+    /// Pass `None` to use the default of one second.
+    ///
+    /// This is the mutable version of [`expect_continue_timeout`](Self::expect_continue_timeout).
+    pub fn set_expect_continue_timeout(&mut self, timeout: Option<Duration>) -> &mut Self {
+        self.expect_continue_timeout = timeout;
+        self
+    }
 }
 
 impl Builder<TlsUnset> {
@@ -1090,7 +1184,12 @@ impl Builder<TlsUnset> {
             self.pool_idle_timeout,
             self.pool_max_idle_per_host,
             move |client_builder, settings, runtime_components| {
-                let builder = new_conn_builder(client_builder, settings, runtime_components);
+                let builder = new_conn_builder(
+                    client_builder,
+                    settings,
+                    runtime_components,
+                    self.expect_continue_timeout,
+                );
                 builder.build_http()
             },
         )
@@ -1102,6 +1201,7 @@ impl Builder<TlsUnset> {
             client_builder: self.client_builder,
             pool_idle_timeout: self.pool_idle_timeout,
             pool_max_idle_per_host: self.pool_max_idle_per_host,
+            expect_continue_timeout: self.expect_continue_timeout,
             tls_provider: TlsProviderSelected {
                 provider,
                 context: TlsContext::default(),
@@ -1156,7 +1256,7 @@ where
         pool_idle_timeout,
         pool_max_idle_per_host,
         move |client_builder, settings, runtime_components| {
-            let builder = new_conn_builder(client_builder, settings, runtime_components);
+            let builder = new_conn_builder(client_builder, settings, runtime_components, None);
             builder.wrap_connector(tcp_connector_fn())
         },
     )
@@ -1166,9 +1266,11 @@ fn new_conn_builder(
     client_builder: hyper_util::client::legacy::Builder,
     settings: Option<&HttpConnectorSettings>,
     runtime_components: Option<&RuntimeComponents>,
+    expect_continue_timeout: Option<Duration>,
 ) -> ConnectorBuilder {
     let mut builder = Connector::builder().hyper_builder(client_builder);
     builder.set_connector_settings(settings.cloned());
+    builder.set_expect_continue_timeout(expect_continue_timeout);
     if let Some(components) = runtime_components {
         builder.set_sleep_impl(components.sleep_impl());
         if let Some(time_source) = components.time_source() {
@@ -1180,6 +1282,28 @@ fn new_conn_builder(
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn expect_continue_timeout_setters_store_and_clear_the_value() {
+        let wait = std::time::Duration::from_secs(3);
+        assert_eq!(None, super::Connector::builder().expect_continue_timeout);
+        let mut connector = super::Connector::builder().expect_continue_timeout(wait);
+        assert_eq!(Some(wait), connector.expect_continue_timeout);
+        assert_eq!(
+            None,
+            connector
+                .set_expect_continue_timeout(None)
+                .expect_continue_timeout
+        );
+        let mut client = super::Builder::new().expect_continue_timeout(wait);
+        assert_eq!(Some(wait), client.expect_continue_timeout);
+        assert_eq!(
+            None,
+            client
+                .set_expect_continue_timeout(None)
+                .expect_continue_timeout
+        );
+    }
+
     use std::io::{Error, ErrorKind};
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1406,6 +1530,96 @@ mod test {
         fn call(&mut self, _req: Uri) -> Self::Future {
             std::future::ready(Ok(self.inner.clone()))
         }
+    }
+
+    /// Hands a duplex stream to the client as a connection that negotiated HTTP/2.
+    #[derive(Clone)]
+    struct NegotiatedH2(Arc<Mutex<hyper_util::rt::TokioIo<tokio::io::DuplexStream>>>);
+
+    impl Connection for NegotiatedH2 {
+        fn connected(&self) -> Connected {
+            Connected::new().negotiated_h2()
+        }
+    }
+
+    impl Read for NegotiatedH2 {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: ReadBufCursor<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_read(cx, buf)
+        }
+    }
+
+    impl Write for NegotiatedH2 {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<Result<usize, Error>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, buf)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_shutdown(cx)
+        }
+    }
+
+    /// Hyper never reports `100 Continue` over HTTP/2, so the body must not wait for it.
+    #[tokio::test]
+    async fn expect_continue_body_is_sent_at_once_over_negotiated_http2() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::body::Bytes;
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let received = Arc::new(Mutex::new(None));
+        let sink = received.clone();
+        tokio::spawn(
+            hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(
+                TokioIo::new(server_io),
+                hyper::service::service_fn(
+                    move |request: http_1x::Request<hyper::body::Incoming>| {
+                        let sink = sink.clone();
+                        async move {
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            *sink.lock().unwrap() = Some(body);
+                            Ok::<_, std::convert::Infallible>(http_1x::Response::new(Full::new(
+                                Bytes::new(),
+                            )))
+                        }
+                    },
+                ),
+            ),
+        );
+        let connector = TestConnection {
+            inner: NegotiatedH2(Arc::new(Mutex::new(TokioIo::new(client_io)))),
+        };
+        let adapter = Connector::builder()
+            .sleep_impl(SharedAsyncSleep::new(TokioSleep::new()))
+            .expect_continue_timeout(Duration::from_secs(60))
+            .wrap_connector(connector)
+            .adapter;
+        let mut request = HttpRequest::new(SdkBody::from("held body"));
+        request.set_method("PUT").unwrap();
+        request.set_uri("http://example.com/").unwrap();
+        request.headers_mut().insert("content-length", "9");
+        request.headers_mut().insert("expect", "100-continue");
+
+        let response = tokio::time::timeout(Duration::from_secs(10), adapter.call(request))
+            .await
+            .expect("the body waited for `100 Continue`")
+            .expect("the request succeeds");
+        assert_eq!(200, response.status().as_u16());
+        assert_eq!(
+            Some(Bytes::from_static(b"held body")),
+            received.lock().unwrap().take()
+        );
     }
 
     #[tokio::test]

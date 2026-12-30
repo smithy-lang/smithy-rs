@@ -641,6 +641,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn expect_header_is_not_signed() {
+        let identity = &Credentials::for_tests().into();
+        let params = v4::SigningParams {
+            identity,
+            region: "us-east-1",
+            name: "s3",
+            time: parse_date_time("20150830T123600Z").unwrap(),
+            settings: SigningSettings::default(),
+        }
+        .into();
+        let signature = |expect: Option<&str>| {
+            let mut builder = http::Request::builder()
+                .method("PUT")
+                .uri("https://bucket.s3.us-east-1.amazonaws.com/key");
+            if let Some(expect) = expect {
+                builder = builder.header("expect", expect);
+            }
+            let request = builder.body("").unwrap().into();
+            let out = sign(SignableRequest::from(&request), &params).unwrap();
+            let mut signed = request.as_http_request();
+            out.output.apply_to_request_http1x(&mut signed);
+            let authorization = signed.headers()["authorization"]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            (out.signature, authorization)
+        };
+        let (with_expect, authorization) = signature(Some("100-continue"));
+        let (without_expect, _) = signature(None);
+        assert!(!authorization.contains("expect"), "{authorization}");
+        assert_eq!(with_expect, without_expect);
+    }
+
     // Sigv4A suite tests
     #[cfg(feature = "sigv4a")]
     mod v4a_suite {

@@ -307,6 +307,8 @@ struct PoolConfig {
     max_connections_per_host: Option<NonZeroUsize>,
     /// Partitions allowed to dispatch through one another's connections.
     reuse_scope: ConnectionReuseScope,
+    /// Wait for `100 Continue` before a held request body is sent anyway.
+    expect_continue_timeout: Duration,
 }
 
 /// Shared implementation state behind [`ConnectionPool`].
