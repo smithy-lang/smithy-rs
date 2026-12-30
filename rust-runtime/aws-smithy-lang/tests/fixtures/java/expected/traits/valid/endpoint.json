@@ -1,0 +1,59 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": true,
+    "errors": [],
+    "traits": {
+        "ex#Literal": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "data.",
+                "segments": [
+                    {
+                        "literal": "data."
+                    }
+                ]
+            }
+        },
+        "ex#OneLabel": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "{Bucket}.",
+                "segments": [
+                    {
+                        "label": "Bucket"
+                    },
+                    {
+                        "literal": "."
+                    }
+                ]
+            }
+        },
+        "ex#TwoLabels": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "{Bucket}-data.{_key1}.",
+                "segments": [
+                    {
+                        "label": "Bucket"
+                    },
+                    {
+                        "literal": "-data."
+                    },
+                    {
+                        "label": "_key1"
+                    },
+                    {
+                        "literal": "."
+                    }
+                ]
+            }
+        },
+        "ex#UnknownProperty": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "data.",
+                "segments": [
+                    {
+                        "literal": "data."
+                    }
+                ]
+            }
+        }
+    }
+}

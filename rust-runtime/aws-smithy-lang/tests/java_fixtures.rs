@@ -7,6 +7,7 @@
 
 use aws_smithy_lang::diagnostic::{DiagnosticCode, Severity};
 use aws_smithy_lang::knowledge::{BottomUpIndex, OperationIndex, PaginatedIndex, TopDownIndex};
+use aws_smithy_lang::traits::{self, TraitCodec};
 use aws_smithy_lang::waiters::{
     self, AcceptorState, MatcherKind, PathComparator, PathMatcher, Waitable,
 };
@@ -664,5 +665,230 @@ fn waiter_differences_from_java() {
             "{name}: Java now agrees; move the fixture to valid/ or invalid/"
         );
         check_waiters_match_java(&fixture);
+    }
+}
+
+/// Fixtures in `traits/differences/` and why this crate disagrees with Java on each. In each,
+/// Java's validators reject a trait value that only decoding is checked for here.
+const TRAIT_DIFFERENCES: &[&str] = &[
+    // Java's `HostLabelTraitValidator` checks each label's `@hostLabel` binding and that the
+    // prefix forms a valid host name.
+    "endpoint_validation",
+];
+
+/// A `traits/GROUP/NAME.smithy` fixture and Java's recorded outcome for it.
+struct TraitFixture {
+    /// `GROUP/NAME`.
+    name: String,
+    path: PathBuf,
+    expected: serde_json::Value,
+}
+
+impl TraitFixture {
+    fn accepted(&self) -> bool {
+        self.expected["accepted"].as_bool().unwrap()
+    }
+
+    /// The shapes Java reports ERROR or DANGER events on.
+    fn java_error_shapes(&self) -> BTreeSet<String> {
+        self.expected["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| {
+                let (shape, _id) = error.as_str().unwrap().split_once(' ').unwrap();
+                shape.to_owned()
+            })
+            .collect()
+    }
+}
+
+/// Every `traits/GROUP/NAME.smithy` fixture, in order.
+fn trait_fixtures() -> Vec<TraitFixture> {
+    let mut found = Vec::new();
+    for group in ["valid", "invalid", "differences"] {
+        let mut paths: Vec<_> = std::fs::read_dir(fixtures().join("traits").join(group))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        paths.sort();
+        for path in paths {
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let name = format!("{group}/{stem}");
+            let expected = fixtures().join(format!("expected/traits/{name}.json"));
+            let expected = std::fs::read_to_string(&expected)
+                .unwrap_or_else(|e| panic!("{name}: regenerate expected output: {e}"));
+            found.push(TraitFixture {
+                name,
+                path,
+                expected: serde_json::from_str(&expected).unwrap(),
+            });
+        }
+    }
+    found
+}
+
+/// Trait values decoded by this crate's codecs, normalized as `Regenerate.java` records
+/// Java's typed traits.
+#[derive(Default)]
+struct DecodedTraits {
+    /// By shape ID, then trait ID.
+    values: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// The shapes with a trait value that failed to decode.
+    rejected: BTreeSet<String>,
+}
+
+impl DecodedTraits {
+    fn of(model: &Model) -> Self {
+        let mut decoded = Self::default();
+        decoded.decode(model, normalize_endpoint);
+        decoded
+    }
+
+    fn decode<T: TraitCodec>(&mut self, model: &Model, normalize: fn(&T) -> serde_json::Value) {
+        for shape in model.shapes_with_trait(&T::ID) {
+            let id = shape.id().to_string();
+            match shape.traits().get_as::<T>() {
+                Ok(value) => {
+                    let value = normalize(&value.expect("the trait is applied"));
+                    self.values
+                        .entry(id)
+                        .or_default()
+                        .insert(T::ID.to_string(), value);
+                }
+                Err(_) => {
+                    self.rejected.insert(id);
+                }
+            }
+        }
+    }
+}
+
+fn normalize_endpoint(endpoint: &traits::Endpoint) -> serde_json::Value {
+    use traits::HostPrefixSegment;
+    let host_prefix = endpoint.host_prefix();
+    let segments: Vec<_> = host_prefix
+        .segments()
+        .iter()
+        .map(|segment| match segment {
+            HostPrefixSegment::Literal(text) => serde_json::json!({ "literal": text }),
+            HostPrefixSegment::Label(name) => serde_json::json!({ "label": name }),
+            other => panic!("unexpected segment {other:?}"),
+        })
+        .collect();
+    serde_json::json!({ "hostPrefix": host_prefix.as_str(), "segments": segments })
+}
+
+/// Checks that every trait this crate decodes has the value Java's typed trait has. Java may
+/// lack a value for a trait it couldn't decode.
+fn check_traits_match_java(fixture: &TraitFixture, decoded: &DecodedTraits) {
+    let name = &fixture.name;
+    let java = fixture.expected["traits"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name}: Java built no model"));
+    for (shape, traits) in &decoded.values {
+        for (id, value) in traits {
+            match java.get(shape).and_then(|traits| traits.get(id)) {
+                Some(java) => assert_eq!(value, java, "{name}: {shape}: {id}"),
+                None => assert!(
+                    !fixture.accepted() && fixture.java_error_shapes().contains(shape),
+                    "{name}: {shape}: Java has no `{id}` value, Rust decodes {value}"
+                ),
+            }
+        }
+    }
+    for shape in java.keys() {
+        assert!(
+            decoded.values.contains_key(shape) || decoded.rejected.contains(shape),
+            "{name}: {shape}: Java decodes {}, Rust has no value",
+            java[shape]
+        );
+    }
+}
+
+fn load_trait_fixture(fixture: &TraitFixture) -> Model {
+    // The fixtures are only invalid in their trait values, which loading doesn't check.
+    Model::from_idl_file(&fixture.path)
+        .unwrap_or_else(|e| panic!("{}: {:?}", fixture.name, e.diagnostics()))
+}
+
+#[test]
+fn every_trait_fixture_has_an_outcome() {
+    let recorded: BTreeSet<String> = ["valid", "invalid", "differences"]
+        .into_iter()
+        .flat_map(|group| {
+            std::fs::read_dir(fixtures().join("expected/traits").join(group))
+                .unwrap()
+                .map(move |entry| {
+                    let path = entry.unwrap().path();
+                    format!("{group}/{}", path.file_stem().unwrap().to_string_lossy())
+                })
+        })
+        .collect();
+    let names: BTreeSet<String> = trait_fixtures().into_iter().map(|f| f.name).collect();
+    assert_eq!(recorded, names, "regenerate expected/ (see README.md)");
+
+    let differences: BTreeSet<String> = TRAIT_DIFFERENCES
+        .iter()
+        .map(|name| format!("differences/{name}"))
+        .collect();
+    let on_disk: BTreeSet<String> = names
+        .into_iter()
+        .filter(|name| name.starts_with("differences/"))
+        .collect();
+    assert_eq!(
+        differences, on_disk,
+        "list every difference in TRAIT_DIFFERENCES"
+    );
+}
+
+/// Agreement with Java's typed traits on every `valid/` and `invalid/` trait fixture: this
+/// crate's codecs fail to decode a trait on exactly the shapes Java reports errors on, and
+/// decode the same values Java does.
+#[test]
+fn trait_codecs_match_java() {
+    let mut checked = 0;
+    for fixture in trait_fixtures() {
+        let name = &fixture.name;
+        if name.starts_with("differences/") {
+            continue;
+        }
+        assert_eq!(
+            name.starts_with("valid/"),
+            fixture.accepted(),
+            "{name}: fixture is in the wrong group"
+        );
+        let decoded = DecodedTraits::of(&load_trait_fixture(&fixture));
+        assert_eq!(
+            decoded.rejected,
+            fixture.java_error_shapes(),
+            "{name}: shapes Rust (left) and Java (right) reject"
+        );
+        check_traits_match_java(&fixture, &decoded);
+        checked += 1;
+    }
+    assert!(checked > 0, "no trait fixtures");
+}
+
+/// Every `differences/` trait fixture is rejected by Java's validators, but decodes here to
+/// the values Java decodes.
+#[test]
+fn trait_codec_differences_from_java() {
+    for fixture in trait_fixtures() {
+        let name = &fixture.name;
+        if !name.starts_with("differences/") {
+            continue;
+        }
+        assert!(
+            !fixture.accepted(),
+            "{name}: Java now accepts; move the fixture to valid/"
+        );
+        let decoded = DecodedTraits::of(&load_trait_fixture(&fixture));
+        assert!(
+            decoded.rejected.is_empty(),
+            "{name}: {:?}",
+            decoded.rejected
+        );
+        check_traits_match_java(&fixture, &decoded);
     }
 }

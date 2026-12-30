@@ -190,6 +190,27 @@ Java decodes only if Java also rejects the model.
   - `expression_limits`: expressions longer than 2048 bytes or nested more than 32 levels
     deep are rejected here without parsing, so that model content cannot exhaust the stack.
 
+## Trait fixtures
+
+`traits/GROUP/` contains Smithy IDL fixtures for the traits with a `TraitCodec` in this crate.
+Java assembles each with full validation. `expected/traits/GROUP/NAME.json` records whether
+Java accepts the fixture (no ERROR or DANGER event), the shape and ID of each ERROR and DANGER
+event, and the value of each trait as Java's typed trait class decodes it.
+
+`tests/java_fixtures.rs` decodes the same traits with this crate's codecs. Where both decode
+a trait, the values must be equal.
+
+- `valid/`: Java accepts, and every trait decodes.
+- `invalid/`: Java rejects, and a trait fails to decode on exactly the shapes Java reports
+  errors on. A fixture whose name ends in `_creation` has values that Java's trait classes
+  cannot create, which Java reports while loading the model (event `Model`). Java doesn't
+  validate a model that fails to load, so values that only validation rejects (event
+  `TraitValue`) are in fixtures ending in `_values`.
+- `differences/`: Java's validators reject a value that decoding doesn't check, because the
+  check needs the shape the trait is applied to. `TRAIT_DIFFERENCES` in the test lists them:
+  - `endpoint_validation`: a host prefix label without a `@hostLabel` input member, or a
+    prefix that is not a valid host name.
+
 ## Regenerating
 
 After adding or changing a fixture, regenerate `expected/` with JDK 17+ and the Smithy jars

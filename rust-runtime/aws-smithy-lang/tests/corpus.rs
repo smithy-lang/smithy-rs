@@ -481,3 +481,30 @@ fn corpus_runtime_schemas() {
         }
     }
 }
+
+/// Every value of a trait with a typed codec decodes.
+#[test]
+fn corpus_trait_codecs_decode() {
+    let mut endpoints = 0;
+    for path in corpus() {
+        let model = load(&path);
+        let name = path.display();
+        for operation in model.operations() {
+            let Some(endpoint) = operation.get_trait_as::<traits::Endpoint>().unwrap() else {
+                continue;
+            };
+            // Each label is bound to an input member.
+            let input = operation.input_shape();
+            for label in endpoint.host_prefix().labels() {
+                let member = input.member(label);
+                assert!(
+                    member.is_some_and(|m| m.has_trait(&ShapeId::from_static("smithy.api#hostLabel"))),
+                    "{name}: {}: label `{label}`",
+                    operation.id()
+                );
+            }
+            endpoints += 1;
+        }
+    }
+    assert!(endpoints > 0, "expected `@endpoint` traits in the corpus");
+}

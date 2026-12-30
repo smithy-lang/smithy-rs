@@ -37,6 +37,8 @@ pub const PRIVATE: ShapeId = ShapeId::from_static("smithy.api#private");
 pub const PAGINATED: ShapeId = ShapeId::from_static("smithy.api#paginated");
 /// `smithy.api#length`
 pub const LENGTH: ShapeId = ShapeId::from_static("smithy.api#length");
+/// `smithy.api#endpoint`
+pub const ENDPOINT: ShapeId = ShapeId::from_static("smithy.api#endpoint");
 
 /// Converts between a trait's generic [`Node`] value and a typed Rust value.
 ///
@@ -187,6 +189,50 @@ fn expect_object(value: &Node) -> Result<&NodeObject, TraitDecodeError> {
     value
         .expect_object()
         .map_err(|e| TraitDecodeError::with_source(e.to_string(), e))
+}
+
+/// The property `name` of `object`, if present, as a string node and its value.
+fn string_property<'a>(
+    object: &'a NodeObject,
+    name: &str,
+) -> Result<Option<(&'a Node, &'a str)>, TraitDecodeError> {
+    let Some(node) = object.get(name) else {
+        return Ok(None);
+    };
+    match node.as_str() {
+        Some(value) => Ok(Some((node, value))),
+        None => Err(TraitDecodeError::at(
+            node,
+            format!(
+                "expected `{name}` to be a string, found {}",
+                node.type_name()
+            ),
+        )),
+    }
+}
+
+/// Requires a property that [`string_property`] found. `value` is the trait value.
+fn required<'a>(
+    value: &Node,
+    name: &str,
+    property: Option<(&'a Node, &'a str)>,
+) -> Result<(&'a Node, &'a str), TraitDecodeError> {
+    property.ok_or_else(|| TraitDecodeError::at(value, format!("missing required `{name}`")))
+}
+
+/// Rejects an empty string, for properties that target `smithy.api#NonEmptyString`.
+fn non_empty<'a>(
+    name: &str,
+    (node, value): (&'a Node, &'a str),
+) -> Result<&'a str, TraitDecodeError> {
+    if value.is_empty() {
+        Err(TraitDecodeError::at(
+            node,
+            format!("`{name}` must not be empty"),
+        ))
+    } else {
+        Ok(value)
+    }
 }
 
 macro_rules! annotation_trait {
@@ -442,6 +488,156 @@ impl TraitCodec for Paginated {
     }
 }
 
+/// `@endpoint`: a host prefix that clients prepend to the host of an operation's endpoint.
+///
+/// Decoding parses the host prefix by the rules of the reference implementation: it must not
+/// be empty, its labels must be valid identifiers enclosed in `{` and `}`, labels must not be
+/// adjacent or greedy (`{name+}`), the same label must not appear twice (ignoring case), and
+/// literal text must not contain `{` or `}`. Unknown properties are ignored, because the
+/// reference implementation reports them only as warnings.
+///
+/// Decoding doesn't check that each label is bound to a `@hostLabel` input member, or that
+/// the prefix forms a valid host name; those checks need the operation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Endpoint {
+    host_prefix: HostPrefix,
+}
+
+impl Endpoint {
+    const HOST_PREFIX: &'static str = "hostPrefix";
+
+    /// The host prefix pattern.
+    pub fn host_prefix(&self) -> &HostPrefix {
+        &self.host_prefix
+    }
+}
+
+impl TraitCodec for Endpoint {
+    const ID: ShapeId = ENDPOINT;
+
+    fn from_node(value: &Node) -> Result<Self, TraitDecodeError> {
+        let object = expect_object(value)?;
+        let property = required(
+            value,
+            Self::HOST_PREFIX,
+            string_property(object, Self::HOST_PREFIX)?,
+        )?;
+        let pattern = non_empty(Self::HOST_PREFIX, property)?;
+        HostPrefix::parse(pattern)
+            .map(|host_prefix| Endpoint { host_prefix })
+            .map_err(|reason| {
+                TraitDecodeError::at(
+                    property.0,
+                    format!("invalid host prefix `{pattern}`: {reason}"),
+                )
+            })
+    }
+
+    fn to_node(&self) -> Node {
+        let object: NodeObject = [(Self::HOST_PREFIX, self.host_prefix.as_str())]
+            .into_iter()
+            .collect();
+        Node::from(object)
+    }
+}
+
+/// The host prefix pattern of an [`Endpoint`] trait, such as `{Bucket}.data-`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HostPrefix {
+    pattern: String,
+    segments: Box<[HostPrefixSegment]>,
+}
+
+impl HostPrefix {
+    /// The pattern as written in the model.
+    pub fn as_str(&self) -> &str {
+        &self.pattern
+    }
+
+    /// The literal and label segments of the pattern, in order.
+    pub fn segments(&self) -> &[HostPrefixSegment] {
+        &self.segments
+    }
+
+    /// The names of the pattern's labels, in order.
+    pub fn labels(&self) -> impl Iterator<Item = &str> + '_ {
+        self.segments.iter().filter_map(|segment| match segment {
+            HostPrefixSegment::Label(name) => Some(name.as_str()),
+            HostPrefixSegment::Literal(_) => None,
+        })
+    }
+
+    /// Parses a non-empty pattern. Returns the reason a pattern is invalid.
+    fn parse(pattern: &str) -> Result<Self, String> {
+        let mut segments = Vec::new();
+        let mut labels = std::collections::HashSet::new();
+        let mut index = 0;
+        while index < pattern.len() {
+            let rest = &pattern[index..];
+            let end = rest.find(['{', '}']).unwrap_or(rest.len());
+            if end > 0 {
+                segments.push(HostPrefixSegment::Literal(rest[..end].to_owned()));
+                index += end;
+                continue;
+            }
+            if rest.starts_with('}') {
+                return Err(format!(
+                    "literal text must not contain `}}`, found at index {index}"
+                ));
+            }
+            if matches!(segments.last(), Some(HostPrefixSegment::Label(_))) {
+                return Err(format!(
+                    "labels must not be adjacent, found a label at index {index}"
+                ));
+            }
+            let content = &rest[1..];
+            let name = match content.find(['{', '}']) {
+                Some(close) if content[close..].starts_with('}') => &content[..close],
+                _ => return Err(format!("unclosed label at index {index}")),
+            };
+            if name.is_empty() {
+                return Err(format!("empty label at index {index}"));
+            }
+            if name.ends_with('+') && ShapeId::is_valid_identifier(&name[..name.len() - 1]) {
+                return Err(format!(
+                    "labels must not be greedy, found `{{{name}}}` at index {index}"
+                ));
+            }
+            if !ShapeId::is_valid_identifier(name) {
+                return Err(format!(
+                    "label `{name}` at index {index} is not a valid identifier"
+                ));
+            }
+            if !labels.insert(name.to_ascii_lowercase()) {
+                return Err(format!("label `{name}` appears more than once"));
+            }
+            segments.push(HostPrefixSegment::Label(name.to_owned()));
+            index += name.len() + 2;
+        }
+        Ok(HostPrefix {
+            pattern: pattern.to_owned(),
+            segments: segments.into(),
+        })
+    }
+}
+
+impl fmt::Display for HostPrefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.pattern)
+    }
+}
+
+/// A segment of a [`HostPrefix`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HostPrefixSegment {
+    /// Literal text, such as `data-` or `.`.
+    Literal(String),
+    /// A label by name: `{Bucket}` is the label `Bucket`. Its value comes from the input
+    /// member with `@hostLabel` and the same name.
+    Label(String),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +842,117 @@ mod tests {
         );
         assert_eq!(service.with_defaults_from(Some(&operation)), service);
         assert_eq!(operation.with_defaults_from(None), operation);
+    }
+
+    /// Parses `json` as a trait value located at `/t` in `m.json`.
+    fn located(json: &str) -> Node {
+        paginated_node(json)
+    }
+
+    fn endpoint(host_prefix: &str) -> Result<Endpoint, TraitDecodeError> {
+        let json = serde_json::json!({ "hostPrefix": host_prefix }).to_string();
+        decode_value::<Endpoint>(&located(&json))
+    }
+
+    #[test]
+    fn endpoint_parses_the_host_prefix() {
+        use HostPrefixSegment::{Label, Literal};
+        for (pattern, segments) in [
+            ("data.", vec![Literal("data.".into())]),
+            ("{Bucket}", vec![Label("Bucket".into())]),
+            (
+                "{Bucket}.data-{_key1}.",
+                vec![
+                    Label("Bucket".into()),
+                    Literal(".data-".into()),
+                    Label("_key1".into()),
+                    Literal(".".into()),
+                ],
+            ),
+        ] {
+            let decoded = endpoint(pattern).unwrap();
+            let host_prefix = decoded.host_prefix();
+            assert_eq!(host_prefix.as_str(), pattern);
+            assert_eq!(host_prefix.to_string(), pattern);
+            assert_eq!(host_prefix.segments(), segments, "{pattern}");
+        }
+        let decoded = endpoint("{A}-{b}.").unwrap();
+        assert_eq!(
+            decoded.host_prefix().labels().collect::<Vec<_>>(),
+            ["A", "b"]
+        );
+    }
+
+    #[test]
+    fn endpoint_round_trips_and_ignores_unknown_properties() {
+        let decoded =
+            decode_value::<Endpoint>(&located(r#"{"hostPrefix": "{Id}.", "future": 1}"#)).unwrap();
+        let node = decoded.to_node();
+        let keys: Vec<_> = node.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["hostPrefix"]);
+        assert_eq!(Endpoint::from_node(&node).unwrap(), decoded);
+    }
+
+    #[test]
+    fn endpoint_rejects_invalid_host_prefixes_at_the_property() {
+        for (pattern, reason) in [
+            (
+                "{a}{b}.",
+                "labels must not be adjacent, found a label at index 3",
+            ),
+            ("{a}.{b", "unclosed label at index 4"),
+            ("{a{b}.", "unclosed label at index 0"),
+            ("a}.", "literal text must not contain `}`, found at index 1"),
+            (
+                "{a}}.",
+                "literal text must not contain `}`, found at index 3",
+            ),
+            ("{}.", "empty label at index 0"),
+            (
+                "{a+}.",
+                "labels must not be greedy, found `{a+}` at index 0",
+            ),
+            ("{1a}.", "label `1a` at index 0 is not a valid identifier"),
+            ("{a b}.", "label `a b` at index 0 is not a valid identifier"),
+            ("{a}.{A}.", "label `A` appears more than once"),
+        ] {
+            let err = endpoint(pattern).unwrap_err();
+            assert_eq!(err.trait_id(), Some(&ENDPOINT), "{pattern}");
+            assert_eq!(
+                err.source_location().pointer(),
+                Some("/t/hostPrefix"),
+                "{pattern}"
+            );
+            assert_eq!(
+                err.message(),
+                format!("invalid host prefix `{pattern}`: {reason}"),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn endpoint_rejects_malformed_values() {
+        let err = decode_value::<Endpoint>(&located(r#""a.""#)).unwrap_err();
+        assert_eq!(err.trait_id(), Some(&ENDPOINT));
+        assert_eq!(err.source_location().pointer(), Some("/t"));
+        for (json, pointer, message) in [
+            ("{}", "/t", "missing required `hostPrefix`"),
+            (
+                r#"{"hostPrefix": null}"#,
+                "/t/hostPrefix",
+                "expected `hostPrefix` to be a string, found null",
+            ),
+            (
+                r#"{"hostPrefix": ""}"#,
+                "/t/hostPrefix",
+                "`hostPrefix` must not be empty",
+            ),
+        ] {
+            let err = decode_value::<Endpoint>(&located(json)).unwrap_err();
+            assert_eq!(err.trait_id(), Some(&ENDPOINT), "{json}");
+            assert_eq!(err.source_location().pointer(), Some(pointer), "{json}");
+            assert_eq!(err.message(), message, "{json}");
+        }
     }
 }

@@ -28,6 +28,7 @@ import software.amazon.smithy.model.loader.Prelude;
 import software.amazon.smithy.model.node.ArrayNode;
 import software.amazon.smithy.model.node.Node;
 import software.amazon.smithy.model.node.ObjectNode;
+import software.amazon.smithy.model.pattern.SmithyPattern;
 import software.amazon.smithy.model.shapes.EntityShape;
 import software.amazon.smithy.model.shapes.MemberShape;
 import software.amazon.smithy.model.shapes.ModelSerializer;
@@ -35,6 +36,7 @@ import software.amazon.smithy.model.shapes.ServiceShape;
 import software.amazon.smithy.model.shapes.Shape;
 import software.amazon.smithy.model.shapes.ShapeId;
 import software.amazon.smithy.model.traits.DynamicTrait;
+import software.amazon.smithy.model.traits.EndpointTrait;
 import software.amazon.smithy.model.traits.PaginatedTrait;
 import software.amazon.smithy.model.traits.Trait;
 import software.amazon.smithy.model.traits.TraitFactory;
@@ -79,6 +81,12 @@ import software.amazon.smithy.waiters.Waiter;
  * {@code WaitableTrait} decodes them, with defaults applied. These fixtures are assembled with
  * full validation, plus the trait definitions and validators of {@code smithy-waiters}, which
  * {@code discoverModels} finds on the classpath.
+ *
+ * <p>For every fixture in {@code traits/GROUP/} (a {@code .smithy} file), writes to
+ * {@code expected/traits/GROUP/NAME.json} whether Java accepts it (no ERROR or DANGER event),
+ * the shapes of its ERROR and DANGER events, and the value of each trait that has a
+ * {@code TraitCodec} in this crate, as Java's typed trait class decodes it. These fixtures are
+ * assembled with full validation.
  *
  * <p>Also writes the {@code smithy.api} prelude that {@code aws-smithy-lang} embeds to
  * {@code src/prelude/prelude-VERSION.json}, three directories above this one.
@@ -148,6 +156,7 @@ public final class Regenerate {
         regenerateAssembly(root);
         regeneratePaginated(root);
         regenerateWaiters(root);
+        regenerateTraits(root);
         regeneratePrelude(root);
     }
 
@@ -333,6 +342,72 @@ public final class Regenerate {
                 .withMember("path", matcher.getPath())
                 .withMember("expected", matcher.getExpected())
                 .withMember("comparator", matcher.getComparator().toString())
+                .build();
+    }
+
+    private static void regenerateTraits(Path root) throws Exception {
+        for (String group : List.of("valid", "invalid", "differences")) {
+            Path expected = root.resolve("expected").resolve("traits").resolve(group);
+            Files.createDirectories(expected);
+            List<Path> fixtures = new ArrayList<>();
+            try (Stream<Path> files = Files.list(root.resolve("traits").resolve(group))) {
+                files.filter(p -> p.toString().endsWith(".smithy")).sorted().forEach(fixtures::add);
+            }
+            for (Path fixture : fixtures) {
+                ValidatedResult<Model> result = Model.assembler().addImport(fixture).assemble();
+                TreeSet<String> errors = new TreeSet<>();
+                for (ValidationEvent event : result.getValidationEvents()) {
+                    Severity severity = event.getSeverity();
+                    if (severity == Severity.ERROR || severity == Severity.DANGER) {
+                        errors.add(event.getShapeId().map(Object::toString).orElse("") + " " + event.getId());
+                    }
+                }
+                ObjectNode document = ObjectNode.builder()
+                        .withMember("generator", GENERATOR)
+                        .withMember("accepted", errors.isEmpty())
+                        .withMember("errors", errors.stream().map(Node::from).collect(ArrayNode.collect()))
+                        .withMember("traits", result.getResult().<Node>map(Regenerate::decodedTraits)
+                                .orElse(Node.nullNode()))
+                        .build();
+                String stem = fixture.getFileName().toString().replace(".smithy", "");
+                Files.writeString(expected.resolve(stem + ".json"), Node.prettyPrintJson(document) + "\n");
+            }
+        }
+    }
+
+    /**
+     * The decoded value of each trait that has a {@code TraitCodec} in this crate, by trait ID,
+     * for every non-prelude shape that has one, by shape ID.
+     */
+    private static ObjectNode decodedTraits(Model model) {
+        TreeMap<String, Node> shapes = new TreeMap<>();
+        for (Shape shape : model.toSet()) {
+            if (PRELUDE_IDS.contains(shape.getId())) {
+                continue;
+            }
+            TreeMap<String, Node> traits = new TreeMap<>();
+            shape.getTrait(EndpointTrait.class)
+                    .ifPresent(t -> traits.put(EndpointTrait.ID.toString(), endpoint(t)));
+            if (!traits.isEmpty()) {
+                ObjectNode.Builder builder = ObjectNode.builder();
+                traits.forEach(builder::withMember);
+                shapes.put(shape.getId().toString(), builder.build());
+            }
+        }
+        ObjectNode.Builder builder = ObjectNode.builder();
+        shapes.forEach(builder::withMember);
+        return builder.build();
+    }
+
+    private static Node endpoint(EndpointTrait trait) {
+        SmithyPattern hostPrefix = trait.getHostPrefix();
+        return ObjectNode.builder()
+                .withMember("hostPrefix", hostPrefix.toString())
+                .withMember("segments", hostPrefix.getSegments().stream()
+                        .map(segment -> ObjectNode.builder()
+                                .withMember(segment.isLabel() ? "label" : "literal", segment.getContent())
+                                .build())
+                        .collect(ArrayNode.collect()))
                 .build();
     }
 
