@@ -380,7 +380,7 @@ impl ProxyConfig {
                     builder = builder.no(no_proxy_rules);
                 }
 
-                builder.build()
+                build_matcher(builder)
             }
             ProxyConfigInner::Https {
                 uri,
@@ -398,7 +398,7 @@ impl ProxyConfig {
                     builder = builder.no(no_proxy_rules);
                 }
 
-                builder.build()
+                build_matcher(builder)
             }
             ProxyConfigInner::All {
                 uri,
@@ -416,11 +416,11 @@ impl ProxyConfig {
                     builder = builder.no(no_proxy_rules);
                 }
 
-                builder.build()
+                build_matcher(builder)
             }
             ProxyConfigInner::Disabled => {
                 // Create an empty matcher that won't intercept anything
-                Matcher::builder().build()
+                build_matcher(Matcher::builder())
             }
         }
     }
@@ -537,6 +537,14 @@ impl ProxyConfig {
             uri_str
         }
     }
+}
+
+// `build_lossy` is unavailable before hyper-util 0.1.23. Use deprecated `build` to support all
+// declared versions without behavior changes.
+// TODO(hyper-util-0.1.23): Call `build_lossy` once the minimum hyper-util version is 0.1.23.
+#[allow(deprecated)]
+fn build_matcher(builder: hyper_util::client::proxy::matcher::Builder) -> Matcher {
+    builder.build()
 }
 
 /// Percent-encodes a user name or password for the userinfo part of a proxy URL.
