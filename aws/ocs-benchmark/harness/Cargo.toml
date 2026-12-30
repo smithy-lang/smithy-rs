@@ -1,0 +1,48 @@
+[package]
+name = "ocs-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "ops/CPU-sec benchmark of complete AWS SDK for Rust client calls"
+license = "Apache-2.0"
+
+# Not part of a workspace: it depends on generated clients under `../build`.
+[workspace]
+
+[features]
+# Records a dial9 trace of the run. Build with `--cfg tokio_unstable` (and frame pointers on x86-64) for full
+# coverage; see README.md. A build with this feature is for diagnosis, not for reported numbers.
+dial9 = ["dep:dial9"]
+
+[dependencies]
+ocs-aws-json-1-0 = { path = "../build/smithyprojections/ocs-benchmark/ocs-aws-json-1-0/rust-client-codegen" }
+ocs-aws-query = { path = "../build/smithyprojections/ocs-benchmark/ocs-aws-query/rust-client-codegen" }
+ocs-rest-json-1 = { path = "../build/smithyprojections/ocs-benchmark/ocs-rest-json-1/rust-client-codegen" }
+ocs-rest-xml = { path = "../build/smithyprojections/ocs-benchmark/ocs-rest-xml/rust-client-codegen" }
+ocs-rpc-v2-cbor = { path = "../build/smithyprojections/ocs-benchmark/ocs-rpc-v2-cbor/rust-client-codegen" }
+
+aws-credential-types = { path = "../../rust-runtime/aws-credential-types" }
+aws-types = { path = "../../rust-runtime/aws-types" }
+aws-smithy-http-client = { path = "../../../rust-runtime/aws-smithy-http-client", features = ["rustls-aws-lc"] }
+aws-smithy-runtime-api = { path = "../../../rust-runtime/aws-smithy-runtime-api", features = ["client", "http-1x"] }
+aws-smithy-types = { path = "../../../rust-runtime/aws-smithy-types" }
+
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+dial9 = { version = "0.5.12", optional = true, features = ["tokio", "cpu-profiling"] }
+http-body-util = "0.1"
+libc = "0.2"
+# The fixture server's self-signed certificate.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+# For the fixture server, and to read its certificate so that the SDK's own HTTP client can trust it.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+# The defaults of `cargo build --release`, which is what an application gets. Line tables give the dial9 and perf
+# stacks their file names and do not change the generated code.
+[profile.release]
+debug = "line-tables-only"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
