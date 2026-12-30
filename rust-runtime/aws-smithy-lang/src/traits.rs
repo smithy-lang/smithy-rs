@@ -14,6 +14,7 @@ use crate::diagnostic::{fmt_located, SourceLocation};
 use crate::node::{Node, NodeObject, NodeValue};
 use crate::shape_id::ShapeId;
 use std::fmt;
+use std::sync::Arc;
 
 /// `smithy.api#documentation`
 pub const DOCUMENTATION: ShapeId = ShapeId::from_static("smithy.api#documentation");
@@ -115,12 +116,12 @@ pub(crate) fn decode_applied_value<T: TraitCodec>(
 ///
 /// The error records the trait ID and the [`SourceLocation`] of the offending value, so a
 /// malformed nested value in a loaded model can be found by its line and JSON Pointer.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TraitDecodeError {
     trait_id: Option<ShapeId>,
     message: String,
     location: SourceLocation,
-    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    source: Option<Arc<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl TraitDecodeError {
@@ -148,7 +149,7 @@ impl TraitDecodeError {
         source: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     ) -> Self {
         Self {
-            source: Some(source.into()),
+            source: Some(Arc::from(source.into())),
             ..Self::new(message)
         }
     }
@@ -1085,6 +1086,40 @@ mod tests {
     fn error_is_send_sync() {
         fn assert<T: std::error::Error + Send + Sync + 'static>() {}
         assert::<TraitDecodeError>();
+    }
+
+    #[test]
+    fn cloned_errors_keep_every_detail() {
+        let mut node = Node::from(true);
+        node.assign_locations(&"m.json".into(), &mut String::from("/t"), None);
+        let err = decode::<Documentation>(Some(&node)).unwrap_err();
+        let clone = err.clone();
+        assert_eq!(clone.trait_id(), Some(&DOCUMENTATION));
+        assert_eq!(clone.message(), err.message());
+        assert_eq!(clone.source_location(), err.source_location());
+        assert_eq!(clone.to_string(), err.to_string());
+        let (source, cloned_source) = (err.source().unwrap(), clone.source().unwrap());
+        assert!(
+            std::ptr::addr_eq(source, cloned_source),
+            "the cause is shared"
+        );
+        assert_eq!(cloned_source.to_string(), source.to_string());
+
+        // A cause that has its own cause keeps the whole chain.
+        fn chain(err: &TraitDecodeError) -> Vec<String> {
+            let mut chain = vec![err.to_string()];
+            let mut next = err.source();
+            while let Some(cause) = next {
+                chain.push(cause.to_string());
+                next = cause.source();
+            }
+            chain
+        }
+        let outer =
+            TraitDecodeError::with_source("outer", TraitDecodeError::with_source("middle", err));
+        let original = chain(&outer);
+        assert_eq!(original.len(), 4, "{original:?}");
+        assert_eq!(chain(&outer.clone()), original);
     }
 
     fn paginated(
