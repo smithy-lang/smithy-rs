@@ -46,6 +46,7 @@ COMPARED_METADATA = [
 COMPARED_BUILD = [
     ("rustflags", "compiler flags"),
     ("opt_level", "optimization levels"),
+    ("lto", "LTO settings"),
     ("dial9_feature", "dial9 feature settings"),
     ("tokio_unstable", "tokio_unstable settings"),
     ("harness_commit", "harness commits"),
