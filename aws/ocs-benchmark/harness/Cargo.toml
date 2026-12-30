@@ -40,10 +40,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tikv-jemallocator = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
-# Fat LTO optimizes the clients, the runtime crates, and the harness as one unit. Line tables give the dial9 and perf
-# stacks their file names and do not change the generated code.
+# Fat LTO optimizes the clients, the runtime crates, and the harness as one unit. One codegen unit lets the compiler
+# optimize each crate as a whole before that. Line tables give the dial9 and perf stacks their file names and do not
+# change the generated code.
 [profile.release]
 lto = "fat"
+codegen-units = 1
 debug = "line-tables-only"
 
 [lints.rust]

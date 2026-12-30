@@ -124,6 +124,7 @@ pub fn capture(
             "profile": env!("OCS_PROFILE"),
             "opt_level": env!("OCS_OPT_LEVEL"),
             "lto": env!("OCS_LTO"),
+            "codegen_units": env!("OCS_CODEGEN_UNITS"),
             "rustflags": env!("OCS_RUSTFLAGS"),
             "serde": env!("OCS_SERDE"),
             "endpoint_resolver": env!("OCS_ENDPOINT_RESOLVER"),
