@@ -11,6 +11,7 @@ use aws_types::os_shim_internal::Env;
 use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
+use std::sync::OnceLock;
 
 mod interceptor;
 mod metrics;
@@ -54,6 +55,34 @@ impl AwsUserAgent {
     /// to capture the Rust version & target platform. `ApiMetadata` provides
     /// the version & name of the specific service.
     pub fn new_from_environment(env: Env, api_metadata: ApiMetadata) -> Self {
+        let exec_env_metadata = env
+            .get("AWS_EXECUTION_ENV")
+            .ok()
+            .map(|name| ExecEnvMetadata { name: name.into() });
+        Self::new_with_exec_env(exec_env_metadata, api_metadata)
+    }
+
+    /// Like [`new_from_environment`](Self::new_from_environment) with [`Env::real`], except that
+    /// `AWS_EXECUTION_ENV` is read once per process instead of on every call.
+    ///
+    /// Reading an environment variable takes a process-wide lock and allocates, which is a
+    /// noticeable part of the user agent's per-request cost. The variable describes where the
+    /// process runs, so it isn't expected to change while it runs.
+    pub(crate) fn new_from_process_environment(api_metadata: ApiMetadata) -> Self {
+        static EXEC_ENV: OnceLock<Option<String>> = OnceLock::new();
+        let exec_env_metadata = EXEC_ENV
+            .get_or_init(|| Env::real().get("AWS_EXECUTION_ENV").ok())
+            .as_deref()
+            .map(|name| ExecEnvMetadata {
+                name: Cow::Borrowed(name),
+            });
+        Self::new_with_exec_env(exec_env_metadata, api_metadata)
+    }
+
+    fn new_with_exec_env(
+        exec_env_metadata: Option<ExecEnvMetadata>,
+        api_metadata: ApiMetadata,
+    ) -> Self {
         let build_metadata = &BUILD_METADATA;
         let sdk_metadata = SdkMetadata {
             name: "rust",
@@ -66,10 +95,6 @@ impl AwsUserAgent {
             os_family: &build_metadata.os_family,
             version: None,
         };
-        let exec_env_metadata = env
-            .get("AWS_EXECUTION_ENV")
-            .ok()
-            .map(|name| ExecEnvMetadata { name });
 
         // Retrieve additional metadata at compile-time from the AWS_SDK_RUST_BUILD_UA_METADATA env var
         let build_env_additional_metadata = option_env!("AWS_SDK_RUST_BUILD_UA_METADATA")
@@ -647,7 +672,7 @@ impl LanguageMetadata {
 
 #[derive(Clone, Debug)]
 struct ExecEnvMetadata {
-    name: String,
+    name: Cow<'static, str>,
 }
 impl ExecEnvMetadata {
     fn write_to(&self, out: &mut String) {
@@ -688,6 +713,14 @@ mod test {
             ua.ua_header(),
             "aws-sdk-rust/0.1 ua/0.1 api/dynamodb/123 os/macos/1.15 lang/rust/1.50.0"
         );
+    }
+
+    #[test]
+    fn process_environment_matches_real_environment() {
+        let api_metadata = ApiMetadata::new("dynamodb", "123");
+        let expected = AwsUserAgent::new_from_environment(Env::real(), api_metadata.clone());
+        let ua = AwsUserAgent::new_from_process_environment(api_metadata);
+        assert_eq!(expected.aws_ua_header(), ua.aws_ua_header());
     }
 
     #[test]
