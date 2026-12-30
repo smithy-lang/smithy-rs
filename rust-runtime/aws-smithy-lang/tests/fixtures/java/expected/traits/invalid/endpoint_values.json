@@ -1,0 +1,15 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#EmptyHostPrefix TraitValue"
+    ],
+    "traits": {
+        "ex#EmptyHostPrefix": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "",
+                "segments": []
+            }
+        }
+    }
+}

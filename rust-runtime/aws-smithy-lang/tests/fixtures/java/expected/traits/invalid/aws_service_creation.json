@@ -1,0 +1,12 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#BooleanArnNamespace Model",
+        "ex#ListEndpointPrefix Model",
+        "ex#MissingSdkId Model",
+        "ex#NullDocId Model",
+        "ex#NumberSdkId Model"
+    ],
+    "traits": {}
+}

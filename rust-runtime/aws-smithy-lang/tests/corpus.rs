@@ -481,3 +481,59 @@ fn corpus_runtime_schemas() {
         }
     }
 }
+
+/// Every value of a trait with a typed codec decodes.
+#[test]
+fn corpus_trait_codecs_decode() {
+    let mut endpoints = 0;
+    for path in corpus() {
+        let model = load(&path);
+        let name = path.display();
+        for operation in model.operations() {
+            let Some(endpoint) = operation.get_trait_as::<traits::Endpoint>().unwrap() else {
+                continue;
+            };
+            // Each label is bound to an input member.
+            let input = operation.input_shape();
+            for label in endpoint.host_prefix().labels() {
+                let member = input.member(label);
+                assert!(
+                    member.is_some_and(|m| m.has_trait(&ShapeId::from_static("smithy.api#hostLabel"))),
+                    "{name}: {}: label `{label}`",
+                    operation.id()
+                );
+            }
+            endpoints += 1;
+        }
+    }
+    assert!(endpoints > 0, "expected `@endpoint` traits in the corpus");
+}
+
+/// Every `@aws.api#service` in the corpus decodes. The corpus doesn't define the trait, so
+/// these values are only checked by decoding.
+#[test]
+fn corpus_aws_service_traits_decode() {
+    let mut services = 0;
+    for path in corpus() {
+        let model = load(&path);
+        let name = path.display();
+        for service in model.services() {
+            let Some(trait_value) = service.get_trait_as::<traits::AwsService>().unwrap() else {
+                continue;
+            };
+            assert!(!trait_value.sdk_id().is_empty(), "{name}");
+            assert!(
+                trait_value
+                    .resolve_doc_id(service)
+                    .ends_with(service.version().unwrap()),
+                "{name}: {:?}",
+                trait_value.doc_id()
+            );
+            services += 1;
+        }
+    }
+    assert!(
+        services > 0,
+        "expected `@aws.api#service` traits in the corpus"
+    );
+}

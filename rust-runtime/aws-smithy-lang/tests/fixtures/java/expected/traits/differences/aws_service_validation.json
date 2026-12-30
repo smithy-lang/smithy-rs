@@ -1,0 +1,55 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#CloudWatchNamespaceWithNewline CloudWatchNamespace",
+        "ex#CloudWatchNamespaceWithoutPrefix CloudWatchNamespace",
+        "ex#LongCloudWatchNamespace CloudWatchNamespace",
+        "ex#SdkIdEndsWithService SdkServiceId"
+    ],
+    "traits": {
+        "ex#CloudWatchNamespaceWithNewline": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "cloudwatchnamespacewithnewline",
+                "cloudFormationName": "CloudWatchNamespaceWithNewline",
+                "cloudTrailEventSource": "cloudwatchnamespacewithnewline.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "cloudwatchnamespacewithnewline",
+                "cloudWatchNamespace": "AWS/Foo\n"
+            }
+        },
+        "ex#CloudWatchNamespaceWithoutPrefix": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "cloudwatchnamespacewithoutprefix",
+                "cloudFormationName": "CloudWatchNamespaceWithoutPrefix",
+                "cloudTrailEventSource": "cloudwatchnamespacewithoutprefix.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "cloudwatchnamespacewithoutprefix",
+                "cloudWatchNamespace": "Foo"
+            }
+        },
+        "ex#LongCloudWatchNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "longcloudwatchnamespace",
+                "cloudFormationName": "LongCloudWatchNamespace",
+                "cloudTrailEventSource": "longcloudwatchnamespace.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "longcloudwatchnamespace",
+                "cloudWatchNamespace": "AWS/😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            }
+        },
+        "ex#SdkIdEndsWithService": {
+            "aws.api#service": {
+                "sdkId": "Foo Service",
+                "arnNamespace": "sdkidendswithservice",
+                "cloudFormationName": "SdkIdEndsWithService",
+                "cloudTrailEventSource": "sdkidendswithservice.amazonaws.com",
+                "resolvedDocId": "foo-service-2024-01-01",
+                "endpointPrefix": "sdkidendswithservice"
+            }
+        }
+    }
+}

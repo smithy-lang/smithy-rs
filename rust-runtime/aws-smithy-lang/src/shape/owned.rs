@@ -276,7 +276,7 @@ impl Shape {
 
     /// The applied traits.
     pub fn traits(&self) -> Traits<'_> {
-        Traits::new(&self.common().traits)
+        Traits::new(&self.common().id, &self.common().traits)
     }
 
     /// The shape's mixins, in declaration order. Empty for a shape without mixins.
@@ -673,7 +673,7 @@ macro_rules! common_accessors {
 
         /// The applied traits.
         pub fn traits(&self) -> Traits<'_> {
-            Traits::new(&self.common.traits)
+            Traits::new(&self.common.id, &self.common.traits)
         }
 
         /// The shape's mixins, in declaration order. Empty for a shape without mixins.
@@ -783,7 +783,7 @@ impl MemberShape {
 
     /// The applied traits.
     pub fn traits(&self) -> Traits<'_> {
-        Traits::new(&self.traits)
+        Traits::new(&self.id, &self.traits)
     }
 
     /// Returns `true` if the member is inherited from the mixins of its container, including a

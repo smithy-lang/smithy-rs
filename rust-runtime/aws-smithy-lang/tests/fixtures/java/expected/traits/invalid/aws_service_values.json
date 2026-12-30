@@ -1,0 +1,133 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#ColonCloudWatchNamespace TraitValue",
+        "ex#EmptyArnNamespace TraitValue",
+        "ex#EmptyCloudWatchNamespace TraitValue",
+        "ex#HyphenCloudFormationName TraitValue",
+        "ex#LongArnNamespace TraitValue",
+        "ex#LongCloudWatchNamespace TraitValue",
+        "ex#LowercaseCloudFormationName TraitValue",
+        "ex#MultilineCloudWatchNamespace TraitValue",
+        "ex#ShortCloudFormationName TraitValue",
+        "ex#UnderscoreArnNamespace TraitValue",
+        "ex#UppercaseArnNamespace TraitValue"
+    ],
+    "traits": {
+        "ex#ColonCloudWatchNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "coloncloudwatchnamespace",
+                "cloudFormationName": "ColonCloudWatchNamespace",
+                "cloudTrailEventSource": "coloncloudwatchnamespace.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "coloncloudwatchnamespace",
+                "cloudWatchNamespace": ":AWS/Foo"
+            }
+        },
+        "ex#EmptyArnNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "",
+                "cloudFormationName": "EmptyArnNamespace",
+                "cloudTrailEventSource": ".amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": ""
+            }
+        },
+        "ex#EmptyCloudWatchNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "emptycloudwatchnamespace",
+                "cloudFormationName": "EmptyCloudWatchNamespace",
+                "cloudTrailEventSource": "emptycloudwatchnamespace.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "emptycloudwatchnamespace",
+                "cloudWatchNamespace": ""
+            }
+        },
+        "ex#HyphenCloudFormationName": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "hyphencloudformationname",
+                "cloudFormationName": "Foo-Bar",
+                "cloudTrailEventSource": "hyphencloudformationname.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "hyphencloudformationname"
+            }
+        },
+        "ex#LongArnNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "cloudFormationName": "LongArnNamespace",
+                "cloudTrailEventSource": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        },
+        "ex#LongCloudWatchNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "longcloudwatchnamespace",
+                "cloudFormationName": "LongCloudWatchNamespace",
+                "cloudTrailEventSource": "longcloudwatchnamespace.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "longcloudwatchnamespace",
+                "cloudWatchNamespace": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            }
+        },
+        "ex#LowercaseCloudFormationName": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "lowercasecloudformationname",
+                "cloudFormationName": "foo",
+                "cloudTrailEventSource": "lowercasecloudformationname.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "lowercasecloudformationname"
+            }
+        },
+        "ex#MultilineCloudWatchNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "multilinecloudwatchnamespace",
+                "cloudFormationName": "MultilineCloudWatchNamespace",
+                "cloudTrailEventSource": "multilinecloudwatchnamespace.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "multilinecloudwatchnamespace",
+                "cloudWatchNamespace": "AWS/\nFoo"
+            }
+        },
+        "ex#ShortCloudFormationName": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "shortcloudformationname",
+                "cloudFormationName": "F",
+                "cloudTrailEventSource": "shortcloudformationname.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "shortcloudformationname"
+            }
+        },
+        "ex#UnderscoreArnNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "foo_bar",
+                "cloudFormationName": "UnderscoreArnNamespace",
+                "cloudTrailEventSource": "foo_bar.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "foo_bar"
+            }
+        },
+        "ex#UppercaseArnNamespace": {
+            "aws.api#service": {
+                "sdkId": "Foo",
+                "arnNamespace": "Foo",
+                "cloudFormationName": "UppercaseArnNamespace",
+                "cloudTrailEventSource": "Foo.amazonaws.com",
+                "resolvedDocId": "foo-2024-01-01",
+                "endpointPrefix": "Foo"
+            }
+        }
+    }
+}

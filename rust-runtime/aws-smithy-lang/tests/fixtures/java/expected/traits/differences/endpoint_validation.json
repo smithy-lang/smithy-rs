@@ -1,0 +1,33 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#InvalidHostName HostLabelTrait",
+        "ex#UnboundLabel HostLabelTrait"
+    ],
+    "traits": {
+        "ex#InvalidHostName": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "data_.",
+                "segments": [
+                    {
+                        "literal": "data_."
+                    }
+                ]
+            }
+        },
+        "ex#UnboundLabel": {
+            "smithy.api#endpoint": {
+                "hostPrefix": "{Bucket}.",
+                "segments": [
+                    {
+                        "label": "Bucket"
+                    },
+                    {
+                        "literal": "."
+                    }
+                ]
+            }
+        }
+    }
+}

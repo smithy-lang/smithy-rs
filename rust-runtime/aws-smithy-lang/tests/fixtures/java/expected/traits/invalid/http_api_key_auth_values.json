@@ -1,0 +1,23 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#EmptyName TraitValue",
+        "ex#EmptyScheme TraitValue"
+    ],
+    "traits": {
+        "ex#EmptyName": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "",
+                "in": "header"
+            }
+        },
+        "ex#EmptyScheme": {
+            "smithy.api#httpApiKeyAuth": {
+                "name": "Authorization",
+                "in": "header",
+                "scheme": ""
+            }
+        }
+    }
+}

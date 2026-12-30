@@ -70,12 +70,14 @@ macro_rules! all_refinements {
 /// for common prelude traits, such as [`traits::REQUIRED`].
 #[derive(Clone, Copy)]
 pub struct Traits<'a> {
+    /// The shape or member the traits are applied to.
+    owner: &'a ShapeId,
     map: &'a TraitMap,
 }
 
 impl<'a> Traits<'a> {
-    pub(crate) fn new(map: &'a TraitMap) -> Self {
-        Self { map }
+    pub(crate) fn new(owner: &'a ShapeId, map: &'a TraitMap) -> Self {
+        Self { owner, map }
     }
 
     /// The number of applied traits.
@@ -98,9 +100,13 @@ impl<'a> Traits<'a> {
         self.map.contains_key(id)
     }
 
-    /// Decodes a trait with a [`TraitCodec`]. Returns `Ok(None)` if the trait is not applied.
+    /// Decodes a trait with [`TraitCodec::from_applied_node`], passing the ID of the shape or
+    /// member the trait is applied to. Returns `Ok(None)` if the trait is not applied.
     pub fn get_as<T: TraitCodec>(&self) -> Result<Option<T>, TraitDecodeError> {
-        traits::decode(self.map.get(&T::ID))
+        self.map
+            .get(&T::ID)
+            .map(|value| traits::decode_applied_value(value, self.owner))
+            .transpose()
     }
 
     /// Iterates applied traits.
@@ -180,7 +186,7 @@ impl<'a> ShapeView<'a> {
 
     /// The applied traits.
     pub fn traits(&self) -> Traits<'a> {
-        Traits::new(&self.shape.common().traits)
+        Traits::new(&self.shape.common().id, &self.shape.common().traits)
     }
 
     /// The shape's mixins, in declaration order. Each is a shape of the same type in the model.
@@ -407,7 +413,7 @@ impl<'a> MemberView<'a> {
 
     /// The applied traits.
     pub fn traits(&self) -> Traits<'a> {
-        Traits::new(&self.member.traits)
+        Traits::new(&self.member.id, &self.member.traits)
     }
 
     /// Returns `true` if the member is inherited from the mixins of its container, including a

@@ -1,0 +1,17 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": false,
+    "errors": [
+        "ex#AdjacentLabels Model",
+        "ex#ClosingBrace Model",
+        "ex#DuplicateLabels Model",
+        "ex#EmptyLabel Model",
+        "ex#GreedyLabel Model",
+        "ex#HostPrefixNotAString Model",
+        "ex#InvalidLabel Model",
+        "ex#MissingHostPrefix Model",
+        "ex#NestedBrace Model",
+        "ex#UnclosedLabel Model"
+    ],
+    "traits": {}
+}
