@@ -88,6 +88,8 @@ fn signing_params<'a>(
 #[test]
 fn trace_events_redact_session_token_and_sensitive_headers() {
     let customer_key = "bm90LWEtcmVhbC1jdXN0b21lci1rZXk=";
+    // A header in no service model and not in the signer's list of sensitive names
+    let api_key = "notarealapikeyvalue";
     let creds = Credentials::for_tests_with_session_token();
     let identity = creds.clone().into();
     for (signature_location, session_token_name_override) in [
@@ -119,6 +121,7 @@ fn trace_events_redact_session_token_and_sensitive_headers() {
                         "x-amz-copy-source-server-side-encryption-customer-key",
                         customer_key,
                     ),
+                    ("x-amz-example-api-key", api_key),
                 ]
                 .into_iter(),
                 SignableBody::Bytes(b"body"),
@@ -138,14 +141,19 @@ fn trace_events_redact_session_token_and_sensitive_headers() {
             assert!(events.contains("** redacted (length="), "{case}");
             for sensitive in [
                 customer_key,
+                api_key,
+                "AES256",
                 creds.session_token().unwrap(),
                 creds.secret_access_key(),
                 "notarealqueryvalue",
             ] {
                 assert!(!events.contains(sensitive), "{case}: expected redaction");
             }
-            // Values that are not sensitive are still logged
-            assert!(events.contains("AES256"), "{case}");
+            // The host is still logged
+            assert!(
+                events.contains("host:bucket.s3.us-east-1.amazonaws.com"),
+                "{case}"
+            );
             if signature_location == SignatureLocation::QueryParams {
                 assert!(
                     events.contains("X-Amz-Credential=ANOTREAL%2F20150830%2F"),

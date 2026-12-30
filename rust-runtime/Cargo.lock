@@ -453,7 +453,7 @@ version = "0.3.0"
 
 [[package]]
 name = "aws-smithy-http"
-version = "0.64.4"
+version = "0.64.5"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
@@ -472,6 +472,7 @@ dependencies = [
  "proptest",
  "tokio",
  "tracing",
+ "tracing-test",
 ]
 
 [[package]]
@@ -658,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-legacy-http"
-version = "0.63.5"
+version = "0.63.6"
 dependencies = [
  "async-stream",
  "aws-smithy-eventstream",
@@ -678,6 +679,7 @@ dependencies = [
  "proptest",
  "tokio",
  "tracing",
+ "tracing-test",
 ]
 
 [[package]]
