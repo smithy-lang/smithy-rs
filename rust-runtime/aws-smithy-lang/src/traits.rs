@@ -41,6 +41,8 @@ pub const LENGTH: ShapeId = ShapeId::from_static("smithy.api#length");
 pub const ENDPOINT: ShapeId = ShapeId::from_static("smithy.api#endpoint");
 /// `smithy.api#httpApiKeyAuth`
 pub const HTTP_API_KEY_AUTH: ShapeId = ShapeId::from_static("smithy.api#httpApiKeyAuth");
+/// `aws.api#service`
+pub const AWS_SERVICE: ShapeId = ShapeId::from_static("aws.api#service");
 
 /// Converts between a trait's generic [`Node`] value and a typed Rust value.
 ///
@@ -78,15 +80,35 @@ pub trait TraitCodec: Sized {
 
     /// Encodes this value as a trait node.
     fn to_node(&self) -> Node;
+
+    /// Decodes a trait value applied to the shape or member `target`.
+    ///
+    /// [`Traits::get_as`](crate::shape::Traits::get_as) and every `get_trait_as` method decode
+    /// with this method. The default calls [`from_node`](Self::from_node). Implement it for a
+    /// trait whose value depends on the shape it is applied to, such as
+    /// [`AwsService`], whose defaults come from the service's name.
+    fn from_applied_node(value: &Node, target: &ShapeId) -> Result<Self, TraitDecodeError> {
+        let _ = target;
+        Self::from_node(value)
+    }
 }
 
+#[cfg(test)]
 pub(crate) fn decode<T: TraitCodec>(value: Option<&Node>) -> Result<Option<T>, TraitDecodeError> {
     value.map(decode_value).transpose()
 }
 
-/// Decodes an applied trait value, attributing any error to the trait.
+/// Decodes a trait value, attributing any error to the trait.
 pub(crate) fn decode_value<T: TraitCodec>(value: &Node) -> Result<T, TraitDecodeError> {
     T::from_node(value).map_err(|err| err.for_trait(T::ID, value))
+}
+
+/// Decodes a trait value applied to `target`, attributing any error to the trait.
+pub(crate) fn decode_applied_value<T: TraitCodec>(
+    value: &Node,
+    target: &ShapeId,
+) -> Result<T, TraitDecodeError> {
+    T::from_applied_node(value, target).map_err(|err| err.for_trait(T::ID, value))
 }
 
 /// A trait value could not be decoded by a [`TraitCodec`].
@@ -737,6 +759,245 @@ impl HttpApiKeyLocation {
     }
 }
 
+/// `@aws.api#service`: the identifiers of an AWS service, used by AWS SDKs and other tools.
+///
+/// `sdkId` is required. Omitted properties take the reference implementation's defaults, which
+/// [`get_trait_as`](crate::shape::ShapeView::get_trait_as) derives from the name of the service
+/// the trait is applied to:
+///
+/// | Property | Default |
+/// | --- | --- |
+/// | `arnNamespace` | the service name in lowercase |
+/// | `cloudFormationName` | the service name |
+/// | `cloudTrailEventSource` | `arnNamespace` followed by `.amazonaws.com` |
+/// | `endpointPrefix` | `arnNamespace` |
+///
+/// `docId` and `cloudWatchNamespace` have no default; [`resolve_doc_id`](Self::resolve_doc_id)
+/// derives a doc ID. Decoding with [`TraitCodec::from_node`], which has no service, requires
+/// `arnNamespace`, `cloudFormationName` and `cloudTrailEventSource`, and defaults
+/// `endpointPrefix` to `arnNamespace`. [`to_node`](TraitCodec::to_node) writes every
+/// resolved value, and equality compares them, so a trait that spells out its defaults equals
+/// one that omits them.
+///
+/// Decoding checks the constraints of the trait's definition on each value that is present:
+/// `arnNamespace` must match `^[a-z0-9.\-]{1,63}$`, `cloudFormationName` must match
+/// `^[A-Z][A-Za-z0-9]+$`, and `cloudWatchNamespace` must be 1 to 255 characters long and match
+/// `^[^:].*$`. Like the reference implementation, it doesn't check defaulted values, so a
+/// service whose name makes an invalid default, such as `Foo_Bar`, decodes, but the value
+/// [`to_node`](TraitCodec::to_node) writes for it does not. Unknown
+/// properties are ignored, because the reference implementation reports them only as warnings.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AwsService {
+    sdk_id: String,
+    arn_namespace: String,
+    cloud_formation_name: String,
+    cloud_trail_event_source: String,
+    doc_id: Option<String>,
+    endpoint_prefix: String,
+    cloud_watch_namespace: Option<String>,
+}
+
+impl AwsService {
+    const SDK_ID: &'static str = "sdkId";
+    const ARN_NAMESPACE: &'static str = "arnNamespace";
+    const CLOUD_FORMATION_NAME: &'static str = "cloudFormationName";
+    const CLOUD_TRAIL_EVENT_SOURCE: &'static str = "cloudTrailEventSource";
+    const DOC_ID: &'static str = "docId";
+    const ENDPOINT_PREFIX: &'static str = "endpointPrefix";
+    const CLOUD_WATCH_NAMESPACE: &'static str = "cloudWatchNamespace";
+
+    /// The name AWS SDKs use to identify the service, such as `DynamoDB`.
+    pub fn sdk_id(&self) -> &str {
+        &self.sdk_id
+    }
+
+    /// The service's namespace in ARNs, such as `dynamodb`.
+    pub fn arn_namespace(&self) -> &str {
+        &self.arn_namespace
+    }
+
+    /// The service's name in AWS CloudFormation resource types, such as `DynamoDB`.
+    pub fn cloud_formation_name(&self) -> &str {
+        &self.cloud_formation_name
+    }
+
+    /// The `eventSource` of the service's AWS CloudTrail events, such as
+    /// `dynamodb.amazonaws.com`.
+    pub fn cloud_trail_event_source(&self) -> &str {
+        &self.cloud_trail_event_source
+    }
+
+    /// The `docId` property, if set. Use [`resolve_doc_id`](Self::resolve_doc_id) for the
+    /// doc ID with its default.
+    pub fn doc_id(&self) -> Option<&str> {
+        self.doc_id.as_deref()
+    }
+
+    /// The service's documentation ID: the `docId` property, or else the SDK ID in lowercase
+    /// with spaces replaced by `-`, then `-` and the service's version, such as
+    /// `dynamodb-2012-08-10`. `service` is the service the trait is applied to; a service
+    /// without a version uses the empty string, as the reference implementation does.
+    pub fn resolve_doc_id(&self, service: crate::shape::ServiceView<'_>) -> String {
+        match &self.doc_id {
+            Some(doc_id) => doc_id.clone(),
+            None => format!(
+                "{}-{}",
+                self.sdk_id.replace(' ', "-").to_lowercase(),
+                service.version().unwrap_or_default()
+            ),
+        }
+    }
+
+    /// The prefix of the service's endpoints, such as `dynamodb`.
+    pub fn endpoint_prefix(&self) -> &str {
+        &self.endpoint_prefix
+    }
+
+    /// The namespace of the service's Amazon CloudWatch metrics, such as `AWS/DynamoDB`.
+    pub fn cloud_watch_namespace(&self) -> Option<&str> {
+        self.cloud_watch_namespace.as_deref()
+    }
+
+    /// Decodes the value, taking omitted defaults from `target`'s name when it is set.
+    fn decode(value: &Node, target: Option<&ShapeId>) -> Result<Self, TraitDecodeError> {
+        let object = expect_object(value)?;
+        let property = |name: &str, check: fn(&str) -> bool, constraint: &str| {
+            let property = string_property(object, name)?;
+            match property {
+                Some((node, value)) if !check(value) => Err(TraitDecodeError::at(
+                    node,
+                    format!("`{name}` must {constraint}, found `{value}`"),
+                )),
+                _ => Ok(property.map(|(_, value)| value.to_owned())),
+            }
+        };
+        let any = |_: &str| true;
+        let sdk_id = required(value, Self::SDK_ID, string_property(object, Self::SDK_ID)?)?
+            .1
+            .to_owned();
+        let arn_namespace = property(
+            Self::ARN_NAMESPACE,
+            is_arn_namespace,
+            "match `^[a-z0-9.\\-]{1,63}$`",
+        )?;
+        let cloud_formation_name = property(
+            Self::CLOUD_FORMATION_NAME,
+            is_cloud_formation_name,
+            "match `^[A-Z][A-Za-z0-9]+$`",
+        )?;
+        let cloud_trail_event_source = property(Self::CLOUD_TRAIL_EVENT_SOURCE, any, "")?;
+        let doc_id = property(Self::DOC_ID, any, "")?;
+        let endpoint_prefix = property(Self::ENDPOINT_PREFIX, any, "")?;
+        let cloud_watch_namespace = property(
+            Self::CLOUD_WATCH_NAMESPACE,
+            is_cloud_watch_namespace,
+            "be 1 to 255 characters long and match `^[^:].*$`",
+        )?;
+
+        let missing = |name: &str| {
+            TraitDecodeError::at(
+                value,
+                format!("missing `{name}`, which only an applied trait can default"),
+            )
+        };
+        let arn_namespace = match (arn_namespace, target) {
+            (Some(value), _) => value,
+            (None, Some(target)) => target.name().to_ascii_lowercase(),
+            (None, None) => return Err(missing(Self::ARN_NAMESPACE)),
+        };
+        let cloud_formation_name = match (cloud_formation_name, target) {
+            (Some(value), _) => value,
+            (None, Some(target)) => target.name().to_owned(),
+            (None, None) => return Err(missing(Self::CLOUD_FORMATION_NAME)),
+        };
+        let cloud_trail_event_source = match (cloud_trail_event_source, target) {
+            (Some(value), _) => value,
+            (None, Some(_)) => format!("{arn_namespace}.amazonaws.com"),
+            (None, None) => return Err(missing(Self::CLOUD_TRAIL_EVENT_SOURCE)),
+        };
+        let endpoint_prefix = endpoint_prefix.unwrap_or_else(|| arn_namespace.clone());
+        Ok(AwsService {
+            sdk_id,
+            arn_namespace,
+            cloud_formation_name,
+            cloud_trail_event_source,
+            doc_id,
+            endpoint_prefix,
+            cloud_watch_namespace,
+        })
+    }
+}
+
+impl TraitCodec for AwsService {
+    const ID: ShapeId = AWS_SERVICE;
+
+    fn from_node(value: &Node) -> Result<Self, TraitDecodeError> {
+        Self::decode(value, None)
+    }
+
+    fn from_applied_node(value: &Node, target: &ShapeId) -> Result<Self, TraitDecodeError> {
+        Self::decode(value, Some(target))
+    }
+
+    fn to_node(&self) -> Node {
+        // The reference implementation's order.
+        let mut object = NodeObject::new();
+        object.insert(Self::SDK_ID, self.sdk_id.clone());
+        object.insert(Self::ARN_NAMESPACE, self.arn_namespace.clone());
+        object.insert(
+            Self::CLOUD_FORMATION_NAME,
+            self.cloud_formation_name.clone(),
+        );
+        object.insert(
+            Self::CLOUD_TRAIL_EVENT_SOURCE,
+            self.cloud_trail_event_source.clone(),
+        );
+        if let Some(doc_id) = &self.doc_id {
+            object.insert(Self::DOC_ID, doc_id.clone());
+        }
+        object.insert(Self::ENDPOINT_PREFIX, self.endpoint_prefix.clone());
+        if let Some(namespace) = &self.cloud_watch_namespace {
+            object.insert(Self::CLOUD_WATCH_NAMESPACE, namespace.clone());
+        }
+        Node::from(object)
+    }
+}
+
+/// `^[a-z0-9.\-]{1,63}$`
+fn is_arn_namespace(value: &str) -> bool {
+    (1..=63).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+}
+
+/// `^[A-Z][A-Za-z0-9]+$`
+fn is_cloud_formation_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+        && value.len() > 1
+        && bytes.all(|b| b.is_ascii_alphanumeric())
+}
+
+/// `@length(min: 1, max: 255)` and `^[^:].*$`, as Java evaluates them: the length counts UTF-16
+/// code units, `.` matches anything but a line terminator, and `$` also matches before a line
+/// terminator that ends the value.
+fn is_cloud_watch_namespace(value: &str) -> bool {
+    let is_terminator = |c: char| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let rest = chars.as_str();
+    let rest = rest
+        .strip_suffix("\r\n")
+        .or_else(|| rest.strip_suffix(is_terminator))
+        .unwrap_or(rest);
+    (1..=255).contains(&value.encode_utf16().count())
+        && first != ':'
+        && !rest.contains(is_terminator)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1118,5 +1379,197 @@ mod tests {
             assert_eq!(err.source_location().pointer(), Some(pointer), "{json}");
             assert_eq!(err.message(), message, "{json}");
         }
+    }
+
+    fn aws_service(json: &str) -> Result<AwsService, TraitDecodeError> {
+        decode_applied_value::<AwsService>(&located(json), &ShapeId::from_static("ex#Foo_Bar"))
+    }
+
+    #[test]
+    fn aws_service_defaults_come_from_the_service_name() {
+        let decoded = aws_service(r#"{"sdkId": "Foo Bar", "future": 1}"#).unwrap();
+        assert_eq!(decoded.sdk_id(), "Foo Bar");
+        // Like the reference implementation, defaults aren't checked against the definition.
+        assert_eq!(decoded.arn_namespace(), "foo_bar");
+        assert_eq!(decoded.cloud_formation_name(), "Foo_Bar");
+        assert_eq!(decoded.cloud_trail_event_source(), "foo_bar.amazonaws.com");
+        assert_eq!(decoded.endpoint_prefix(), "foo_bar");
+        assert_eq!(decoded.doc_id(), None);
+        assert_eq!(decoded.cloud_watch_namespace(), None);
+
+        // `cloudTrailEventSource` and `endpointPrefix` default from `arnNamespace`.
+        let decoded = aws_service(r#"{"sdkId": "Foo", "arnNamespace": "foo"}"#).unwrap();
+        assert_eq!(decoded.cloud_trail_event_source(), "foo.amazonaws.com");
+        assert_eq!(decoded.endpoint_prefix(), "foo");
+        assert_eq!(decoded.cloud_formation_name(), "Foo_Bar");
+    }
+
+    #[test]
+    fn aws_service_round_trips_resolved_values() {
+        let json = r#"{"cloudWatchNamespace": "AWS/Foo", "docId": "foo-2024",
+            "endpointPrefix": "api.foo", "cloudTrailEventSource": "foo.example.com",
+            "cloudFormationName": "Foo", "arnNamespace": "foo", "sdkId": "Foo"}"#;
+        let decoded = aws_service(json).unwrap();
+        assert_eq!(decoded.sdk_id(), "Foo");
+        assert_eq!(decoded.arn_namespace(), "foo");
+        assert_eq!(decoded.cloud_formation_name(), "Foo");
+        assert_eq!(decoded.cloud_trail_event_source(), "foo.example.com");
+        assert_eq!(decoded.doc_id(), Some("foo-2024"));
+        assert_eq!(decoded.endpoint_prefix(), "api.foo");
+        assert_eq!(decoded.cloud_watch_namespace(), Some("AWS/Foo"));
+        let node = decoded.to_node();
+        let keys: Vec<_> = node.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "sdkId",
+                "arnNamespace",
+                "cloudFormationName",
+                "cloudTrailEventSource",
+                "docId",
+                "endpointPrefix",
+                "cloudWatchNamespace"
+            ]
+        );
+        assert_eq!(AwsService::from_node(&node).unwrap(), decoded);
+
+        // Defaults are written, so the encoded value decodes without the service.
+        let target = ShapeId::from_static("ex#FooBar");
+        let defaulted =
+            decode_applied_value::<AwsService>(&located(r#"{"sdkId": "Foo"}"#), &target).unwrap();
+        let node = defaulted.to_node();
+        let keys: Vec<_> = node.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "sdkId",
+                "arnNamespace",
+                "cloudFormationName",
+                "cloudTrailEventSource",
+                "endpointPrefix"
+            ]
+        );
+        assert_eq!(AwsService::from_node(&node).unwrap(), defaulted);
+        // Equality compares resolved values.
+        let explicit = AwsService::from_applied_node(&node, &ShapeId::from_static("ex#Other"));
+        assert_eq!(explicit.unwrap(), defaulted);
+
+        // A default that breaks a constraint is encoded as written, and then rejected.
+        let node = aws_service(r#"{"sdkId": "Foo"}"#).unwrap().to_node();
+        assert!(AwsService::from_node(&node).is_err());
+    }
+
+    #[test]
+    fn aws_service_without_a_service_requires_the_properties_it_cannot_default() {
+        let decoded = decode_value::<AwsService>(&located(
+            r#"{"sdkId": "Foo", "arnNamespace": "foo", "cloudFormationName": "Foo",
+                "cloudTrailEventSource": "foo.amazonaws.com"}"#,
+        ))
+        .unwrap();
+        assert_eq!(decoded.endpoint_prefix(), "foo");
+        for missing in [
+            "arnNamespace",
+            "cloudFormationName",
+            "cloudTrailEventSource",
+        ] {
+            let mut object = serde_json::json!({
+                "sdkId": "Foo", "arnNamespace": "foo", "cloudFormationName": "Foo",
+                "cloudTrailEventSource": "foo.amazonaws.com",
+            });
+            object.as_object_mut().unwrap().remove(missing);
+            let err = decode_value::<AwsService>(&located(&object.to_string())).unwrap_err();
+            assert_eq!(err.trait_id(), Some(&AWS_SERVICE), "{missing}");
+            assert_eq!(err.source_location().pointer(), Some("/t"), "{missing}");
+            assert!(err.message().contains(missing), "{err}");
+        }
+    }
+
+    #[test]
+    fn aws_service_rejects_malformed_values() {
+        let err = aws_service(r#""Foo""#).unwrap_err();
+        assert_eq!(err.trait_id(), Some(&AWS_SERVICE));
+        assert_eq!(err.source_location().pointer(), Some("/t"));
+        for (json, pointer) in [
+            (r#"{}"#, "/t"),
+            (r#"{"sdkId": null}"#, "/t/sdkId"),
+            (r#"{"sdkId": "Foo", "docId": 1}"#, "/t/docId"),
+            (r#"{"sdkId": "Foo", "arnNamespace": ""}"#, "/t/arnNamespace"),
+            (
+                r#"{"sdkId": "Foo", "arnNamespace": "Foo"}"#,
+                "/t/arnNamespace",
+            ),
+            (
+                r#"{"sdkId": "Foo", "arnNamespace": "foo_bar"}"#,
+                "/t/arnNamespace",
+            ),
+            (
+                r#"{"sdkId": "Foo", "cloudFormationName": "F"}"#,
+                "/t/cloudFormationName",
+            ),
+            (
+                r#"{"sdkId": "Foo", "cloudFormationName": "foo"}"#,
+                "/t/cloudFormationName",
+            ),
+            (
+                r#"{"sdkId": "Foo", "cloudFormationName": "Foo-Bar"}"#,
+                "/t/cloudFormationName",
+            ),
+            (
+                r#"{"sdkId": "Foo", "cloudWatchNamespace": ""}"#,
+                "/t/cloudWatchNamespace",
+            ),
+            (
+                r#"{"sdkId": "Foo", "cloudWatchNamespace": ":Foo"}"#,
+                "/t/cloudWatchNamespace",
+            ),
+            (
+                r#"{"sdkId": "Foo", "cloudWatchNamespace": "AWS/\nFoo"}"#,
+                "/t/cloudWatchNamespace",
+            ),
+        ] {
+            let err = aws_service(json).unwrap_err();
+            assert_eq!(err.trait_id(), Some(&AWS_SERVICE), "{json}");
+            assert_eq!(err.source_location().pointer(), Some(pointer), "{json}");
+        }
+        let long = "a".repeat(256);
+        let json = serde_json::json!({ "sdkId": "Foo", "cloudWatchNamespace": long }).to_string();
+        assert!(aws_service(&json).is_err());
+    }
+
+    #[test]
+    fn aws_service_constraints() {
+        assert!(is_arn_namespace("a.b-1"));
+        assert!(is_arn_namespace(&"a".repeat(63)));
+        assert!(!is_arn_namespace(&"a".repeat(64)));
+        assert!(is_cloud_formation_name("Ab1"));
+        assert!(!is_cloud_formation_name("Aé"));
+        // Java's `$` matches before a final line terminator, and `[^:]` matches one.
+        for valid in [
+            "A",
+            "AWS/Foo",
+            "a:b",
+            "\n",
+            "a\n",
+            "a\r",
+            "a\r\n",
+            "a\u{2028}",
+        ] {
+            assert!(is_cloud_watch_namespace(valid), "{valid:?}");
+        }
+        for invalid in ["", ":", "a\nb", "a\n\n", "a\r\r", "a\n\r"] {
+            assert!(!is_cloud_watch_namespace(invalid), "{invalid:?}");
+        }
+        // The length counts UTF-16 code units.
+        assert!(is_cloud_watch_namespace(&"😀".repeat(127)));
+        assert!(!is_cloud_watch_namespace(&"😀".repeat(128)));
+    }
+
+    #[test]
+    fn applied_decoding_defaults_to_from_node() {
+        let value = located(r#"{"hostPrefix": "data."}"#);
+        assert_eq!(
+            decode_applied_value::<Endpoint>(&value, &ShapeId::from_static("ex#Op")).unwrap(),
+            Endpoint::from_node(&value).unwrap()
+        );
     }
 }

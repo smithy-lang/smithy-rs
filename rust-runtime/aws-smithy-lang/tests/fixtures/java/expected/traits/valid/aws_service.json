@@ -1,0 +1,58 @@
+{
+    "generator": "software.amazon.smithy:smithy-model:1.74.1",
+    "accepted": true,
+    "errors": [],
+    "traits": {
+        "ex#ArnOnly": {
+            "aws.api#service": {
+                "sdkId": "Arn Only",
+                "arnNamespace": "arn-only.v2",
+                "cloudFormationName": "ArnOnly",
+                "cloudTrailEventSource": "arn-only.v2.amazonaws.com",
+                "resolvedDocId": "arn-only-2024-01-01",
+                "endpointPrefix": "arn-only.v2"
+            }
+        },
+        "ex#Everything": {
+            "aws.api#service": {
+                "sdkId": "Everything",
+                "arnNamespace": "everything",
+                "cloudFormationName": "Everything1",
+                "cloudTrailEventSource": "everything.amazonaws.com",
+                "resolvedDocId": "everything-doc",
+                "endpointPrefix": "api.everything",
+                "cloudWatchNamespace": "AWS/Everything"
+            }
+        },
+        "ex#Foo_Bar": {
+            "aws.api#service": {
+                "sdkId": "Foo Bar",
+                "arnNamespace": "foo_bar",
+                "cloudFormationName": "Foo_Bar",
+                "cloudTrailEventSource": "foo_bar.amazonaws.com",
+                "resolvedDocId": "foo-bar-2024-01-01",
+                "endpointPrefix": "foo_bar"
+            }
+        },
+        "ex#UnknownProperty": {
+            "aws.api#service": {
+                "sdkId": "Unknown Property",
+                "arnNamespace": "unknownproperty",
+                "cloudFormationName": "UnknownProperty",
+                "cloudTrailEventSource": "unknownproperty.amazonaws.com",
+                "resolvedDocId": "unknown-property-2024-01-01",
+                "endpointPrefix": "unknownproperty"
+            }
+        },
+        "ex#Unversioned": {
+            "aws.api#service": {
+                "sdkId": "Unversioned",
+                "arnNamespace": "unversioned",
+                "cloudFormationName": "Unversioned",
+                "cloudTrailEventSource": "unversioned.amazonaws.com",
+                "resolvedDocId": "unversioned-",
+                "endpointPrefix": "unversioned"
+            }
+        }
+    }
+}

@@ -193,9 +193,12 @@ Java decodes only if Java also rejects the model.
 ## Trait fixtures
 
 `traits/GROUP/` contains Smithy IDL fixtures for the traits with a `TraitCodec` in this crate.
-Java assembles each with full validation. `expected/traits/GROUP/NAME.json` records whether
+Java assembles each with full validation and the trait definitions and validators on its
+classpath, such as `aws.api#service` from `software.amazon.smithy:smithy-aws-traits:1.74.1`;
+Rust loads each without trait definitions. `expected/traits/GROUP/NAME.json` records whether
 Java accepts the fixture (no ERROR or DANGER event), the shape and ID of each ERROR and DANGER
-event, and the value of each trait as Java's typed trait class decodes it.
+event, and the value of each trait as Java's typed trait class decodes it, with defaults
+applied.
 
 `tests/java_fixtures.rs` decodes the same traits with this crate's codecs. Where both decode
 a trait, the values must be equal.
@@ -212,6 +215,8 @@ a trait, the values must be equal.
   - `endpoint_validation`: a host prefix label without a `@hostLabel` input member, or a
     prefix that is not a valid host name.
   - `http_api_key_auth_validation`: a `scheme` with `in: "query"`.
+  - `aws_service_validation`: an SDK ID or CloudWatch namespace that doesn't follow AWS
+    conventions.
 
 ## Regenerating
 
@@ -224,7 +229,8 @@ the prelude this crate embeds, `src/prelude/prelude-VERSION.json` (see `src/prel
 cd rust-runtime/aws-smithy-lang/tests/fixtures/java
 V=1.74.1
 G=~/.gradle/caches/modules-2/files-2.1/software.amazon.smithy
-CP=$(for jar in smithy-model smithy-utils smithy-jmespath smithy-model-jmespath smithy-waiters; do
+CP=$(for jar in smithy-model smithy-utils smithy-jmespath smithy-model-jmespath smithy-waiters \
+    smithy-aws-traits; do
     ls $G/$jar/$V/*/$jar-$V.jar
 done | paste -sd: -)
 java -cp "$CP" Regenerate.java .

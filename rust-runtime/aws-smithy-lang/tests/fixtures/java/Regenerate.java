@@ -16,6 +16,7 @@ import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import software.amazon.smithy.aws.traits.ServiceTrait;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.knowledge.BottomUpIndex;
 import software.amazon.smithy.model.knowledge.OperationIndex;
@@ -87,7 +88,9 @@ import software.amazon.smithy.waiters.Waiter;
  * {@code expected/traits/GROUP/NAME.json} whether Java accepts it (no ERROR or DANGER event),
  * the shapes of its ERROR and DANGER events, and the value of each trait that has a
  * {@code TraitCodec} in this crate, as Java's typed trait class decodes it. These fixtures are
- * assembled with full validation.
+ * assembled with full validation, plus the trait definitions and validators that
+ * {@code discoverModels} finds on the classpath, such as {@code aws.api#service} from
+ * {@code smithy-aws-traits}.
  *
  * <p>Also writes the {@code smithy.api} prelude that {@code aws-smithy-lang} embeds to
  * {@code src/prelude/prelude-VERSION.json}, three directories above this one.
@@ -355,7 +358,10 @@ public final class Regenerate {
                 files.filter(p -> p.toString().endsWith(".smithy")).sorted().forEach(fixtures::add);
             }
             for (Path fixture : fixtures) {
-                ValidatedResult<Model> result = Model.assembler().addImport(fixture).assemble();
+                ValidatedResult<Model> result = Model.assembler()
+                        .discoverModels(Regenerate.class.getClassLoader())
+                        .addImport(fixture)
+                        .assemble();
                 TreeSet<String> errors = new TreeSet<>();
                 for (ValidationEvent event : result.getValidationEvents()) {
                     Severity severity = event.getSeverity();
@@ -391,6 +397,10 @@ public final class Regenerate {
                     .ifPresent(t -> traits.put(EndpointTrait.ID.toString(), endpoint(t)));
             shape.getTrait(HttpApiKeyAuthTrait.class)
                     .ifPresent(t -> traits.put(HttpApiKeyAuthTrait.ID.toString(), httpApiKeyAuth(t)));
+            shape.asServiceShape()
+                    .flatMap(service -> service.getTrait(ServiceTrait.class)
+                            .map(t -> awsService(service, t)))
+                    .ifPresent(value -> traits.put(ServiceTrait.ID.toString(), value));
             if (!traits.isEmpty()) {
                 ObjectNode.Builder builder = ObjectNode.builder();
                 traits.forEach(builder::withMember);
@@ -419,6 +429,19 @@ public final class Regenerate {
                 .withMember("name", trait.getName())
                 .withMember("in", trait.getIn().toString())
                 .withOptionalMember("scheme", trait.getScheme().map(Node::from))
+                .build();
+    }
+
+    /** The resolved values, with the doc ID that {@code resolveDocId} derives. */
+    private static Node awsService(ServiceShape service, ServiceTrait trait) {
+        return ObjectNode.builder()
+                .withMember("sdkId", trait.getSdkId())
+                .withMember("arnNamespace", trait.getArnNamespace())
+                .withMember("cloudFormationName", trait.getCloudFormationName())
+                .withMember("cloudTrailEventSource", trait.getCloudTrailEventSource())
+                .withMember("resolvedDocId", trait.resolveDocId(service))
+                .withMember("endpointPrefix", trait.getEndpointPrefix())
+                .withOptionalMember("cloudWatchNamespace", trait.getCloudWatchNamespace().map(Node::from))
                 .build();
     }
 

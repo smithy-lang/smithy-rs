@@ -11,7 +11,7 @@ use aws_smithy_lang::traits::{self, TraitCodec};
 use aws_smithy_lang::waiters::{
     self, AcceptorState, MatcherKind, PathComparator, PathMatcher, Waitable,
 };
-use aws_smithy_lang::{Model, ShapeId};
+use aws_smithy_lang::{Model, ShapeId, ShapeRef};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -676,6 +676,9 @@ const TRAIT_DIFFERENCES: &[&str] = &[
     "endpoint_validation",
     // Java's `HttpApiKeyAuthTraitValidator` allows `scheme` only when `in` is `header`.
     "http_api_key_auth_validation",
+    // Java's `SdkServiceIdValidator` checks the SDK ID's form, and its
+    // `CloudWatchNamespaceValidator` the CloudWatch namespace's convention.
+    "aws_service_validation",
 ];
 
 /// A `traits/GROUP/NAME.smithy` fixture and Java's recorded outcome for it.
@@ -745,15 +748,20 @@ impl DecodedTraits {
         let mut decoded = Self::default();
         decoded.decode(model, normalize_endpoint);
         decoded.decode(model, normalize_http_api_key_auth);
+        decoded.decode(model, normalize_aws_service);
         decoded
     }
 
-    fn decode<T: TraitCodec>(&mut self, model: &Model, normalize: fn(&T) -> serde_json::Value) {
+    fn decode<T: TraitCodec>(
+        &mut self,
+        model: &Model,
+        normalize: fn(&T, ShapeRef<'_>) -> serde_json::Value,
+    ) {
         for shape in model.shapes_with_trait(&T::ID) {
             let id = shape.id().to_string();
             match shape.traits().get_as::<T>() {
                 Ok(value) => {
-                    let value = normalize(&value.expect("the trait is applied"));
+                    let value = normalize(&value.expect("the trait is applied"), shape);
                     self.values
                         .entry(id)
                         .or_default()
@@ -767,7 +775,7 @@ impl DecodedTraits {
     }
 }
 
-fn normalize_endpoint(endpoint: &traits::Endpoint) -> serde_json::Value {
+fn normalize_endpoint(endpoint: &traits::Endpoint, _: ShapeRef<'_>) -> serde_json::Value {
     use traits::HostPrefixSegment;
     let host_prefix = endpoint.host_prefix();
     let segments: Vec<_> = host_prefix
@@ -782,10 +790,28 @@ fn normalize_endpoint(endpoint: &traits::Endpoint) -> serde_json::Value {
     serde_json::json!({ "hostPrefix": host_prefix.as_str(), "segments": segments })
 }
 
-fn normalize_http_api_key_auth(auth: &traits::HttpApiKeyAuth) -> serde_json::Value {
+fn normalize_http_api_key_auth(
+    auth: &traits::HttpApiKeyAuth,
+    _: ShapeRef<'_>,
+) -> serde_json::Value {
     let mut value = serde_json::json!({ "name": auth.name(), "in": auth.location().as_str() });
     if let Some(scheme) = auth.scheme() {
         value["scheme"] = scheme.into();
+    }
+    value
+}
+
+fn normalize_aws_service(service: &traits::AwsService, shape: ShapeRef<'_>) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "sdkId": service.sdk_id(),
+        "arnNamespace": service.arn_namespace(),
+        "cloudFormationName": service.cloud_formation_name(),
+        "cloudTrailEventSource": service.cloud_trail_event_source(),
+        "resolvedDocId": service.resolve_doc_id(shape.as_shape().unwrap().as_service().unwrap()),
+        "endpointPrefix": service.endpoint_prefix(),
+    });
+    if let Some(namespace) = service.cloud_watch_namespace() {
+        value["cloudWatchNamespace"] = namespace.into();
     }
     value
 }

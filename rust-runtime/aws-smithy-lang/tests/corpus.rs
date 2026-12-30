@@ -508,3 +508,32 @@ fn corpus_trait_codecs_decode() {
     }
     assert!(endpoints > 0, "expected `@endpoint` traits in the corpus");
 }
+
+/// Every `@aws.api#service` in the corpus decodes. The corpus doesn't define the trait, so
+/// these values are only checked by decoding.
+#[test]
+fn corpus_aws_service_traits_decode() {
+    let mut services = 0;
+    for path in corpus() {
+        let model = load(&path);
+        let name = path.display();
+        for service in model.services() {
+            let Some(trait_value) = service.get_trait_as::<traits::AwsService>().unwrap() else {
+                continue;
+            };
+            assert!(!trait_value.sdk_id().is_empty(), "{name}");
+            assert!(
+                trait_value
+                    .resolve_doc_id(service)
+                    .ends_with(service.version().unwrap()),
+                "{name}: {:?}",
+                trait_value.doc_id()
+            );
+            services += 1;
+        }
+    }
+    assert!(
+        services > 0,
+        "expected `@aws.api#service` traits in the corpus"
+    );
+}
