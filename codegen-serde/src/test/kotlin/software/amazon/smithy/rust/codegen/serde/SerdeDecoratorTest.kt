@@ -16,6 +16,7 @@ import software.amazon.smithy.rust.codegen.core.rustlang.Attribute.Companion.fea
 import software.amazon.smithy.rust.codegen.core.rustlang.CargoDependency
 import software.amazon.smithy.rust.codegen.core.rustlang.CratesIo
 import software.amazon.smithy.rust.codegen.core.rustlang.RustType
+import software.amazon.smithy.rust.codegen.core.rustlang.RustWriter
 import software.amazon.smithy.rust.codegen.core.rustlang.rust
 import software.amazon.smithy.rust.codegen.core.rustlang.rustTemplate
 import software.amazon.smithy.rust.codegen.core.testutil.IntegrationTestParams
@@ -1159,5 +1160,161 @@ class SerdeDecoratorTest {
                 }
             }
         "cargo clippy --all-features".runCommand(path)
+    }
+
+    private val bigNumberModel =
+        """
+        namespace com.example
+        use smithy.rust#serde
+        use aws.protocols#awsJson1_0
+        use smithy.framework#ValidationException
+
+        @awsJson1_0
+        service BigNumberService {
+            operations: [PutBigNumbers]
+        }
+
+        @serde(serialize: true, deserialize: true)
+        operation PutBigNumbers {
+            input: PutBigNumbersInput
+            errors: [BigNumberError, ValidationException]
+        }
+
+        structure PutBigNumbersInput {
+            payload: BigNumbers
+        }
+
+        structure BigNumbers {
+            @required
+            bigInteger: BigInteger
+            bigDecimal: BigDecimal
+            bigIntegers: BigIntegerList
+            uniqueBigIntegers: UniqueBigIntegers
+            bigDecimals: BigDecimalMap
+            choice: BigNumberChoice
+            secret: SensitiveBigInteger
+        }
+
+        list BigIntegerList {
+            member: BigInteger
+        }
+
+        @uniqueItems
+        list UniqueBigIntegers {
+            member: BigInteger
+        }
+
+        map BigDecimalMap {
+            key: String
+            value: BigDecimal
+        }
+
+        union BigNumberChoice {
+            bigInteger: BigInteger
+            bigDecimal: BigDecimal
+        }
+
+        @sensitive
+        bigInteger SensitiveBigInteger
+
+        @error("client")
+        structure BigNumberError {
+            amount: BigInteger
+        }
+        """.asSmithyModel(smithyVersion = "2")
+
+    private fun RustWriter.bigNumberRoundTrip(
+        crateName: String,
+        typesModule: String,
+        errorModule: String,
+    ) {
+        rustTemplate(
+            """
+            use #{crate}::serde::{SerializationSettings, SerializeConfigured};
+            use #{crate}::$typesModule::BigNumbers;
+            use #{crate}::$errorModule::BigNumberError;
+
+            // None of these values is exact as a 64-bit integer or an `f64`.
+            let json = concat!(
+                r##"{"bigInteger":"1606938044258990275541962092341162602522202993782792835301376","##,
+                r##""bigDecimal":"-1.5e-400","##,
+                r##""bigIntegers":["-18446744073709551617","0"],"##,
+                r##""uniqueBigIntegers":["18446744073709551616"],"##,
+                r##""bigDecimals":{"a":"0.1000000000000000000000000000001"},"##,
+                r##""choice":{"bigDecimal":"1e400"},"##,
+                r##""secret":"-9223372036854775809"}"##,
+            );
+            let value: BigNumbers = #{serde_json}::from_str(json).expect("failed to deserialize");
+            assert_eq!(
+                value.big_integer().as_ref(),
+                "1606938044258990275541962092341162602522202993782792835301376"
+            );
+            assert_eq!(value.big_decimal().map(|v| v.as_ref()), Some("-1.5e-400"));
+
+            // Big numbers are written as strings, without loss, and read back to the same value.
+            let mut settings = SerializationSettings::default();
+            let written = #{serde_json}::to_string(&value.serialize_ref(&settings)).expect("failed to serialize");
+            assert_eq!(written, json);
+            let read_back: BigNumbers = #{serde_json}::from_str(&written).expect("failed to deserialize");
+            assert_eq!(read_back, value);
+
+            let mut cbor = Vec::new();
+            #{ciborium}::ser::into_writer(&value.serialize_ref(&settings), &mut cbor)
+                .expect("failed to serialize CBOR");
+            let from_cbor: BigNumbers =
+                #{ciborium}::de::from_reader(cbor.as_slice()).expect("failed to deserialize CBOR");
+            assert_eq!(from_cbor, value);
+
+            // A sensitive big number is redacted like any other sensitive value.
+            settings.redact_sensitive_fields = true;
+            let redacted = #{serde_json}::to_string(&value.serialize_ref(&settings)).expect("failed to serialize");
+            assert_eq!(redacted, json.replace(r##""-9223372036854775809""##, r##""<redacted>""##));
+            settings.redact_sensitive_fields = false;
+
+            // A JSON number that fits in 64 bits is read, and written back as a string.
+            let value: BigNumbers = #{serde_json}::from_str(r##"{"bigInteger":-5,"bigDecimal":2.5}"##)
+                .expect("failed to deserialize");
+            let written = #{serde_json}::to_string(&value.serialize_ref(&settings)).expect("failed to serialize");
+            assert_eq!(written, r##"{"bigInteger":"-5","bigDecimal":"2.5"}"##);
+
+            let error_json = r##"{"amount":"-18446744073709551617"}"##;
+            let error: BigNumberError = #{serde_json}::from_str(error_json).expect("failed to deserialize");
+            let written = #{serde_json}::to_string(&error.serialize_ref(&settings)).expect("failed to serialize");
+            assert_eq!(written, error_json);
+            """,
+            "serde_json" to CargoDependency.SerdeJson.toDevDependency().toType(),
+            "ciborium" to CargoDependency.Ciborium.toDevDependency().toType(),
+            "crate" to RustType.Opaque(crateName),
+        )
+    }
+
+    @Test
+    fun `big numbers round trip through serde without loss on the client`() {
+        val path =
+            clientIntegrationTest(
+                bigNumberModel,
+                params = params.copy(service = "com.example#BigNumberService"),
+            ) { ctx, crate ->
+                crate.integrationTest("test_big_numbers") {
+                    unitTest("big_numbers_round_trip") {
+                        bigNumberRoundTrip(ctx.moduleUseName(), "types", "types::error")
+                    }
+                }
+            }
+        "cargo clippy --all-features".runCommand(path)
+    }
+
+    @Test
+    fun `big numbers round trip through serde without loss on the server`() {
+        serverIntegrationTest(
+            bigNumberModel,
+            params = params.copy(service = "com.example#BigNumberService"),
+        ) { ctx, crate ->
+            crate.integrationTest("test_big_numbers") {
+                unitTest("big_numbers_round_trip") {
+                    bigNumberRoundTrip(ctx.moduleUseName(), "model", "error")
+                }
+            }
+        }
     }
 }
