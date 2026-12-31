@@ -85,6 +85,22 @@ fn main() {
         std::env::var("OPT_LEVEL").unwrap_or_default()
     );
 
+    // Cargo does not tell a build script the LTO and codegen-units settings, so read them from the manifest.
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    let manifest = std::fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap_or_default();
+    let lto = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("lto = "))
+        .map(|value| value.trim().trim_matches('"').to_owned())
+        .unwrap_or_else(|| "default".into());
+    println!("cargo:rustc-env=OCS_LTO={lto}");
+    let codegen_units = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("codegen-units = "))
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_else(|| "default".into());
+    println!("cargo:rustc-env=OCS_CODEGEN_UNITS={codegen_units}");
+
     // Record serde and resolver metadata because both depend on code and settings outside this directory.
     let clients = manifest_dir.join("../build/smithyprojections/ocs-benchmark");
     let mut serde = Vec::new();

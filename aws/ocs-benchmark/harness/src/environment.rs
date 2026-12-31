@@ -112,7 +112,7 @@ pub fn capture(
         "intel_no_turbo": read("/sys/devices/system/cpu/intel_pstate/no_turbo"),
         "rustc": env!("OCS_RUSTC_VERSION"),
         "tokio_runtime": { "flavor": flavor, "worker_threads": worker_threads },
-        "allocator": "system",
+        "allocator": "jemalloc",
         "build": {
             "commit": env!("OCS_COMMIT"),
             "harness_commit": env!("OCS_HARNESS_COMMIT"),
@@ -123,6 +123,8 @@ pub fn capture(
             "dirty": env!("OCS_DIRTY"),
             "profile": env!("OCS_PROFILE"),
             "opt_level": env!("OCS_OPT_LEVEL"),
+            "lto": env!("OCS_LTO"),
+            "codegen_units": env!("OCS_CODEGEN_UNITS"),
             "rustflags": env!("OCS_RUSTFLAGS"),
             "serde": env!("OCS_SERDE"),
             "endpoint_resolver": env!("OCS_ENDPOINT_RESOLVER"),

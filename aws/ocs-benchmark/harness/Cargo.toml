@@ -37,11 +37,15 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 # For the fixture server, and to read its certificate so that the SDK's own HTTP client can trust it.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+tikv-jemallocator = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
-# The defaults of `cargo build --release`, which is what an application gets. Line tables give the dial9 and perf
-# stacks their file names and do not change the generated code.
+# Fat LTO optimizes the clients, the runtime crates, and the harness as one unit. One codegen unit lets the compiler
+# optimize each crate as a whole before that. Line tables give the dial9 and perf stacks their file names and do not
+# change the generated code.
 [profile.release]
+lto = "fat"
+codegen-units = 1
 debug = "line-tables-only"
 
 [lints.rust]

@@ -83,7 +83,7 @@ export PATH=$WORK/cargo/bin:$PATH
 unset $(env | grep -o '^AWS_[A-Z0-9_]*' | grep -v -e '^AWS_DEFAULT_REGION$' -e '^AWS_REGION$') 2>/dev/null
 
 log "installing build tools"
-dnf install -y gcc gcc-c++ cmake perl tar gzip > $WORK/logs/dnf.log 2>&1 || fatal "dnf install failed (see logs/dnf.log)"
+dnf install -y gcc gcc-c++ make cmake perl tar gzip > $WORK/logs/dnf.log 2>&1 || fatal "dnf install failed (see logs/dnf.log)"
 
 log "installing Rust __RUST_TOOLCHAIN__"
 curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o $WORK/rustup-init.sh \

@@ -100,6 +100,12 @@ The metric excludes this CPU time.
 
 The following choices affect comparisons:
 
+* **Build.** The release profile uses fat LTO, which optimizes the clients, the runtime crates, and the harness as one unit.
+  It also uses one codegen unit, so that the compiler optimizes each crate as a whole.
+  The harness and the fixture server use jemalloc (`tikv-jemallocator`) as their global allocator.
+  The run file records these settings in `metadata.environment.allocator`, `metadata.environment.build.lto`, and
+  `metadata.environment.build.codegen_units`.
+  An application that uses the Cargo release defaults and the system allocator gets lower numbers.
 * **CPU clock.** `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` measures user and system CPU time across all process threads.
   It measures the same quantity as `getrusage(RUSAGE_SELF)` and has nanosecond resolution.
 * **Runtime.** The harness uses Tokio's multi-thread runtime with its default worker count.
@@ -255,7 +261,7 @@ It writes a cross-SDK file with `metadata`, `benchmarks`, and `summary`.
 It sets `metadata.lang` to `Rust (stub)` or `Rust (real https)`.
 
 The script records comparability problems in `metadata.comparability_warnings`.
-These problems include different instance types, compilers, stop rules, compiler flags, or third-party crate versions.
+These problems include different instance types, compilers, stop rules, compiler flags, LTO settings, codegen-units settings, allocators, or third-party crate versions.
 They also include different benchmark sources, nonstandard settings, inconsistent samples, fingerprints, or a dirty tree.
 The script warns about fewer than three samples.
 It also warns about unsupported hosts, unpinned governors, and enabled turbo.
