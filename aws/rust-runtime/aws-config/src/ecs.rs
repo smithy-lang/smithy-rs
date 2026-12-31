@@ -223,8 +223,8 @@ impl Provider {
             .configure(&provider_config)
             .http_connector_settings(
                 HttpConnectorSettings::builder()
-                    .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
-                    .read_timeout(DEFAULT_READ_TIMEOUT)
+                    .connect_timeout(builder.connect_timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT))
+                    .read_timeout(builder.read_timeout.unwrap_or(DEFAULT_READ_TIMEOUT))
                     .build(),
             )
             .build("EcsContainer", &endpoint, path_and_query);
@@ -515,7 +515,7 @@ mod test {
     use aws_smithy_async::rt::sleep::TokioSleep;
     use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
     use aws_smithy_runtime_api::client::dns::DnsFuture;
-    use aws_smithy_runtime_api::client::http::HttpClient;
+    use aws_smithy_runtime_api::client::http::{http_client_fn, HttpClient, SharedHttpConnector};
     use aws_smithy_runtime_api::shared::IntoShared;
     use aws_smithy_types::body::SdkBody;
     use aws_types::os_shim_internal::Env;
@@ -527,6 +527,7 @@ mod test {
     use std::error::Error;
     use std::ffi::OsString;
     use std::net::IpAddr;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
     use tracing_test::traced_test;
 
@@ -1030,6 +1031,58 @@ mod test {
             .expect("valid credentials");
         assert_correct(creds);
         http_client.assert_requests_match(&[]);
+    }
+
+    /// Loads credentials with the given builder, and returns the connect and read timeouts
+    /// that the HTTP client received.
+    async fn timeouts_received_by_http_client(
+        builder: Builder,
+    ) -> (Option<Duration>, Option<Duration>) {
+        let received = Arc::new(Mutex::new((None, None)));
+        let recorder = received.clone();
+        let http_client = http_client_fn(move |settings, _| {
+            *recorder.lock().unwrap() = (settings.connect_timeout(), settings.read_timeout());
+            SharedHttpConnector::new(StaticReplayClient::new(vec![ReplayEvent::new(
+                creds_request("http://169.254.170.2/credentials", None),
+                ok_creds_response(),
+            )]))
+        });
+        let env = Env::from_slice(&[("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/credentials")]);
+        let provider_config = ProviderConfig::empty()
+            .with_env(env)
+            .with_http_client(http_client)
+            .with_sleep_impl(TokioSleep::new());
+        builder
+            .configure(&provider_config)
+            .build()
+            .provide_credentials()
+            .await
+            .expect("valid credentials");
+        let timeouts = *received.lock().unwrap();
+        timeouts
+    }
+
+    #[tokio::test]
+    async fn respects_configured_timeouts() {
+        let connect_timeout = Duration::from_millis(100);
+        let read_timeout = Duration::from_millis(200);
+        let builder = Builder::default()
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_timeout);
+        assert_eq!(
+            (Some(connect_timeout), Some(read_timeout)),
+            timeouts_received_by_http_client(builder).await
+        );
+    }
+
+    #[tokio::test]
+    async fn uses_default_for_unset_timeout() {
+        let read_timeout = Duration::from_millis(200);
+        let builder = Builder::default().read_timeout(read_timeout);
+        assert_eq!(
+            (Some(DEFAULT_CONNECT_TIMEOUT), Some(read_timeout)),
+            timeouts_received_by_http_client(builder).await
+        );
     }
 
     // ignored by default because it relies on actual DNS resolution
