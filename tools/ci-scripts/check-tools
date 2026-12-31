@@ -37,5 +37,8 @@ test_tool "tools/ci-build/sdk-versioner" "${RUST_STABLE_VERSION}"
 test_tool "tools/ci-build/smithy-rs-tool-common" "${RUST_STABLE_VERSION}"
 test_tool "tools/ci-cdk/canary-runner" "${RUST_STABLE_VERSION}"
 
+echo -e "${C_YELLOW}Testing tools/cargo-target-gc...${C_RESET}"
+python3 -m unittest discover -s tools/cargo-target-gc
+
 echo -e "${C_YELLOW}Running additional per-crate checks...${C_RESET}"
 ./tools/ci-scripts/additional-per-crate-checks.sh ./tools/
