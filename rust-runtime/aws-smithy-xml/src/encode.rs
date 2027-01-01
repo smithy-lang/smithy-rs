@@ -6,9 +6,9 @@
 //! XML Encoding module that uses Rust lifetimes to make
 //! generating malformed XML a compile error
 
-use crate::escape::escape;
+use crate::escape::write_escaped;
 use std::error::Error as StdError;
-use std::fmt::{self, Display, Formatter, Write};
+use std::fmt::{self, Display, Formatter};
 
 // currently there's actually no way that encoding can fail but give it time :-)
 #[non_exhaustive]
@@ -62,7 +62,8 @@ impl<'a> XmlWriter<'a> {
 
 impl XmlWriter<'_> {
     pub fn start_el<'b, 'c>(&'c mut self, tag: &'b str) -> ElWriter<'c, 'b> {
-        write!(self.doc, "<{tag}").unwrap();
+        self.doc.push('<');
+        self.doc.push_str(tag);
         ElWriter::new(self.doc, tag)
     }
 }
@@ -81,22 +82,32 @@ impl<'a, 'b> ElWriter<'a, 'b> {
     }
 
     pub fn write_attribute(&mut self, key: &str, value: &str) -> &mut Self {
-        write!(self.doc(), " {}=\"{}\"", key, escape(value)).unwrap();
+        let doc = self.doc();
+        doc.push(' ');
+        doc.push_str(key);
+        doc.push_str("=\"");
+        write_escaped(value, doc);
+        doc.push('"');
         self
     }
 
     pub fn write_ns(mut self, namespace: &str, prefix: Option<&str>) -> Self {
+        let doc = self.doc();
         match prefix {
             Some(prefix) => {
-                write!(self.doc(), " xmlns:{}=\"{}\"", prefix, escape(namespace)).unwrap()
+                doc.push_str(" xmlns:");
+                doc.push_str(prefix);
+                doc.push_str("=\"");
             }
-            None => write!(self.doc(), " xmlns=\"{}\"", escape(namespace)).unwrap(),
+            None => doc.push_str(" xmlns=\""),
         }
+        write_escaped(namespace, doc);
+        doc.push('"');
         self
     }
 
     fn write_end(doc: &mut String) {
-        write!(doc, ">").unwrap();
+        doc.push('>');
     }
 
     fn doc<'c>(&'c mut self) -> &'c mut String
@@ -145,13 +156,15 @@ pub struct ScopeWriter<'a, 'b> {
 
 impl Drop for ScopeWriter<'_, '_> {
     fn drop(&mut self) {
-        write!(self.doc, "</{}>", self.start).unwrap();
+        self.doc.push_str("</");
+        self.doc.push_str(self.start);
+        self.doc.push('>');
     }
 }
 
 impl ScopeWriter<'_, '_> {
     pub fn data(&mut self, data: &str) {
-        self.doc.write_str(escape(data).as_ref()).unwrap();
+        write_escaped(data, self.doc);
     }
 
     pub fn finish(self) {
@@ -159,7 +172,8 @@ impl ScopeWriter<'_, '_> {
     }
 
     pub fn start_el<'b, 'c>(&'c mut self, tag: &'b str) -> ElWriter<'c, 'b> {
-        write!(self.doc, "<{tag}").unwrap();
+        self.doc.push('<');
+        self.doc.push_str(tag);
         ElWriter::new(self.doc, tag)
     }
 }
