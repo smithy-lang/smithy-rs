@@ -86,12 +86,19 @@ fn push_escaped_byte(byte: u8, out: &mut String) {
 
 /// Appends `value` to `out` with JSON string escaping, copying unescaped spans
 /// in chunks and avoiding any intermediate `String` allocation.
+#[inline]
 pub(crate) fn write_escaped(value: &str, out: &mut String) {
+    match value.bytes().position(needs_escape) {
+        None => out.push_str(value),
+        Some(first) => write_escaped_from(value, first, out),
+    }
+}
+
+/// Writes `value`, whose first byte to escape is at `first`. Kept out of line so that the scan
+/// and copy in `write_escaped` can be inlined into each caller.
+#[inline(never)]
+fn write_escaped_from(value: &str, first: usize, out: &mut String) {
     let bytes = value.as_bytes();
-    let Some(first) = bytes.iter().position(|&b| needs_escape(b)) else {
-        out.push_str(value);
-        return;
-    };
     out.reserve(value.len() + 8);
     out.push_str(&value[..first]);
     push_escaped_byte(bytes[first], out);
@@ -374,7 +381,7 @@ mod test {
     }
 
     #[test]
-    fn write_escaped_matches_escape_string() {
+    fn write_escaped_matches_serde_json() {
         let mut all_ctrl = String::new();
         for b in 0u8..=0x1F {
             all_ctrl.push(b as char);
@@ -384,12 +391,14 @@ mod test {
             "plain ascii 0123456789",
             "utf8 café 🍕 €",
             "a\"b\\c\nd\re\tf\x08g\x0Ch",
+            "del \x7F, line separator \u{2028}",
             all_ctrl.as_str(),
         ];
         for c in cases {
             let mut out = String::new();
             super::write_escaped(c, &mut out);
-            assert_eq!(out, escape_string(c).as_ref());
+            let serde_escaped = serde_json::to_string(c).unwrap();
+            assert_eq!(&serde_escaped[1..serde_escaped.len() - 1], out);
             assert_eq!(unescape_string(&out).unwrap().as_ref(), c);
         }
     }
