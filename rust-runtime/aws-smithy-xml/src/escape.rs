@@ -123,19 +123,47 @@ mod test {
     }
 
     #[test]
-    fn write_escaped_matches_escape() {
+    fn every_escaped_ascii_byte_has_a_replacement() {
+        for b in 0..0x80u8 {
+            let s = char::from(b).to_string();
+            let found = super::next_escape(s.as_bytes(), 0);
+            assert_eq!(
+                found.is_some(),
+                super::ESCAPE_CLASS[usize::from(b)] == 1,
+                "byte {b:#04x}"
+            );
+        }
+    }
+
+    /// A separate, one `char` at a time escaper to check `write_escaped` against.
+    fn escape_char_by_char(s: &str) -> String {
+        s.chars()
+            .map(|c| match c {
+                '&' => "&amp;".to_string(),
+                '\'' => "&apos;".to_string(),
+                '"' => "&quot;".to_string(),
+                '<' => "&lt;".to_string(),
+                '>' => "&gt;".to_string(),
+                '\r' | '\n' | '\u{0085}' | '\u{2028}' => format!("&#x{:X};", u32::from(c)),
+                other => other.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn write_escaped_matches_char_by_char() {
         let cases = [
             "",
             "plain ascii 123",
             "<tag attr=\"v&1\">'a'\r\n\u{0085}\u{2028}€£—</tag>",
-            "",
-            " ",
-            "prefix suffix",
+            "\u{0085}",
+            "\u{2028}",
+            "prefix\u{0085}\u{2028}suffix",
         ];
         for c in cases {
             let mut buf = String::new();
             write_escaped(c, &mut buf);
-            assert_eq!(buf, escape(c).as_ref());
+            assert_eq!(buf, escape_char_by_char(c));
         }
     }
 
@@ -163,7 +191,17 @@ mod test {
             assert_eq!(decoded, s);
             let mut buf = String::new();
             write_escaped(&s, &mut buf);
-            assert_eq!(buf, encoded.as_ref());
+            assert_eq!(buf, escape_char_by_char(&s));
+        }
+
+        /// Strings made of the ASCII escapes and of the characters next to the multi-byte ones.
+        #[test]
+        fn write_escaped_near_escapes(
+            s in "[a<>&'\"\r\n\t\u{80}-\u{bf}\u{2000}-\u{20ff}£€—]{0,64}"
+        ) {
+            let mut buf = String::new();
+            write_escaped(&s, &mut buf);
+            assert_eq!(buf, escape_char_by_char(&s));
         }
     }
 }
