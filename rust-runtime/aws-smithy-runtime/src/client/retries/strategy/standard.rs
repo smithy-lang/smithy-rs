@@ -206,9 +206,8 @@ impl RetryStrategy for StandardRetryStrategy {
         cfg: &ConfigBag,
     ) -> Result<ShouldAttempt, BoxError> {
         if let Some(crl) = Self::adaptive_retry_rate_limiter(runtime_components, cfg) {
-            let seconds_since_unix_epoch = get_seconds_since_unix_epoch(runtime_components);
-            if let Err(delay) = crl.acquire_permission_to_send_a_request(
-                seconds_since_unix_epoch,
+            if let Err(delay) = crl.acquire_permission_to_send_a_request_at(
+                || get_seconds_since_unix_epoch(runtime_components),
                 RequestReason::InitialRequest,
             ) {
                 return Ok(ShouldAttempt::YesAfterDelay(delay));
@@ -325,8 +324,10 @@ fn update_rate_limiter_if_exists(
     is_throttling_error: bool,
 ) {
     if let Some(crl) = StandardRetryStrategy::adaptive_retry_rate_limiter(runtime_components, cfg) {
-        let seconds_since_unix_epoch = get_seconds_since_unix_epoch(runtime_components);
-        crl.update_rate_limiter(seconds_since_unix_epoch, is_throttling_error);
+        crl.update_rate_limiter_at(
+            || get_seconds_since_unix_epoch(runtime_components),
+            is_throttling_error,
+        );
     }
 }
 
@@ -355,8 +356,8 @@ fn check_rate_limiter_for_delay(
         } else {
             RequestReason::Retry
         };
-        if let Err(delay) = crl.acquire_permission_to_send_a_request(
-            get_seconds_since_unix_epoch(runtime_components),
+        if let Err(delay) = crl.acquire_permission_to_send_a_request_at(
+            || get_seconds_since_unix_epoch(runtime_components),
             retry_reason,
         ) {
             return Some(delay);
