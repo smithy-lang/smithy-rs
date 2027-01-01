@@ -71,7 +71,10 @@ impl http_body_1x::Body for ChannelBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.rx.is_closed()
+        // The sender being dropped closes the channel, but frames it already sent can still
+        // be buffered. Only report the end once the channel is closed and drained, otherwise
+        // hyper 1.x skips polling and never sends the buffered request body.
+        self.rx.is_closed() && self.rx.is_empty()
     }
 
     fn size_hint(&self) -> SizeHint {
@@ -91,5 +94,35 @@ pub(crate) async fn next_data_frame(body: &mut SdkBody) -> Option<Result<Bytes, 
             }
         }
         Err(err) => Some(Err(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_1x::Body;
+
+    // hyper 1.x checks `is_end_stream()` before polling the body. A sender that wrote a
+    // frame and was then dropped leaves that frame buffered, so the body is not finished yet.
+    #[tokio::test]
+    async fn closed_channel_with_buffered_frame_is_not_end_of_stream() {
+        let (tx, rx) = mpsc::channel(1);
+        let mut sender = Sender { tx };
+        let mut body = ChannelBody { rx };
+        sender.send_data(Bytes::from_static(b"hello")).await.unwrap();
+        drop(sender);
+
+        assert!(
+            !body.is_end_stream(),
+            "a buffered frame is still waiting to be read"
+        );
+
+        let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
+        let data = frame.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(&data[..], b"hello");
+        assert!(
+            body.is_end_stream(),
+            "closed and drained means end of stream"
+        );
     }
 }
